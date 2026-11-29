@@ -275,6 +275,54 @@ func TestResolveLanzouNewSharePageLayout(t *testing.T) {
 	}
 }
 
+// 最新的 fn 页（wwbth.lanzov.com 实测）：没有 domain1/domain2，接口地址是 $.ajax 里相对 fn 页的路径。
+const newFnPageHTML = `<script src="https://developer4.lanrar.com/file/kdns.js"></script>
+<script type="text/javascript">
+		var lanosso = '';
+		var wsk_sign = 'c20230908';
+		var wp_sign = 'UDZaZAg5UGEJAAA_aVmZRbVQ9BjBfMAA0AT5WZwFtBzMGPlIjCSAEbVM0A2JUOVFlBmUPOV83VGEENQc5';
+		var ajaxdata = '0BR2';
+		var kdns =1;
+		$.ajax({
+			type : 'post',
+			url : '/ajaxfiles.php?file=330687058',
+		data : { 'action':'downprocess','websignkey':ajaxdata,'signs':ajaxdata,'sign':wp_sign,'websign':'','kd':kdns,'ves':1 },
+			dataType : 'json',
+		});
+</script>`
+
+func TestResolveLanzouFnPageWithRelativeAjaxURL(t *testing.T) {
+	var apiHost, apiQuery string
+	var posted url.Values
+	mux := http.NewServeMux()
+	mux.HandleFunc("/s", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(sharePageHTML))
+	})
+	mux.HandleFunc("/fn", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(newFnPageHTML))
+	})
+	mux.HandleFunc("/ajaxfiles.php", func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		apiHost, apiQuery, posted = r.Host, r.URL.RawQuery, r.PostForm
+		_, _ = w.Write([]byte(`{"zt":"1","dom":"https://developer9.lanrar.com","url":"Z"}`))
+	})
+	srv := httptest.NewTLSServer(mux)
+	defer srv.Close()
+	direct, _, err := newAliasClient(srv).ResolveLanzou(context.Background(), "https://wwbth.lanzov.com/s")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if apiHost != "wwbth.lanzov.com" || apiQuery != "file=330687058" {
+		t.Errorf("接口应按 fn 页主机解析相对路径，实际 host=%q query=%q", apiHost, apiQuery)
+	}
+	if posted.Get("sign") != "UDZaZAg5UGEJAAA_aVmZRbVQ9BjBfMAA0AT5WZwFtBzMGPlIjCSAEbVM0A2JUOVFlBmUPOV83VGEENQc5" || posted.Get("websignkey") != "0BR2" {
+		t.Errorf("表单参数不对: %v", posted)
+	}
+	if direct != "https://developer9.lanrar.com/file/Z" {
+		t.Errorf("direct = %q", direct)
+	}
+}
+
 // lanzoum 的分享页和 fn 页都可能先返回 acw_sc__v2 挑战页：解题带 cookie 重试后应拿到真实页面。
 // 两个页面在同一主机上共用 cookie jar，所以两页都有挑战时，fn 页第一次请求就带着分享页解出的 cookie。
 func TestResolveLanzouSolvesACWChallenge(t *testing.T) {

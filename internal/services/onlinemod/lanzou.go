@@ -28,6 +28,7 @@ var (
 	reAjaxData    = regexp.MustCompile(`var\s+ajaxdata\s*=\s*['"]([^'"]*)['"]`)
 	reDomain1     = regexp.MustCompile(`var\s+domain1\s*=\s*['"]([^'"]+)['"]`)
 	reDomain2     = regexp.MustCompile(`var\s+domain2\s*=\s*['"]([^'"]+)['"]`)
+	reAjaxURL     = regexp.MustCompile(`(?s)\$\.ajax\(\s*\{[^}]*?\burl\s*:\s*['"]([^'"]+)['"]`)
 	reScriptArg1  = regexp.MustCompile(`arg1\s*=`)
 )
 
@@ -103,17 +104,25 @@ func (c *Client) ResolveLanzou(ctx context.Context, shareURL string) (direct, fi
 
 	wpSign := submatch(reWPSign, fn)
 	ajaxData := submatch(reAjaxData, fn)
-	apiURL := submatch(reDomain1, fn)
-	if apiURL == "" {
-		apiURL = submatch(reDomain2, fn)
+	apiRef := submatch(reDomain1, fn)
+	if apiRef == "" {
+		apiRef = submatch(reDomain2, fn)
 	}
-	if wpSign == "" || ajaxData == "" || apiURL == "" {
+	if apiRef == "" {
+		// NOTE: 新版 fn 页不再有 domain1/domain2，接口地址是脚本里 $.ajax 的相对路径（/ajaxfiles.php?file=...）。
+		apiRef = submatch(reAjaxURL, fn)
+	}
+	if wpSign == "" || ajaxData == "" || apiRef == "" {
 		if reScriptArg1.MatchString(fn) {
 			log.Warn("lanzou fn page challenged", "host", fnFinal.Hostname(), "body_head", head(fnBody, 200))
 			return "", "", fmt.Errorf("%w: 下载入口页 %s 返回脚本挑战", ErrChallenge, fnFinal.Hostname())
 		}
 		log.Warn("lanzou fn page missing fields", "host", fnFinal.Hostname(), "body_head", head(fnBody, 200))
 		return "", "", errors.New("下载入口页缺少 wp_sign / ajaxdata / domain（页面结构可能已变化）")
+	}
+	apiURL, err := fnFinal.Parse(apiRef)
+	if err != nil {
+		return "", "", fmt.Errorf("无效的下载接口地址: %w", err)
 	}
 
 	form := url.Values{
@@ -132,7 +141,7 @@ func (c *Client) ResolveLanzou(ctx context.Context, shareURL string) (direct, fi
 		"X-Requested-With": {"XMLHttpRequest"},
 		"Accept":           {"application/json, text/javascript, */*; q=0.01"},
 	}
-	apiBody, apiFinal, status, err := c.fetchWith(ctx, hc, http.MethodPost, apiURL, strings.NewReader(form.Encode()), hdr, maxPageBytes)
+	apiBody, apiFinal, status, err := c.fetchWith(ctx, hc, http.MethodPost, apiURL.String(), strings.NewReader(form.Encode()), hdr, maxPageBytes)
 	if err != nil {
 		return "", "", err
 	}
