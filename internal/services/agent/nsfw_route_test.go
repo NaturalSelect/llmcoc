@@ -271,10 +271,22 @@ func TestClassifyFloorNSFW_RequestShape(t *testing.T) {
 	whisper.VisibleTo = models.JSONField[[]uint]{Data: []uint{9}}
 	gctx := GameContext{
 		Session: models.GameSession{ID: 1, EnableNSFW: true, Players: []models.SessionPlayer{
-			{CharacterCard: models.CharacterCard{Name: "甲", Inventory: models.JSONField[[]models.Item]{Data: []models.Item{
-				{Name: "丝绸睡袍", Count: 1, Equipped: true},
-				{Name: "背包里的左轮", Count: 1},
-			}}}},
+			{
+				CharacterCard: models.CharacterCard{Name: "甲",
+					Inventory: models.JSONField[[]models.Item]{Data: []models.Item{
+						{Name: "丝绸睡袍", Count: 1, Equipped: true},
+						{Name: "背包里的左轮", Count: 1},
+					}},
+					SocialRelations: models.JSONField[[]models.SocialRelation]{Data: []models.SocialRelation{
+						{Name: "乙", Relationship: "恋人", Note: "交往三年"},
+						{Name: "旧友", Relationship: "同学", Note: "已断联"},
+					}},
+				},
+				SessionRelations: models.JSONField[[]models.SessionRelation]{Data: []models.SessionRelation{
+					{SocialRelation: models.SocialRelation{Name: "旧友"}, Removed: true},
+					{SocialRelation: models.SocialRelation{Name: "丙<b>", Relationship: "同事", Note: "想接近\n甲"}},
+				}},
+			},
 			{CharacterCard: models.CharacterCard{Name: "乙"}},
 		}},
 		AskedQuestion: "你要怎么做？",
@@ -306,6 +318,7 @@ func TestClassifyFloorNSFW_RequestShape(t *testing.T) {
 		"kp_question":            "你要怎么做？",
 		"recent_table_log":       "[KP]: 雨还在下。",
 		"investigator_equipment": "甲: 丝绸睡袍",
+		"investigator_relations": "甲: 乙（恋人：交往三年）；丙&lt;b&gt;（同事：想接近 甲）",
 	}
 	if len(got.State) != len(wantState) {
 		t.Errorf("state keys = %v, want exactly %v", got.State, wantState)
@@ -316,7 +329,7 @@ func TestClassifyFloorNSFW_RequestShape(t *testing.T) {
 		}
 	}
 	for k, v := range got.State {
-		for _, secret := range []string{"叙事正文", "密讯", "系统消息", "背包里的左轮"} {
+		for _, secret := range []string{"叙事正文", "密讯", "系统消息", "背包里的左轮", "旧友", "已断联"} {
 			if strings.Contains(v, secret) {
 				t.Errorf("state[%s] leaks %q: %q", k, secret, v)
 			}
@@ -328,6 +341,40 @@ func TestBuildNSFWRouteState_OmitsEmptyKeys(t *testing.T) {
 	state := buildNSFWRouteState(GameContext{PendingActions: []PlayerAction{playerAction}})
 	if len(state) != 1 || state["player_actions"] != "[甲]: 我走向她" {
 		t.Errorf("state = %v, want only player_actions", state)
+	}
+}
+
+func TestRenderRouteRelations_Formatting(t *testing.T) {
+	long := strings.Repeat("长", inputGuardLineRunes+50)
+	players := []models.SessionPlayer{
+		{CharacterCard: models.CharacterCard{Name: "甲", SocialRelations: models.JSONField[[]models.SocialRelation]{Data: []models.SocialRelation{
+			{Name: "只有名字"},
+			{Name: "只有关系", Relationship: "邻居"},
+			{Name: "  ", Relationship: "没有名字的条目不发"},
+			{Name: "长备注", Relationship: "亲戚", Note: long},
+		}}}},
+		{CharacterCard: models.CharacterCard{Name: "  ", SocialRelations: models.JSONField[[]models.SocialRelation]{Data: []models.SocialRelation{{Name: "无名调查员的关系"}}}}},
+		{CharacterCard: models.CharacterCard{Name: "乙"}},
+	}
+	got := renderRouteRelations(players)
+
+	for _, leak := range []string{"没有名字的条目", "无名调查员", "乙:"} {
+		if strings.Contains(got, leak) {
+			t.Errorf("relations leak %q: %q", leak, got)
+		}
+	}
+	wantPrefix := "甲: 只有名字；只有关系（邻居）；长备注（亲戚：…"
+	if !strings.HasPrefix(got, wantPrefix) {
+		t.Fatalf("relations = %q, want prefix %q", got, wantPrefix)
+	}
+	if n := strings.Count(got, "长"); n != inputGuardLineRunes+strings.Count("长备注", "长") {
+		t.Errorf("note kept %d 长, want it cut to the last %d runes", n, inputGuardLineRunes)
+	}
+}
+
+func TestRenderRouteRelations_EmptyWhenNobodyHasRelations(t *testing.T) {
+	if got := renderRouteRelations([]models.SessionPlayer{{CharacterCard: models.CharacterCard{Name: "甲"}}}); got != "" {
+		t.Errorf("relations = %q, want empty", got)
 	}
 }
 
