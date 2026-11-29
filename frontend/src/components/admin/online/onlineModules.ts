@@ -320,4 +320,7 @@ export function sortTaskModules<T extends Pick<OnlineModule, 'id' | 'status' | '
 
 export const DOWNLOAD_FAILED_HINT = '自动下载失败，请打开分享页手动下载后上传'
 
+// NOTE: 失败的下载不留记录，没有上传入口：可以直接重新下载，也可以自己打开分享页
+export const DOWNLOAD_RETRY_HINT = '自动下载失败，可以直接重新下载'
+
 export const RIGHTS_NOTICE = 'cnmods 模组作者免费发布，不可商用，多数禁止二改二传，仅限本站跑团使用，不要对外分发。'

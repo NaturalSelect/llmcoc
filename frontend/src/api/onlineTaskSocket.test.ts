@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // NOTE: 用假的 WebSocket 和 vitest 假定时器驱动 OnlineTaskSocket 的连接、退避、探测和帧解析；store 与页面的行为在各自的测试里
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
-import type { OnlineModule } from '@/api/adminTypesOnline'
+import type { DownloadFailure, OnlineModule } from '@/api/adminTypesOnline'
 import { ApiError } from '@/api/client'
 import { FakeWebSocket } from '@/testing/fakeWebSocket'
 import { OnlineTaskSocket, parseOnlineTaskFrame } from './onlineTaskSocket'
@@ -21,6 +21,7 @@ function harness(over: { api?: () => Promise<unknown>; token?: string } = {}) {
     onSnapshot: vi.fn((list: OnlineModule[]) => events.push('snapshot:' + list.map((m) => m.id).join(','))),
     onModule: vi.fn((m: OnlineModule) => events.push('module:' + m.id)),
     onDeleted: vi.fn((id: number) => events.push('deleted:' + id)),
+    onDownloadFailed: vi.fn((f: DownloadFailure) => events.push(`download_failed:${f.id}:${f.source_key}:${f.error}`)),
     onLog: vi.fn((id: number, index: number, line: string) => events.push(`log:${id}:${index}:${line}`)),
     onStatus: vi.fn((v: boolean) => events.push('status:' + v)),
     token: () => over.token ?? 'tok en',
@@ -56,6 +57,19 @@ describe('parseOnlineTaskFrame', () => {
       type: 'log',
       data: { id: 4, index: 0, line: '[09:00:00] x' },
     })
+  })
+
+  test('download_failed 帧带来源条目 id、标题和原因；字段缺失或类型错一律丢弃', () => {
+    const ok = { id: 5, source_key: '5051', title: '雨夜庄园', error: '下载超时' }
+    expect(parseOnlineTaskFrame(JSON.stringify({ type: 'download_failed', data: ok }))).toStrictEqual({ type: 'download_failed', data: ok })
+    const bad = [
+      { ...ok, id: '5' },
+      { ...ok, source_key: 5051 },
+      { ...ok, title: undefined },
+      { ...ok, error: null },
+      null,
+    ]
+    for (const data of bad) expect(parseOnlineTaskFrame(JSON.stringify({ type: 'download_failed', data }))).toBeNull()
   })
 
   test('log 帧字段不合法一律丢弃：缺字段、类型错、行号为负数或小数；空字符串行是合法的', () => {
@@ -107,7 +121,15 @@ describe('OnlineTaskSocket', () => {
     h.ws().recv({ type: 'module', data: mod(2, { status: 'failed' }) })
     h.ws().recv({ type: 'log', data: { id: 2, index: 3, line: '[09:00:00] hi' } })
     h.ws().recv({ type: 'deleted', data: { id: 1 } })
-    expect(h.events).toStrictEqual(['snapshot:1,2', 'status:true', 'module:2', 'log:2:3:[09:00:00] hi', 'deleted:1'])
+    h.ws().recv({ type: 'download_failed', data: { id: 9, source_key: '5051', title: 't', error: 'boom' } })
+    expect(h.events).toStrictEqual([
+      'snapshot:1,2',
+      'status:true',
+      'module:2',
+      'log:2:3:[09:00:00] hi',
+      'deleted:1',
+      'download_failed:9:5051:boom',
+    ])
     h.ctl.close()
   })
 
@@ -302,6 +324,7 @@ describe('OnlineTaskSocket', () => {
       onSnapshot: vi.fn(),
       onModule: vi.fn(),
       onDeleted: vi.fn(),
+      onDownloadFailed: vi.fn(),
       onLog: vi.fn(),
       onStatus: vi.fn(),
       token: () => 't',

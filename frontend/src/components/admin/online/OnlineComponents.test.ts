@@ -2,7 +2,7 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
-import type { BrowseItem, OnlineModule, OnlineModuleDetail, OnlineModuleDocument } from '@/api/adminTypesOnline'
+import type { BrowseItem, DownloadFailure, OnlineModule, OnlineModuleDetail, OnlineModuleDocument } from '@/api/adminTypesOnline'
 import { useOnlineTasksStore } from '@/stores/onlineTasks'
 import { useUiStore } from '@/stores/ui'
 import { FakeWebSocket } from '@/testing/fakeWebSocket'
@@ -744,6 +744,67 @@ describe('OnlineBrowsePanel', () => {
     panel.applyModule(module_({ status: 'downloading', stage: 'resolve' }))
     await flushPromises()
     expect(document.body.querySelector('[role="alert"]')).toBeNull()
+    w.unmount()
+  })
+
+  test('下载失败且条目已被移除：行回到未下载，显示原因和「直接重新下载」提示（没有手动上传的说法），不留详情入口；再次下载清掉提示', async () => {
+    routes['GET /api/admin/online-modules/browse'] = {
+      items: [browseItem({ local: { id: 7, status: 'downloading', scenario_id: null } })],
+      page: 1,
+      total_pages: 1,
+      total_elements: 1,
+    }
+    const w = mount(OnlineBrowsePanel, { attachTo: document.body })
+    await flushPromises()
+    expect(buttonByText('详情')).toBeDefined()
+
+    const panel = w.vm as unknown as { applyDownloadFailed: (f: DownloadFailure) => void }
+    panel.applyDownloadFailed({ id: 7, source_key: '1850', title: '雨夜档案', error: '下载超时，请稍后重新下载' })
+    await flushPromises()
+
+    const alert = document.body.querySelector('[role="alert"]')!
+    expect(alert.textContent).toContain('自动下载失败，可以直接重新下载')
+    expect(alert.textContent).not.toContain('上传')
+    expect(alert.textContent).toContain('下载超时，请稍后重新下载')
+    expect(alert.querySelector('a')!.getAttribute('href')).toBe('https://example.lanzoul.com/abc')
+    expect(document.body.textContent).toContain('未下载')
+    expect(buttonByText('下载')!.disabled).toBe(false)
+    expect(buttonByText('重新下载')).toBeUndefined()
+    expect(buttonByText('详情')).toBeUndefined()
+
+    routes['POST /api/admin/online-modules/download'] = module_({ status: 'downloading', stage: 'resolve' })
+    buttonByText('下载')!.click()
+    await flushPromises()
+    expect(document.body.querySelector('[role="alert"]')).toBeNull()
+    w.unmount()
+  })
+
+  test('失败帧比 202 先到：不会再按 202 把已被移除的条目标成下载中', async () => {
+    routes['GET /api/admin/online-modules/browse'] = { items: [browseItem()], page: 1, total_pages: 1, total_elements: 1 }
+    let finish: (m: OnlineModule) => void = () => {}
+    const pending = new Promise<OnlineModule>((resolve) => (finish = resolve))
+    const base = globalThis.fetch as unknown as (path: string, init?: RequestInit) => Promise<Response>
+    vi.stubGlobal('fetch', (path: string, init?: RequestInit) => {
+      if (path.endsWith('/download')) return pending.then((m) => ({ ok: true, status: 202, json: async () => m }) as unknown as Response)
+      return base(path, init)
+    })
+    const w = mount(OnlineBrowsePanel, { attachTo: document.body })
+    await flushPromises()
+
+    buttonByText('下载')!.click()
+    await flushPromises()
+    ;(w.vm as unknown as { applyDownloadFailed: (f: DownloadFailure) => void }).applyDownloadFailed({
+      id: 7,
+      source_key: '1850',
+      title: '雨夜档案',
+      error: '下载被蓝奏云拦截，请稍后重新下载',
+    })
+    finish(module_({ status: 'downloading', stage: 'resolve' }))
+    await flushPromises()
+
+    expect(document.body.textContent).not.toContain('下载中')
+    expect(document.body.querySelector('[role="alert"]')!.textContent).toContain('下载被蓝奏云拦截')
+    expect(buttonByText('下载')!.disabled).toBe(false)
     w.unmount()
   })
 

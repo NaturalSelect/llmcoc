@@ -285,7 +285,7 @@ func TestOnlineModuleDownload_RedownloadClearsOverride(t *testing.T) {
 	}
 }
 
-func TestOnlineModuleDownload_ChallengeMarksFailed(t *testing.T) {
+func TestOnlineModuleDownload_ChallengeLeavesNoRecord(t *testing.T) {
 	src := &fakeOnlineSource{
 		resolve: func(string) (string, string, error) {
 			return "", "", fmt.Errorf("share page: %w", onlinemod.ErrChallenge)
@@ -297,32 +297,80 @@ func TestOnlineModuleDownload_ChallengeMarksFailed(t *testing.T) {
 	if w.Code != http.StatusAccepted {
 		t.Fatalf("download failure must not fail the request, got %d: %s", w.Code, w.Body.String())
 	}
-	var accepted models.OnlineModule
-	_ = json.Unmarshal(w.Body.Bytes(), &accepted)
 	waitOnlineTasks(t)
-	m := loadOnlineModule(t, accepted.ID)
-	if m.Status != models.OnlineModuleStatusFailed || !strings.Contains(m.Error, "手动下载") {
-		t.Fatalf("status = %q, error = %q", m.Status, m.Error)
-	}
-	if m.Stage != "" || m.TaskStartedAt != nil {
-		t.Fatalf("失败后阶段字段应清空: %+v", m)
+	var count int64
+	models.DB.Model(&models.OnlineModule{}).Count(&count)
+	if count != 0 {
+		t.Fatalf("下载失败不应留下记录，实际 %d 条", count)
 	}
 }
 
-func TestOnlineModuleDownload_UnsupportedArchiveMarksFailed(t *testing.T) {
+func TestOnlineModuleDownload_UnsupportedArchiveLeavesNoRecord(t *testing.T) {
 	src := &fakeOnlineSource{
 		resolve:  func(string) (string, string, error) { return "https://cdn.test/f", "module.rar", nil },
 		download: func(string) ([]byte, error) { return []byte("Rar!\x1a\x07\x00rest"), nil },
 	}
 	r := initOnlineTest(t, src)
 
-	w := serveOnline(r, jsonReq("POST", "/admin/online-modules/download", downloadBody(5051, "https://share.test/abc")))
-	var accepted models.OnlineModule
-	_ = json.Unmarshal(w.Body.Bytes(), &accepted)
+	serveOnline(r, jsonReq("POST", "/admin/online-modules/download", downloadBody(5051, "https://share.test/abc")))
 	waitOnlineTasks(t)
-	m := loadOnlineModule(t, accepted.ID)
-	if m.Status != models.OnlineModuleStatusFailed || !strings.Contains(m.Error, "rar") {
-		t.Fatalf("status = %q, error = %q", m.Status, m.Error)
+	var count int64
+	models.DB.Model(&models.OnlineModule{}).Count(&count)
+	if count != 0 {
+		t.Fatalf("下载失败不应留下记录，实际 %d 条", count)
+	}
+}
+
+// 重试失败的下载：之前遗留的 failed 记录（没有正文）同样被移除，而不是再标一次 failed。
+func TestOnlineModuleDownload_RetryFailureRemovesLegacyFailedRecord(t *testing.T) {
+	src := &fakeOnlineSource{
+		resolve: func(string) (string, string, error) { return "", "", errors.New("boom") },
+	}
+	r := initOnlineTest(t, src)
+	seedOnlineModule(t, models.OnlineModuleStatusFailed, func(m *models.OnlineModule) {
+		m.SourceKey, m.Error = "5051", "旧的失败原因"
+	})
+
+	serveOnline(r, jsonReq("POST", "/admin/online-modules/download", downloadBody(5051, "https://share.test/abc")))
+	waitOnlineTasks(t)
+	var count int64
+	models.DB.Model(&models.OnlineModule{}).Count(&count)
+	if count != 0 {
+		t.Fatalf("重试失败后遗留的 failed 记录应被移除，实际 %d 条", count)
+	}
+}
+
+// 已有正文的条目重新下载失败：正文原样保留，条目回到 extracted，原因写在 error 里。
+func TestOnlineModuleDownload_FailureKeepsExtractedContent(t *testing.T) {
+	src := &fakeOnlineSource{
+		resolve: func(string) (string, string, error) { return "", "", errors.New("boom") },
+	}
+	r := initOnlineTest(t, src)
+	m := seedOnlineModule(t, models.OnlineModuleStatusExtracted, func(m *models.OnlineModule) { m.SourceKey = "5051" })
+	seedOnlineDoc(t, m.ID, "旧正文", nil)
+
+	serveOnline(r, jsonReq("POST", "/admin/online-modules/download", downloadBody(5051, "https://share.test/abc")))
+	waitOnlineTasks(t)
+	got := loadOnlineModule(t, m.ID)
+	if got.Status != models.OnlineModuleStatusExtracted || !strings.Contains(got.Error, "boom") || got.Stage != "" || got.TaskStartedAt != nil {
+		t.Fatalf("应恢复为 extracted 并记下失败原因: %+v", got)
+	}
+	var count int64
+	models.DB.Model(&models.OnlineModuleDocument{}).Where("online_module_id = ?", m.ID).Count(&count)
+	if count != 1 {
+		t.Fatalf("已提取的正文必须保留，实际 %d 篇", count)
+	}
+}
+
+func TestOnlineDownloadFailureMessage_DoesNotPointToUpload(t *testing.T) {
+	for _, err := range []error{
+		fmt.Errorf("x: %w", onlinemod.ErrChallenge),
+		fmt.Errorf("x: %w", onlinemod.ErrUnsupportedArchive),
+		context.DeadlineExceeded,
+	} {
+		if msg := onlineDownloadFailureMessage(err); strings.Contains(msg, "上传") {
+			t.Errorf("条目失败后会被移除，没有上传入口，文案不应引导上传: %q", msg)
+		}
 	}
 }
 

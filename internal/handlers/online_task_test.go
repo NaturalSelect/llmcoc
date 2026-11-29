@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
 	"github.com/llmcoc/server/internal/models"
 )
@@ -163,7 +164,8 @@ func TestOnlineWSPushesDownloadStagesInOrder(t *testing.T) {
 	}
 }
 
-func TestOnlineWSPushesFailure(t *testing.T) {
+// 下载失败：条目被移除，原因经 download_failed 帧推送（带来源条目 id 和标题），不会推送 failed 状态的 module 帧。
+func TestOnlineWSPushesDownloadFailedAndRemovesRecord(t *testing.T) {
 	src := &fakeOnlineSource{
 		resolve: func(string) (string, string, error) { return "", "", errors.New("boom") },
 	}
@@ -174,15 +176,66 @@ func TestOnlineWSPushesFailure(t *testing.T) {
 	readOnlineSnapshot(t, c)
 
 	serveOnline(r, jsonReq("POST", "/admin/online-modules/download", downloadBody(5051, "https://share.test/abc")))
-	var last models.OnlineModule
-	for i := 0; i < 3; i++ {
-		last = readOnlineModuleFrame(t, c)
-		if last.Status == models.OnlineModuleStatusFailed {
-			break
+	var failedData json.RawMessage
+	for i := 0; i < 3 && failedData == nil; i++ {
+		f := wsRead(t, c)
+		switch f.Type {
+		case "module":
+			var m models.OnlineModule
+			if err := json.Unmarshal(f.Data, &m); err != nil {
+				t.Fatalf("decode module: %v", err)
+			}
+			if m.Status == models.OnlineModuleStatusFailed {
+				t.Fatalf("下载失败不应推送 failed 状态的条目: %+v", m)
+			}
+		case "download_failed":
+			failedData = f.Data
+		default:
+			t.Fatalf("意外的帧 %q: %s", f.Type, f.Data)
 		}
 	}
-	if last.Status != models.OnlineModuleStatusFailed || last.Error == "" || last.Stage != "" {
-		t.Fatalf("应推送失败状态和原因: %+v", last)
+	if failedData == nil {
+		t.Fatal("没有收到 download_failed 帧")
+	}
+	var data struct {
+		ID        uint   `json:"id"`
+		SourceKey string `json:"source_key"`
+		Title     string `json:"title"`
+		Error     string `json:"error"`
+	}
+	if err := json.Unmarshal(failedData, &data); err != nil {
+		t.Fatalf("decode download_failed: %v", err)
+	}
+	if data.ID == 0 || data.SourceKey != "5051" || data.Title != "雨夜庄园" || !strings.Contains(data.Error, "boom") {
+		t.Fatalf("download_failed 帧内容不对: %+v", data)
+	}
+	waitOnlineTasks(t)
+	var count int64
+	models.DB.Model(&models.OnlineModule{}).Count(&count)
+	if count != 0 {
+		t.Fatalf("条目应已被移除，实际 %d 条", count)
+	}
+}
+
+// 任务失败得比 202 响应读库还早：条目已被移除时仍应返回 202，而不是 500。
+func TestRespondOnlineAcceptedWhenRecordAlreadyRolledBack(t *testing.T) {
+	initOnlineTest(t, &fakeOnlineSource{})
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	respondOnlineAccepted(c, 4242)
+	if w.Code != http.StatusAccepted || !strings.Contains(w.Body.String(), `"id":4242`) {
+		t.Fatalf("status = %d, body = %s", w.Code, w.Body.String())
+	}
+}
+
+func TestRollbackOnlineDownloadLeavesOtherStatesAlone(t *testing.T) {
+	initOnlineTest(t, &fakeOnlineSource{})
+	m := seedOnlineModule(t, models.OnlineModuleStatusExtracted, nil)
+	rollbackOnlineDownload(m.ID, "不该生效")
+	rollbackOnlineDownload(m.ID+100, "不存在的条目")
+	got := loadOnlineModule(t, m.ID)
+	if got.Status != models.OnlineModuleStatusExtracted || got.Error != "" {
+		t.Fatalf("不在下载状态的条目不应被回滚改动: %+v", got)
 	}
 }
 
@@ -394,9 +447,10 @@ func TestFailOrphanOnlineTasks(t *testing.T) {
 	if got.Status != models.OnlineModuleStatusExtracted || got.Error != onlineInterruptedMessage || got.Stage != "" || got.TaskStartedAt != nil {
 		t.Fatalf("有文档的应恢复为 extracted: %+v", got)
 	}
-	got = loadOnlineModule(t, noDocs.ID)
-	if got.Status != models.OnlineModuleStatusFailed || got.Error != onlineInterruptedMessage || got.Stage != "" {
-		t.Fatalf("没有文档的应标记为 failed: %+v", got)
+	var left int64
+	models.DB.Model(&models.OnlineModule{}).Where("id = ?", noDocs.ID).Count(&left)
+	if left != 0 {
+		t.Fatalf("没有文档的下载孤儿应被移除，而不是留下 failed 记录")
 	}
 	if got := loadOnlineModule(t, idle.ID); got.Error != "原有错误" {
 		t.Fatalf("不在进行中的条目不应被改动: %+v", got)
@@ -415,9 +469,9 @@ func TestOnlineModuleDownload_ServiceShuttingDown(t *testing.T) {
 	if w.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status = %d, want 503 (%s)", w.Code, w.Body.String())
 	}
-	var m models.OnlineModule
-	models.DB.Where("source_key = ?", "5051").First(&m)
-	if m.Status == models.OnlineModuleStatusDownloading {
-		t.Fatalf("关闭中不应把条目留在下载状态: %+v", m)
+	var count int64
+	models.DB.Model(&models.OnlineModule{}).Count(&count)
+	if count != 0 {
+		t.Fatalf("关闭中应回滚新建的条目，实际 %d 条", count)
 	}
 }

@@ -1,7 +1,7 @@
 // NOTE: 线上模组任务进度 WebSocket 的连接控制器：只管连接、退避重连、握手失败探测和帧解析，不依赖 Vue / Pinia。
 // 协议是服务端 → 客户端的单向 JSON 帧 {type, data}；快照永远是连接后的第一帧，没有序号、没有补发，重连只靠新快照收敛。
 // NOTE: WebSocket 和定时器是私有字段，所以实例不能放进 reactive/Pinia 状态（被 Proxy 包裹后行为不可靠），使用方要自己 markRaw。
-import type { OnlineModule, OnlineTaskFrame } from '@/api/adminTypesOnline'
+import type { DownloadFailure, OnlineModule, OnlineTaskFrame } from '@/api/adminTypesOnline'
 import { api } from '@/api/client'
 import type { HttpMethod } from '@/api/client'
 import { getToken } from '@/api/token'
@@ -16,6 +16,7 @@ export interface OnlineTaskSocketDeps {
   onSnapshot: (modules: OnlineModule[]) => void
   onModule: (module: OnlineModule) => void
   onDeleted: (id: number) => void
+  onDownloadFailed: (failure: DownloadFailure) => void
   // NOTE: 编译日志的一行；index 是该模组日志的绝对行号，line 已带服务端的时间前缀
   onLog: (id: number, index: number, line: string) => void
   // NOTE: 只在状态翻转时调用；「已连接」指快照已到达，而不是握手完成
@@ -51,6 +52,12 @@ export function parseOnlineTaskFrame(raw: unknown): OnlineTaskFrame | null {
   if (type === 'deleted') {
     const id = (data as { id?: unknown } | null | undefined)?.id
     return typeof id === 'number' && Number.isFinite(id) ? { type, data: { id } } : null
+  }
+  if (type === 'download_failed') {
+    const { id, source_key, title, error } = (data ?? {}) as Partial<Record<keyof DownloadFailure, unknown>>
+    if (typeof id !== 'number' || !Number.isFinite(id)) return null
+    if (typeof source_key !== 'string' || typeof title !== 'string' || typeof error !== 'string') return null
+    return { type, data: { id, source_key, title, error } }
   }
   if (type === 'log') {
     const { id, index, line } = (data ?? {}) as { id?: unknown; index?: unknown; line?: unknown }
@@ -161,6 +168,8 @@ export class OnlineTaskSocket {
         this.deps.onModule(frame.data)
       } else if (frame.type === 'log') {
         this.deps.onLog(frame.data.id, frame.data.index, frame.data.line)
+      } else if (frame.type === 'download_failed') {
+        this.deps.onDownloadFailed(frame.data)
       } else {
         this.deps.onDeleted(frame.data.id)
       }

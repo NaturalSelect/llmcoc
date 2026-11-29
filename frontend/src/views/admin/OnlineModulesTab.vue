@@ -39,12 +39,20 @@ const offChange = tasks.onChange(({ module, settled }) => {
   if (settled) void run(() => list.load(list.page.value))
 })
 
+// NOTE: 下载失败时服务端已移除条目：浏览区还原成可重新下载并显示原因，本地列表刷新，打开着的详情关掉
+const offFailed = tasks.onDownloadFailed((failure) => {
+  browse.value?.applyDownloadFailed(failure)
+  if (detailId.value === failure.id) detailOpen.value = false
+  void run(() => list.load(list.page.value))
+})
+
 onMounted(() => {
   tasks.acquire()
   void run(() => list.load())
 })
 onBeforeUnmount(() => {
   offChange()
+  offFailed()
   tasks.release()
 })
 

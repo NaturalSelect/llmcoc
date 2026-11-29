@@ -4,11 +4,20 @@
 export type OnlineStatus = 'pending' | 'downloading' | 'extracted' | 'failed'
 
 // NOTE: 任务进度 WebSocket 的帧：{type, data}，只有服务端 → 客户端一个方向。
-// log 帧是编译日志的一行：index 是该模组日志的绝对行号（从 0 递增），line 已由服务端带好时间前缀
+// log 帧是编译日志的一行：index 是该模组日志的绝对行号（从 0 递增），line 已由服务端带好时间前缀。
+// download_failed 表示下载失败且条目已被服务端移除（不留失败记录），source_key 是来源站条目 id，error 是失败原因
+export interface DownloadFailure {
+  id: number
+  source_key: string
+  title: string
+  error: string
+}
+
 export type OnlineTaskFrame =
   | { type: 'snapshot'; data: { modules: OnlineModule[] } }
   | { type: 'module'; data: OnlineModule }
   | { type: 'deleted'; data: { id: number } }
+  | { type: 'download_failed'; data: DownloadFailure }
   | { type: 'log'; data: { id: number; index: number; line: string } }
 
 // NOTE: GET /:id/compile-log 的响应：lines[i] 的绝对行号是 base + i；没有日志时 base 为 0、lines 为空

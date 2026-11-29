@@ -331,6 +331,19 @@ func claimOnlineModule(id uint, stage, note string) (bool, error) {
 	return res.RowsAffected == 1, res.Error
 }
 
+// onlineDownloadFailureMessage 是自动下载失败的提示：失败的条目会被移除，没有手动上传的入口，所以文案只指向重新下载。
+func onlineDownloadFailureMessage(err error) string {
+	switch {
+	case errors.Is(err, onlinemod.ErrChallenge):
+		return "下载被蓝奏云拦截，请稍后重新下载"
+	case errors.Is(err, onlinemod.ErrUnsupportedArchive):
+		return "压缩包是 rar / 7z，暂不支持提取"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "下载超时，请稍后重新下载"
+	}
+	return onlineFailureMessage(err)
+}
+
 func onlineFailureMessage(err error) string {
 	switch {
 	case errors.Is(err, onlinemod.ErrChallenge):
@@ -449,7 +462,7 @@ func upsertOnlineModule(req onlineDownloadReq) (models.OnlineModule, error) {
 }
 
 // OnlineModuleDownload 抢占下载状态后立即返回 202，「解析分享页 → 下载 → 提取 → 版权筛查 → 存档」在后台完成。
-// 进度和结果经 WebSocket 推送；下载或提取失败不是请求错误，条目会变成 failed 并带上原因，界面提示手动上传。
+// 进度和结果经 WebSocket 推送；下载或提取失败不是请求错误，也不留失败记录（见 rollbackOnlineDownload），直接重新下载即可。
 func OnlineModuleDownload(c *gin.Context) {
 	var req onlineDownloadReq
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -483,10 +496,11 @@ func OnlineModuleDownload(c *gin.Context) {
 	}
 
 	id, shareURL := m.ID, m.ShareURL
-	if err := onlineRunner.start(id, models.OnlineModuleStatusFailed, func(ctx context.Context) error {
-		return runOnlineDownload(ctx, id, shareURL)
-	}); err != nil {
-		finishOnlineTask(id, models.OnlineModuleStatusFailed, onlineFailureMessage(err))
+	err = onlineRunner.startWithFailure(id,
+		func(err error) { rollbackOnlineDownload(id, onlineDownloadFailureMessage(err)) },
+		func(ctx context.Context) error { return runOnlineDownload(ctx, id, shareURL) })
+	if err != nil {
+		rollbackOnlineDownload(id, onlineFailureMessage(err))
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "服务正在关闭，请稍后重试"})
 		return
 	}
@@ -497,7 +511,13 @@ func OnlineModuleDownload(c *gin.Context) {
 func respondOnlineAccepted(c *gin.Context, id uint) {
 	publishOnlineModuleID(id)
 	var fresh models.OnlineModule
-	if err := models.DB.First(&fresh, id).Error; err != nil {
+	err := models.DB.First(&fresh, id).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		// NOTE: 下载失败得很快时，条目在这里读库之前就已被回滚移除；原因已经经 download_failed 帧推送，这里只确认任务受理过。
+		c.JSON(http.StatusAccepted, gin.H{"id": id})
+		return
+	}
+	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "读取线上模组记录失败"})
 		return
 	}

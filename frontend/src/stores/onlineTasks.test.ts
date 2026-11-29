@@ -231,6 +231,40 @@ describe('onlineTasks store：onChange 订阅', () => {
   })
 })
 
+describe('onlineTasks store：下载失败（条目已被服务端移除）', () => {
+  const failedFrame = { type: 'download_failed', data: { id: 1, source_key: '5051', title: '雨夜档案', error: '下载超时，请稍后重新下载' } }
+
+  test('任务页立刻移除该条目，原因以「标题：原因」提示一次，并通知订阅者；取消订阅后不再通知', () => {
+    const s = useOnlineTasksStore()
+    const seen: string[] = []
+    const off = s.onDownloadFailed((f) => seen.push(f.source_key + ':' + f.error))
+    s.acquire()
+    FakeWebSocket.last.recv({ type: 'snapshot', data: { modules: [downloading(1), mod(2)] } })
+
+    FakeWebSocket.last.recv(failedFrame)
+    expect(Object.keys(s.modules)).toStrictEqual(['2'])
+    expect(toasts()).toStrictEqual([['雨夜档案：下载超时，请稍后重新下载', 'error']])
+    expect(seen).toStrictEqual(['5051:下载超时，请稍后重新下载'])
+
+    off()
+    FakeWebSocket.last.recv(failedFrame)
+    expect(seen).toHaveLength(1)
+  })
+
+  test('不会当成「任务结束」再提示一遍：没有 module 帧参与，onChange 订阅者收不到通知', () => {
+    const s = useOnlineTasksStore()
+    const changes: ModuleChange[] = []
+    s.onChange((c) => changes.push(c))
+    s.acquire()
+    FakeWebSocket.last.recv({ type: 'snapshot', data: { modules: [downloading(1)] } })
+    changes.length = 0
+
+    FakeWebSocket.last.recv(failedFrame)
+    expect(changes).toStrictEqual([])
+    expect(toasts()).toHaveLength(1)
+  })
+})
+
 // NOTE: 编译日志：服务端按绝对行号推 log 帧，GET compile-log 返回 {base, lines}；两路数据按行号合并，到达顺序不定
 describe('onlineTasks store：编译日志', () => {
   const compiling = (id: number) => mod(id, { status: 'downloading', stage: 'compile', task_started_at: '2026-11-14T08:00:00Z' })

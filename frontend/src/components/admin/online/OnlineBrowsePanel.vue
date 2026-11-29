@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { Download, ExternalLink, Eye, Search, TriangleAlert } from '@lucide/vue'
 import { onMounted, reactive, ref } from 'vue'
-import type { BrowseItem, BrowsePage, OnlineModule } from '@/api/adminTypesOnline'
+import type { BrowseItem, BrowsePage, DownloadFailure, OnlineModule } from '@/api/adminTypesOnline'
 import { api } from '@/api/client'
 import PagerHeader from '@/components/admin/shared/PagerHeader.vue'
 import { errMsg } from '@/components/admin/shared/errMsg'
@@ -15,6 +15,7 @@ import StampBadge from '@/components/base/StampBadge.vue'
 import { useUiStore } from '@/stores/ui'
 import {
   DOWNLOAD_FAILED_HINT,
+  DOWNLOAD_RETRY_HINT,
   cnmodsByline,
   cnmodsMetaLine,
   isCompiling,
@@ -41,8 +42,9 @@ const loading = ref(false)
 const loadError = ref('')
 // NOTE: 只防 POST 本身的重复点击（接口立即返回 202）；下载是否还在进行看 item.local.status
 const downloading = reactive(new Set<string>())
-// NOTE: 下载失败的条目：带上后端给出的失败原因；结果经 WebSocket 到达，由 applyModule 写入
-const failures = reactive<Record<string, OnlineModule>>({})
+// NOTE: 下载失败的原因，按来源条目 id 存放；结果经 WebSocket 到达：失败条目被服务端移除时由 applyDownloadFailed 写入，
+// 遗留的 failed 记录（还留在库里）由 applyModule 写入
+const failures = reactive<Record<string, string>>({})
 
 // 快速翻页时较早发出的请求可能后返回，只采用最后一次的结果
 let latest = 0
@@ -82,8 +84,17 @@ function applyModule(m: OnlineModule): void {
   for (const it of items.value) {
     if (it.keyId !== m.source_key) continue
     it.local = { id: m.id, status: m.status, scenario_id: m.scenario_id, stage: m.stage }
-    if (m.status === 'failed') failures[it.keyId] = m
+    if (m.status === 'failed') failures[it.keyId] = m.error
     else delete failures[it.keyId]
+  }
+}
+
+// NOTE: 失败的下载不留记录，列表行回到未下载状态（按钮是「下载」），只显示失败原因
+function applyDownloadFailed(f: DownloadFailure): void {
+  for (const it of items.value) {
+    if (it.keyId !== f.source_key) continue
+    it.local = null
+    failures[it.keyId] = f.error
   }
 }
 
@@ -102,6 +113,8 @@ async function download(item: BrowseItem) {
   delete failures[item.keyId]
   try {
     const m = await api<OnlineModule>('POST', `${BASE}/download`, toCnmodsItem(item))
+    // NOTE: 失败得很快时失败帧可能比 202 先到，此时条目已被移除，不能再按 202 把它标成下载中
+    if (item.keyId in failures) return
     applyModule(m)
     ui.toast(`已开始下载：${item.title}，可在「任务进度」页查看`)
   } catch (e) {
@@ -127,12 +140,17 @@ function downloadLabel(item: BrowseItem): string {
 }
 
 function showFailure(item: BrowseItem): boolean {
-  return !!failures[item.keyId] || item.local?.status === 'failed'
+  return item.keyId in failures || item.local?.status === 'failed'
+}
+
+// NOTE: 遗留的 failed 记录还能手动上传；新的失败不留记录，只能重新下载
+function failureHint(item: BrowseItem): string {
+  return item.local?.status === 'failed' ? DOWNLOAD_FAILED_HINT : DOWNLOAD_RETRY_HINT
 }
 
 onMounted(() => void load(1))
 
-defineExpose({ applyModule, applyDeleted, reload: () => load() })
+defineExpose({ applyModule, applyDeleted, applyDownloadFailed, reload: () => load() })
 </script>
 
 <template>
@@ -198,9 +216,9 @@ defineExpose({ applyModule, applyDeleted, reload: () => load() })
         <div v-if="showFailure(item)" class="mt-3 rounded-lg border border-danger/40 bg-danger/10 p-3" role="alert">
           <p class="flex items-center gap-1.5 text-sm text-fg">
             <TriangleAlert :size="16" :stroke-width="1.75" class="shrink-0 text-danger" />
-            {{ DOWNLOAD_FAILED_HINT }}
+            {{ failureHint(item) }}
           </p>
-          <p v-if="failures[item.keyId]?.error" class="mt-1 text-xs break-words text-fg-muted">{{ failures[item.keyId]?.error }}</p>
+          <p v-if="failures[item.keyId]" class="mt-1 text-xs break-words text-fg-muted">{{ failures[item.keyId] }}</p>
           <a
             v-if="safeUrl(item.url)"
             :href="safeUrl(item.url)"

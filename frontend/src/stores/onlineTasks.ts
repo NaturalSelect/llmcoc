@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { markRaw, ref } from 'vue'
-import type { CompileLogResponse, OnlineModule } from '@/api/adminTypesOnline'
+import type { CompileLogResponse, DownloadFailure, OnlineModule } from '@/api/adminTypesOnline'
 import { api } from '@/api/client'
 import { OnlineTaskSocket } from '@/api/onlineTaskSocket'
 import { useUiStore } from './ui'
@@ -35,6 +35,7 @@ export const useOnlineTasksStore = defineStore('onlineTasks', () => {
   const loaded = ref(false)
 
   const listeners = new Set<(change: ModuleChange) => void>()
+  const failureListeners = new Set<(failure: DownloadFailure) => void>()
   // NOTE: 已经提示过结束的状态（id → 结束那一帧的 updated_at）。upsertModule 在 202 比结束帧晚到时要补提示，靠它避免和帧触发的提示重复
   const announced = new Map<number, string>()
   let refs = 0
@@ -165,6 +166,13 @@ export const useOnlineTasksStore = defineStore('onlineTasks', () => {
     if (logs.delete(id)) logRev.value++
   }
 
+  // NOTE: 下载失败且服务端已移除条目：任务页立刻不再显示它，原因只在这里提示一次，由订阅者把列表行还原成可重新下载
+  function applyDownloadFailed(failure: DownloadFailure): void {
+    applyDeleted(failure.id)
+    ui.toast(failure.title + '：' + failure.error, 'error')
+    for (const fn of [...failureListeners]) fn(failure)
+  }
+
   // NOTE: 把 HTTP 响应里的模组（如编译请求的 202）写进 store，让任务页立刻看到。和 WebSocket 帧不同，响应可能比已经到达的帧旧：
   // store 里已有更新的 updated_at 时丢弃，避免把已结束的任务退回「进行中」；时间相同时只有已结束的状态才算更新
   // （与 upload() 对 202 竞态的判断一致）。返回是否采用
@@ -193,6 +201,7 @@ export const useOnlineTasksStore = defineStore('onlineTasks', () => {
         onSnapshot: applySnapshot,
         onModule: applyModule,
         onDeleted: applyDeleted,
+        onDownloadFailed: applyDownloadFailed,
         onLog: applyLog,
         onStatus: (v) => {
           connected.value = v
@@ -234,5 +243,13 @@ export const useOnlineTasksStore = defineStore('onlineTasks', () => {
     }
   }
 
-  return { modules, connected, loaded, acquire, release, onChange, compileLines, loadCompileLog, upsertModule }
+  // NOTE: 订阅下载失败（条目已被移除）；返回取消订阅函数，组件卸载时必须调用
+  function onDownloadFailed(fn: (failure: DownloadFailure) => void): () => void {
+    failureListeners.add(fn)
+    return () => {
+      failureListeners.delete(fn)
+    }
+  }
+
+  return { modules, connected, loaded, acquire, release, onChange, onDownloadFailed, compileLines, loadCompileLog, upsertModule }
 })
