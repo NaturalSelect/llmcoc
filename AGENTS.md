@@ -26,7 +26,7 @@ npm run build              # 产物输出到 ../cmd/server/dist/app
 - CI 只有 `.github/workflows/test.yml`：前端 install/typecheck/test/build，然后 Go vet + test，最后 `go build` 确认带真实产物也能编译（Go 版本取自 `go.mod`）。无 Makefile、无 lint 配置。
 - 测试不依赖网络、真实 LLM 或外部服务。
 - 项目目录里可能已有服务进程在跑（占用 8080、持有 `data/llmcoc.db`）：测试/启动前先确认端口，改代码前先 `git status`。
-- 服务端不在本机部署。
+- 服务端不在本机部署。运行环境不在本地：本机没有线上的 `data/` 和日志，排查线上问题只能读代码推断，或向用户索取日志。
 - `data/`、`bin/`、`tmp/`、`.env`、`config.local.yaml`、`frontend/node_modules/`、`cmd/server/dist/app/` 被 gitignore。`data/` 含 SQLite 库、`lawyer_cache.json`、`images/`、`portraits/`。
 - 本机 `~/.npm` 缓存目录若属主是 root，npm 会报权限错误：给 npm 命令加 `NPM_CONFIG_CACHE=/tmp/llmcoc-npm-cache`。
 
@@ -38,6 +38,7 @@ npm run build              # 产物输出到 ../cmd/server/dist/app
 - 不再从环境变量播种 LLM Provider：库里没有 Provider 时各 Agent 的 Provider 为空，需在后台手动添加并绑定；Agent 默认模型固定为 `gpt-4o`。
 - 所有播种都是「缺失才创建」：改 `seedDefaultAgentConfigs` / `seedDefaultSiteSettings` 里的默认值不会影响已有数据库。下线 Agent 角色必须把旧角色名加进 `seedDefaultAgentConfigs` 里的 `DELETE ... WHERE role IN` 清理列表，否则老库会残留。`npc` / `npc_nsfw` 下线时还有不在 `agent_configs` 里的死数据：`InitDB` 里的 `purgeRetiredAgentData`（每次启动执行，可重复）删掉它们在 `llm_latency_stats` 里的统计行和 `agent_transcripts` 里 `npc:` 开头的会话记录，否则后台「按角色」统计和会话上下文页会一直显示；删除不可恢复，回滚到旧二进制时 npc 是必需角色，需要在后台重新配置。
 - 只有 `AutoMigrate`，没有迁移文件。新增列需要回填旧数据时，参照 `with_jailbreak`：迁移前用 `Migrator().HasColumn` 记下列是否存在，迁移后回填。新增模型要加进 `InitDB` 的 AutoMigrate 列表。
+- SQLite 连接参数是 `models/db.go` 的 `sqliteParams`：WAL、外键、`_txlock=immediate`、`_busy_timeout=30000`。`immediate` 是治 `database is locked` 的关键：默认的 deferred 事务先读后写时，只要期间别的连接提交过，升级写锁会立刻失败且不走忙等待（`TestFileDB_ConcurrentReadThenWriteTransactions` 守着，旧参数下 320 个事务失败 254 个）。连接池不限连接数，所以事务回调里不要用全局 `models.DB` 写库：它是另一条连接，会等事务的写锁直到超时。
 - 人物卡 `Inventory` 和账号 `Warehouse` 存的是 `[]models.Item`（名称、描述、数量、类型）。库里历史上存的是 `"绷带(x3)"` 这样的字符串：`Item.UnmarshalJSON` 同时接受字符串和对象，`InitDB` 里的 `backfillLegacyItems` 把旧行改写成对象数组（可重复执行）。写入一律走 `models.AddItem` / `TakeItem`，堆叠键是名称加描述。回填后旧二进制读不了这两列，回滚只能恢复库备份。
 - 管理员不会自动创建：注册后用 `sqlite3 data/llmcoc.db "update users set role='admin' where username='...'"`。
 - 拍卖行（`handlers/auction.go`、`models/auction.go`）是一口价挂单，物品只来自账号 `Warehouse`：上架时物品从仓库移出，由 `AuctionListing` 行托管，成交进买家仓库，下架退回卖家仓库。购买事务里第一条写语句必须是对挂单的条件 UPDATE（`status='active'` 才命中），它保证同一张挂单只成交一次，也让 SQLite 先拿写锁，后面对仓库 JSON 的读改写不会读到过期值；金币只用 `coins = coins ± ?` 的条件 UPDATE，不要像商城 `PurchaseItem` 那样先读余额再写绝对值。仓库列只用 `Update("warehouse", …)` 写，不要在这里 `Save` 整个 `User`。没有手续费、数量上限和过期时间，要加时在站点设置里新增 key。

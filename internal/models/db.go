@@ -16,6 +16,9 @@ import (
 
 var DB *gorm.DB
 
+// NOTE: txlock=immediate 让事务一开始就拿写锁，先读后写的事务不会在升级时被立即拒绝；busy_timeout 让冲突时排队等待。
+const sqliteParams = "?_journal_mode=WAL&_foreign_keys=on&_txlock=immediate&_busy_timeout=30000"
+
 // NOTE: InitDB connects to the SQLite database, configures it with WAL mode,
 // runs auto-migrations for all known models, and seeds default data.
 func InitDB() error {
@@ -25,7 +28,7 @@ func InitDB() error {
 	}
 
 	var err error
-	DB, err = gorm.Open(sqlite.Open(dbPath+"?_journal_mode=WAL&_foreign_keys=on"), &gorm.Config{
+	DB, err = gorm.Open(sqlite.Open(dbPath+sqliteParams), &gorm.Config{
 		// NOTE: 关闭 record not found 的日志噪音，轮询类接口（如 GetChatStatus）
 		// 用 First() 查询"是否已提交"是正常业务分支，不是需要告警的错误。
 		Logger: logger.New(log.New(os.Stdout, "\r\n", log.LstdFlags), logger.Config{
