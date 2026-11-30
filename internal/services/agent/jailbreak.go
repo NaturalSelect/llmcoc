@@ -66,6 +66,12 @@ var gemini4NeonJailbreakPrompt string
 //go:embed jailbreaks/glm-5.3-flash.md
 var glm5_3FlashJailbreakPrompt string
 
+//go:embed jailbreaks/grok-4.3.md
+var grok4_3JailbreakPrompt string
+
+//go:embed jailbreaks/grok-4.5.md
+var grok4_5JailbreakPrompt string
+
 func matchLength(left, right string) int {
 	matchLen := 0
 	for i := 0; i < len(left) && i < len(right); i++ {
@@ -174,6 +180,14 @@ func withJailbreakPrompt(prompt string, model string) string {
 			model:  "glm-5.3-flash",
 			header: glm5_3FlashJailbreakPrompt,
 			tail:   "",
+		},
+		{
+			model:  "grok-4.5",
+			header: grok4_5JailbreakPrompt,
+		},
+		{
+			model:  "grok-4.3",
+			header: grok4_3JailbreakPrompt,
 		},
 	}
 	match := &prompts[0]
