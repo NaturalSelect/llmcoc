@@ -1,7 +1,7 @@
 package handlers
 
 // NOTE: 已结束房间自动回收。时间基准是结束时刻（game_sessions.updated_at，结束后没有代码再改它），
-// 被任意用户收藏的房间永不回收。配图文件由 imagestore 的定期清理负责，这里不处理文件。
+// 被任意用户收藏的房间永不回收。配图文件的回收见 image_purge.go。
 
 import (
 	"context"
@@ -54,7 +54,7 @@ func StartSessionPurge(ctx context.Context, interval time.Duration) {
 	}()
 }
 
-// purgeOnce 做一轮回收：先房间后模组。房间没有软删除，被回收后才不再引用模组，所以模组必须排在后面，同一轮就能一起释放。
+// purgeOnce 做一轮回收：先房间后模组和配图。房间没有软删除，被回收后才不再引用模组，配图也要等消息删掉才成孤儿，所以它们排在后面，同一轮就能一起释放。
 func purgeOnce(now time.Time) {
 	n, err := purgeExpiredSessions(now)
 	if err != nil {
@@ -78,6 +78,14 @@ func purgeOnce(now time.Time) {
 	}
 	if m > 0 {
 		purgeLog.Info("purged unused scenarios", "count", m)
+	}
+
+	d, err := purgeOrphanImages(now)
+	if err != nil {
+		purgeLog.Error("image purge failed", "err", err)
+	}
+	if d > 0 {
+		purgeLog.Info("purged unreferenced images", "count", d)
 	}
 }
 

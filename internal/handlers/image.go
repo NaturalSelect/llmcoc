@@ -13,7 +13,7 @@ func ServeImage(c *gin.Context) {
 	serveStoredImage(c, imagestore.DefaultStore())
 }
 
-// ServePortrait 提供调查员立绘，存储目录与配图分开，不受定期清理影响。
+// ServePortrait 提供调查员立绘，存储目录与配图分开，不受配图引用清理影响。
 func ServePortrait(c *gin.Context) {
 	serveStoredImage(c, imagestore.PortraitStore())
 }

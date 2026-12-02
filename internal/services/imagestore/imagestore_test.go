@@ -2,7 +2,6 @@ package imagestore
 
 import (
 	"bytes"
-	"context"
 	"encoding/base64"
 	"errors"
 	"image"
@@ -41,42 +40,76 @@ func TestSaveDataURLAndResolve(t *testing.T) {
 	}
 }
 
-func TestCleanupOlderThanUsesModTime(t *testing.T) {
+func TestRemoveUnreferencedKeepsReferencedAndRecentFiles(t *testing.T) {
 	dir := t.TempDir()
 	store := New(dir)
-	oldRef, err := store.SaveDataURL("data:image/png;base64,b2xk")
-	if err != nil {
-		t.Fatalf("save old: %v", err)
+	save := func(dataURL string, age time.Duration) Ref {
+		ref, err := store.SaveDataURL(dataURL)
+		if err != nil {
+			t.Fatalf("save: %v", err)
+		}
+		modTime := time.Now().Add(-age)
+		if err := os.Chtimes(ref.Path, modTime, modTime); err != nil {
+			t.Fatalf("chtimes: %v", err)
+		}
+		return ref
 	}
-	newRef, err := store.SaveDataURL("data:image/png;base64,bmV3")
-	if err != nil {
-		t.Fatalf("save new: %v", err)
+	orphan := save("data:image/png;base64,b2xk", 2*time.Hour)
+	referenced := save("data:image/png;base64,cmVm", 365*24*time.Hour)
+	recent := save("data:image/png;base64,bmV3", time.Minute)
+	stray := filepath.Join(dir, "notes.txt")
+	if err := os.WriteFile(stray, []byte("keep"), 0644); err != nil {
+		t.Fatalf("write stray: %v", err)
 	}
-	oldPath := filepath.Join(dir, oldRef.Hash[:2], oldRef.Hash+oldRef.Extension)
-	oldTime := time.Now().Add(-15 * 24 * time.Hour)
-	if err := os.Chtimes(oldPath, oldTime, oldTime); err != nil {
-		t.Fatalf("chtimes: %v", err)
+	old := time.Now().Add(-365 * 24 * time.Hour)
+	if err := os.Chtimes(stray, old, old); err != nil {
+		t.Fatalf("chtimes stray: %v", err)
 	}
 
-	deleted, err := store.CleanupOlderThan(time.Now().Add(-14 * 24 * time.Hour))
-	if err != nil {
-		t.Fatalf("CleanupOlderThan: %v", err)
+	report := store.RemoveUnreferenced(map[string]bool{referenced.Hash: true}, time.Now().Add(-time.Hour))
+	if report.Deleted != 1 || len(report.Errors) != 0 {
+		t.Fatalf("report = %#v, want exactly the old orphan deleted", report)
 	}
-	if deleted != 1 {
-		t.Fatalf("deleted = %d, want 1", deleted)
+	if _, err := store.Resolve(orphan.Hash); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("orphan should be deleted, resolve err = %v", err)
 	}
-	if _, err := store.Resolve(oldRef.Hash); err == nil {
-		t.Fatalf("old image should be deleted")
+	for name, hash := range map[string]string{"referenced": referenced.Hash, "recent": recent.Hash} {
+		if _, err := store.Resolve(hash); err != nil {
+			t.Fatalf("%s image should remain: %v", name, err)
+		}
 	}
-	if _, err := store.Resolve(newRef.Hash); err != nil {
-		t.Fatalf("new image should remain: %v", err)
+	if _, err := os.Stat(stray); err != nil {
+		t.Fatalf("unmanaged file should remain: %v", err)
 	}
 }
 
-func TestStartCleanupReturnsImmediately(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	StartCleanup(ctx, New(t.TempDir()), 14*24*time.Hour, time.Hour)
+func TestRemoveUnreferencedMissingDirIsNoop(t *testing.T) {
+	report := New(filepath.Join(t.TempDir(), "absent")).RemoveUnreferenced(map[string]bool{}, time.Now())
+	if report.Deleted != 0 || len(report.Errors) != 0 {
+		t.Fatalf("report = %#v, want empty", report)
+	}
+}
+
+func TestSaveDataURLRefreshesModTimeOfReusedFile(t *testing.T) {
+	store := New(t.TempDir())
+	ref, err := store.SaveDataURL("data:image/png;base64,YWJj")
+	if err != nil {
+		t.Fatalf("first save: %v", err)
+	}
+	old := time.Now().Add(-48 * time.Hour)
+	if err := os.Chtimes(ref.Path, old, old); err != nil {
+		t.Fatalf("chtimes: %v", err)
+	}
+	if _, err := store.SaveDataURL("data:image/png;base64,YWJj"); err != nil {
+		t.Fatalf("second save: %v", err)
+	}
+	info, err := os.Stat(ref.Path)
+	if err != nil {
+		t.Fatalf("stat: %v", err)
+	}
+	if time.Since(info.ModTime()) > time.Minute {
+		t.Fatalf("mod time = %v, want refreshed to now", info.ModTime())
+	}
 }
 
 func TestSaveDataURLCompression(t *testing.T) {
@@ -230,7 +263,7 @@ func TestImageCleanupLeavesPortraitDirAlone(t *testing.T) {
 		t.Fatalf("chtimes: %v", err)
 	}
 
-	report := DefaultStore().CleanupOlderThanReport(time.Now().Add(time.Hour))
+	report := DefaultStore().RemoveUnreferenced(map[string]bool{}, time.Now().Add(time.Hour))
 	if report.Deleted != 1 || len(report.Errors) != 0 {
 		t.Fatalf("cleanup report = %#v, want exactly the scene image deleted", report)
 	}

@@ -58,7 +58,7 @@ func main() {
 	// NOTE: 同理，上次进程退出时还在跑的线上模组下载和提取任务已经不存在，要把它们从「进行中」里放出来。
 	handlers.FailOrphanOnlineTasks()
 
-	// NOTE: 立绘目录若落在配图目录之内，14 天清理会递归删掉付费生成的立绘，所以直接拒绝启动。
+	// NOTE: 立绘目录若落在配图目录之内，每日的配图引用清理会把没有消息引用的立绘当成孤儿删掉，所以直接拒绝启动。
 	if nested, err := imagestore.PortraitDirNested(); err != nil {
 		log.Error("failed to compare portrait and image directories", "err", err)
 		os.Exit(1)
@@ -158,9 +158,8 @@ func main() {
 		stopLLMStatsPersistence()
 		saveLawyerCache()
 	}()
-	cleanupCtx, stopImageCleanup := context.WithCancel(context.Background())
-	defer stopImageCleanup()
-	imagestore.StartCleanup(cleanupCtx, imagestore.DefaultStore(), 14*24*time.Hour, 24*time.Hour)
+	cleanupCtx, stopPurge := context.WithCancel(context.Background())
+	defer stopPurge()
 	handlers.StartSessionPurge(cleanupCtx, 24*time.Hour)
 
 	// Create Gin engine

@@ -2,7 +2,6 @@
 package imagestore
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -126,7 +125,7 @@ func SetPortraitDir(dir string) func() {
 }
 
 // PortraitDir 是调查员立绘的持久目录。
-// NOTE: 它必须在 DefaultDir 之外，否则 StartCleanup 会递归删掉立绘。
+// NOTE: 它必须在 DefaultDir 之外，否则配图的引用清理会递归删掉立绘（立绘不被任何消息引用）。
 func PortraitDir() string {
 	portraitDirMu.RLock()
 	override := portraitDirOverride
@@ -185,12 +184,14 @@ func (s Store) SaveDataURL(dataURL string) (Ref, error) {
 		return Ref{}, err
 	}
 	if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
+		touchReused(path)
 		return Ref{Hash: hash, MIME: mime, Extension: ext, Path: path}, nil
 	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return Ref{}, err
 	}
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0644)
 	if errors.Is(err, os.ErrExist) {
+		touchReused(path)
 		return Ref{Hash: hash, MIME: mime, Extension: ext, Path: path}, nil
 	}
 	if err != nil {
@@ -207,6 +208,12 @@ func (s Store) SaveDataURL(dataURL string) (Ref, error) {
 		return Ref{}, writeErr
 	}
 	return Ref{Hash: hash, MIME: mime, Extension: ext, Path: path}, nil
+}
+
+// NOTE: 引用清理靠修改时间给「刚落盘、消息还没引用」的文件留宽限期；复用到很旧的孤儿文件时不刷新，宽限期就失效了。刷新失败不影响保存。
+func touchReused(path string) {
+	now := time.Now()
+	_ = os.Chtimes(path, now, now)
 }
 
 func DecodeDataURL(dataURL string) ([]byte, string, string, error) {
@@ -323,15 +330,9 @@ func (s Store) Remove(hash string) error {
 	return nil
 }
 
-func (s Store) CleanupOlderThan(cutoff time.Time) (int, error) {
-	report := s.CleanupOlderThanReport(cutoff)
-	if len(report.Errors) > 0 {
-		return report.Deleted, report.Errors[0]
-	}
-	return report.Deleted, nil
-}
-
-func (s Store) CleanupOlderThanReport(cutoff time.Time) CleanupReport {
+// RemoveUnreferenced 删除受管图片文件中不在 referenced 里、且修改时间早于 cutoff 的那些。
+// NOTE: referenced 的 key 必须是小写哈希。调用方取引用失败时绝不能传空集合进来，否则整个目录会被清空。
+func (s Store) RemoveUnreferenced(referenced map[string]bool, cutoff time.Time) CleanupReport {
 	base := s.baseDir()
 	if _, err := os.Stat(base); errors.Is(err, os.ErrNotExist) {
 		return CleanupReport{}
@@ -344,7 +345,11 @@ func (s Store) CleanupOlderThanReport(cutoff time.Time) CleanupReport {
 			report.Errors = append(report.Errors, walkErr)
 			return nil
 		}
-		if entry.IsDir() || !isManagedImageFile(path) {
+		if entry.IsDir() {
+			return nil
+		}
+		hash, managed := managedImageHash(path)
+		if !managed || referenced[hash] {
 			return nil
 		}
 		info, err := entry.Info()
@@ -364,37 +369,6 @@ func (s Store) CleanupOlderThanReport(cutoff time.Time) CleanupReport {
 	return report
 }
 
-func StartCleanup(ctx context.Context, store Store, maxAge, interval time.Duration) {
-	if maxAge <= 0 {
-		maxAge = 14 * 24 * time.Hour
-	}
-	if interval <= 0 {
-		interval = 24 * time.Hour
-	}
-	go func() {
-		run := func() {
-			report := store.CleanupOlderThanReport(time.Now().Add(-maxAge))
-			for _, err := range report.Errors {
-				log.Error("image cleanup failed", "err", err)
-			}
-			if report.Deleted > 0 {
-				log.Info("image cleanup deleted old files", "count", report.Deleted)
-			}
-		}
-		run()
-		ticker := time.NewTicker(interval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				run()
-			}
-		}
-	}()
-}
-
 func (s Store) baseDir() string {
 	if strings.TrimSpace(s.Dir) == "" {
 		return DefaultDir()
@@ -407,20 +381,21 @@ func (s Store) pathFor(hash, ext string) string {
 	return filepath.Join(s.baseDir(), hash[:2], hash+ext)
 }
 
-func isManagedImageFile(path string) bool {
+// managedImageHash 从文件名解析出小写哈希；不是 `<哈希><受支持扩展名>` 的文件不归 imagestore 管。
+func managedImageHash(path string) (string, bool) {
 	name := filepath.Base(path)
 	ext := filepath.Ext(name)
 	if ext == "" {
-		return false
+		return "", false
 	}
 	hash := strings.TrimSuffix(name, ext)
 	if !ValidHash(hash) {
-		return false
+		return "", false
 	}
 	for _, format := range supportedFormats {
 		if ext == format.Extension {
-			return true
+			return strings.ToLower(hash), true
 		}
 	}
-	return false
+	return "", false
 }

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/llmcoc/server/internal/models"
+	"github.com/llmcoc/server/internal/services/imagestore"
 	"gorm.io/gorm"
 )
 
@@ -19,6 +20,8 @@ type purgeFixture struct {
 func newPurgeFixture(t *testing.T) purgeFixture {
 	t.Helper()
 	initTestDB(t)
+	// NOTE: purgeOnce 会清理配图目录，必须指到临时目录，不能碰真实的 data/images。
+	t.Cleanup(imagestore.SetDefaultDir(t.TempDir()))
 	if err := models.DB.Exec("PRAGMA foreign_keys = ON").Error; err != nil {
 		t.Fatalf("enable foreign keys: %v", err)
 	}
