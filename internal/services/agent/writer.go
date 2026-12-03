@@ -445,11 +445,11 @@ func buildWriterInstruction(req WriterRequest, gctx GameContext, nsfwMode, paint
 	}
 	sb.WriteString(direction)
 	sb.WriteString("\n</director_instruction>\n")
-	toolClause := writerInstructionToolClauseOff
+	toolClause, tailClause := writerInstructionToolClauseOff, writerInstructionTailOff
 	if paintOK {
-		toolClause = writerInstructionToolClauseOn
+		toolClause, tailClause = writerInstructionToolClauseOn, writerInstructionTailOn
 	}
-	sb.WriteString("这是 KP 刚刚交给你的导演指令(对应上文 call_id 相同的调用)。你的任务是在这份任务单的框架内完成它：把必写项按顺序全部写进一段 role play 文本,在已有正文的基础上保持逻辑、时间、空间上的连贯,只在可补范围内补细节,不增加任务单之外的事件、人物和对白,也不要漏写必写项,不要写上文里其他 write 调用的内容。只输出这段 role play 文本本身:" + toolClause + ",不要生成 ask_players、narrate 等调用,不要点名、提问或给推荐行动,不要输出任何标签")
+	sb.WriteString("这是 KP 刚刚交给你的导演指令(对应上文 call_id 相同的调用)。你的任务是在这份任务单的框架内完成它：把必写项按顺序全部写进一段 role play 文本,在已有正文的基础上保持逻辑、时间、空间上的连贯,只在可补范围内补细节,不增加任务单之外的事件、人物和对白,也不要漏写必写项,不要写上文里其他 write 调用的内容。只输出这段 role play 文本本身:" + toolClause + ",不要生成 ask_players、narrate 等调用,不要点名、提问或给推荐行动,不要输出任何标签," + tailClause)
 	if nsfwMode {
 		sb.WriteString(",请将描写的重点放在色情场景上重点突出女角色的反应\n")
 		sb.WriteString(writerNSFWPromptSuffix)

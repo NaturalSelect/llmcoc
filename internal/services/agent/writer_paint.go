@@ -58,7 +58,10 @@ const (
 	</revision>`
 
 	writerInstructionToolClauseOff = `不要调用工具`
-	writerInstructionToolClauseOn  = `只有 paint 和 reset_text 可以调用(paint 用于配图，遇到新场景、人物登场、关键转折等时机应主动配图，输出任何文字之前先清点这段正文里必须配图的时机，确保没有漏掉必要的画图请求；调用前必须先写出这张图所描绘的那段正文，写完直接调用，调用前不要写图片行，图片跟在对应情节之后，不要一上来就配图；reset_text 用于写到一半发现不对时清空已写正文后重写)，不要调用其它工具`
+	writerInstructionToolClauseOn  = `只有 paint 和 reset_text 可以调用(paint 用于配图，遇到新场景、人物登场、关键转折等时机应主动配图；调用前必须先写出这张图所描绘的那段正文，写完直接调用，调用前不要写图片行，图片跟在对应情节之后，不要一上来就配图；reset_text 用于写到一半发现不对时清空已写正文后重写)，不要调用其它工具`
+
+	writerInstructionTailOff = `动笔之前先逐字读一遍导演指令：必写项一条不漏，人名、数字、说话人和先后顺序照写，指令没写明的不脑补`
+	writerInstructionTailOn  = writerInstructionTailOff + `；输出任何文字之前也要先清点一遍必须配图的时机，确保没有漏掉必要的画图请求(清点不等于先画，仍然先写出对应的文字再调用 paint)`
 )
 
 // renderWriterPaint 按 paintOK 渲染 Writer 提示词里的配图相关片段；关闭时与引入 paint 之前的提示词逐字节一致。

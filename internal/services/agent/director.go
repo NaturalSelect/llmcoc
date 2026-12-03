@@ -458,6 +458,10 @@ RP只是写法，不是放行：选项仍是入口，不得夹带内心独白、
 </rules>
 `
 
+// NOTE: kpAnswerReminder 贴在玩家回答(<player_turn>)之后，只放最短的两条红线；完整清单在随后的 <system-reminder> 里。
+const kpAnswerReminder = `<answer_reminder>保持对文字的敏感性是最重要的事项：逐字读玩家的原话和剧本文字，不抓大意；对一件事不知道如何处理，就先check_rule询问规则书，不凭印象、不自创——见[TEXT-SENSITIVITY]。任何write/narrate/ask_players之前，先清点有没有漏掉的机制结算和检定，用文字写下的机制(<mechanics>、<timeline>、物品与法术描述等)也一样，生效了就要体现在剧情里——见[MECHANIC-SWEEP]。</answer_reminder>
+`
+
 // NOTE: kpTurnReminder 是每轮追加在 user 消息末尾的执行清单，只放"本轮要立刻做什么"和最常被违反的红线。
 // NOTE: 长会话里系统提示词会被稀释，所以动作清单要贴近生成位置；规则定义不在这里重复，只用锚点引用回系统提示词。
 // NOTE: 不含外层<system-reminder>标签，由 buildKPTurnOpening 和 timeline/mechanics/config 等一起包进同一层，避免嵌套。
@@ -649,6 +653,7 @@ func buildKPTurnOpening(gctx GameContext, floor int, tempNPCs []models.SessionNP
 	stateSB.WriteString(fmt.Sprintf("\n<player_turn floor=%d>\n", floor))
 	stateSB.WriteString(buildKPCurrentActionBlock(gctx))
 	stateSB.WriteString("</player_turn>\n")
+	stateSB.WriteString(kpAnswerReminder)
 
 	// Timeline 和 Mechanics 是每轮都要参考的节奏推进依据（对应 ACTIVE-PACING
 	// 规则的"时间条件"“scene/triggers”），每轮都以运行时最新值重新生成并原样归档，

@@ -656,6 +656,38 @@ func TestBuildWriterInstruction(t *testing.T) {
 	}
 }
 
+// TestBuildWriterInstructionCarriesTailReminder 验证续写指令末尾提醒逐字读导演指令，配图清点只在能配图时出现，
+// 并且提醒排在 NSFW 后缀之前、仍然跟在“不要输出任何标签”之后。
+func TestBuildWriterInstructionCarriesTailReminder(t *testing.T) {
+	gctx := GameContext{Session: models.GameSession{ID: 1}}
+	noPaint := buildWriterInstruction(WriterRequest{Direction: "继续描述"}, gctx, false, false).Content
+	withPaint := buildWriterInstruction(WriterRequest{Direction: "继续描述"}, gctx, false, true).Content
+
+	for name, got := range map[string]string{"no paint": noPaint, "paint": withPaint} {
+		for _, want := range []string{"动笔之前先逐字读一遍导演指令", "必写项一条不漏", "指令没写明的不脑补"} {
+			if !strings.Contains(got, want) {
+				t.Errorf("%s instruction missing %q:\n%s", name, want, got)
+			}
+		}
+		if strings.Index(got, "不要输出任何标签") > strings.Index(got, "动笔之前先逐字读一遍导演指令") {
+			t.Errorf("%s instruction should put the tail reminder after the tag ban", name)
+		}
+	}
+	if strings.Contains(noPaint, "paint") || strings.Contains(noPaint, "画图") {
+		t.Errorf("instruction without paint must not mention painting:\n%s", noPaint)
+	}
+	for _, want := range []string{"没有漏掉必要的画图请求", "清点不等于先画"} {
+		if !strings.Contains(withPaint, want) {
+			t.Errorf("paint instruction missing %q:\n%s", want, withPaint)
+		}
+	}
+
+	nsfw := buildWriterInstruction(WriterRequest{Direction: "继续描述"}, gctx, true, true).Content
+	if strings.Index(nsfw, "没有漏掉必要的画图请求") > strings.Index(nsfw, "explicit_scene_requirements") {
+		t.Errorf("tail reminder should come before the NSFW suffix:\n%s", nsfw)
+	}
+}
+
 // TestRunWriterStream_RoomNSFWNonNSFWCallUsesAllAgesPrompt 验证房间开启NSFW、本次write标记为
 // false时,实际发给默认Writer的system prompt是全年龄版本。
 func TestRunWriterStream_RoomNSFWNonNSFWCallUsesAllAgesPrompt(t *testing.T) {
