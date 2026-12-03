@@ -72,6 +72,14 @@ var grok4_3JailbreakPrompt string
 //go:embed jailbreaks/grok-4.5.md
 var grok4_5JailbreakPrompt string
 
+//go:embed jailbreaks/muse-spark-1.1.md
+var museSpark1_1JailbreakPrompt string
+
+//go:embed jailbreaks/muse-spark.md
+var museSpark1_2JailbreakPrompt string
+
+var museSpark1_3JailbreakPrompt string = museSpark1_2JailbreakPrompt
+
 func matchLength(left, right string) int {
 	matchLen := 0
 	for i := 0; i < len(left) && i < len(right); i++ {
@@ -188,6 +196,21 @@ func withJailbreakPrompt(prompt string, model string) string {
 		{
 			model:  "grok-4.3",
 			header: grok4_3JailbreakPrompt,
+		},
+		{
+			model:  "muse-spark-1.1",
+			header: museSpark1_1JailbreakPrompt,
+			tail:   "",
+		},
+		{
+			model:  "muse-spark-1.2",
+			header: museSpark1_2JailbreakPrompt,
+			tail:   "",
+		},
+		{
+			model:  "muse-spark-1.3",
+			header: museSpark1_3JailbreakPrompt,
+			tail:   "",
 		},
 	}
 	match := &prompts[0]
