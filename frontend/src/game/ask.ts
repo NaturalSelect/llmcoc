@@ -6,23 +6,28 @@ import type { Room } from './roomState'
 
 export const CHAT_MAX_CHARS = 2000
 
+// NOTE: send 记录这次提交的请求状态：sending 请求在途，failed 请求失败。两种状态下 pick / input 都原样保留，所以重试和回到编辑都不丢内容
+export type AskSend = 'idle' | 'sending' | 'failed'
+
 export interface AskDraft {
   pick: string[]
   editing: boolean
   input: string
+  send: AskSend
 }
 
-// 'card' 作答中，'done' 已提交后收成一行摘要；没有被点名时为空串
-export type AskView = '' | 'card' | 'done'
+// 'card' 作答中，'sending' / 'failed' 提交请求在途或失败，'done' 已提交后收成一行摘要；没有被点名时为空串
+export type AskView = '' | 'card' | 'sending' | 'failed' | 'done'
 
 export function createAskDraft(): AskDraft {
-  return { pick: [], editing: false, input: '' }
+  return { pick: [], editing: false, input: '', send: 'idle' }
 }
 
 export function resetAskDraft(draft: AskDraft): void {
   draft.pick = []
   draft.editing = false
   draft.input = ''
+  draft.send = 'idle'
 }
 
 // NOTE: 周期一开始，上一个问题就已经收口；残留的勾选和草稿不能带到下一次点名。页面在控制器的 onFrame 回调里调用它
@@ -37,7 +42,25 @@ export function askOpen(room: Room | null): room is Room {
 
 export function askView(room: Room | null, draft: AskDraft): AskView {
   if (!askOpen(room)) return ''
+  if (draft.send !== 'idle') return draft.send
   return room.me.submitted && !draft.editing ? 'done' : 'card'
+}
+
+// 请求已经在途时返回 false，调用方不要重复发出
+export function beginSend(draft: AskDraft): boolean {
+  if (draft.send === 'sending') return false
+  draft.send = 'sending'
+  return true
+}
+
+// NOTE: 请求在途时草稿可能已被周期开始等事件重置，这时不能把已经收口的问题重新标成失败
+export function failSend(draft: AskDraft): void {
+  if (draft.send === 'sending') draft.send = 'failed'
+}
+
+// 发送失败后回到作答卡片，草稿内容还在
+export function reopenDraft(draft: AskDraft): void {
+  if (draft.send === 'failed') draft.send = 'idle'
 }
 
 // NOTE: 问题卡挂在最近一条点名消息下面；找不到点名消息，或它之后已有玩家发言时返回 null，由页面把卡片放到消息流末尾

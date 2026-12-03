@@ -8,16 +8,19 @@ import {
   askOptions,
   askTag,
   askView,
+  beginSend,
   cancelEdit,
   characterMadnessLabel,
   createAskDraft,
   draftAnswer,
+  failSend,
   findBurnableFailedCheck,
   insertDialogueQuotes,
   isCharacterMad,
   quickCharacterItems,
   quickCharacterSkills,
   quickCharacterSpells,
+  reopenDraft,
   resetAskDraft,
   resetDraftOnFrame,
   startEdit,
@@ -130,7 +133,63 @@ describe('ask', () => {
     startEdit(room, draft)
     draft.input = '我踹门'
     resetAskDraft(draft)
-    expect(draft).toStrictEqual({ pick: [], editing: false, input: '' })
+    expect(draft).toStrictEqual({ pick: [], editing: false, input: '', send: 'idle' })
+  })
+
+  test('提交请求的状态：在途时不重复发出，失败后草稿原样保留，可以回到卡片或直接重试', () => {
+    const room = askingRoom()
+    room.messages.push(ask(200, ['敲门']))
+    const draft = createAskDraft()
+    toggleOption(room, draft, '敲门')
+    draft.input = '我推门'
+    expect(askView(room, draft)).toBe('card')
+
+    expect(beginSend(draft)).toBe(true)
+    expect(beginSend(draft)).toBe(false)
+    expect(askView(room, draft)).toBe('sending')
+    toggleOption(room, draft, '敲门')
+    expect(draft.pick).toStrictEqual(['敲门'])
+
+    failSend(draft)
+    expect(askView(room, draft)).toBe('failed')
+    expect(draftAnswer(room, draft)).toBe('敲门\n我推门')
+    expect(beginSend(draft)).toBe(true)
+    failSend(draft)
+
+    reopenDraft(draft)
+    expect(askView(room, draft)).toBe('card')
+    expect(draft.input).toBe('我推门')
+    expect(draft.pick).toStrictEqual(['敲门'])
+  })
+
+  test('请求在途时草稿被新周期重置：迟到的失败不会把已经收口的问题重新标成失败', () => {
+    const draft = createAskDraft()
+    beginSend(draft)
+    resetDraftOnFrame(draft, { type: 'floor_start' })
+    failSend(draft)
+    expect(draft.send).toBe('idle')
+
+    reopenDraft(draft)
+    expect(draft.send).toBe('idle')
+  })
+
+  test('发送中和失败只在被点名时显示；重新提交已提交的内容时也走发送状态', () => {
+    const draft = createAskDraft()
+    beginSend(draft)
+    const room = askingRoom()
+    room.spotlight.askedMe = false
+    expect(askView(room, draft)).toBe('')
+
+    const editing = askingRoom()
+    editing.me.submitted = true
+    editing.me.draft = '我推门'
+    const redraft = createAskDraft()
+    startEdit(editing, redraft)
+    expect(askView(editing, redraft)).toBe('card')
+    beginSend(redraft)
+    expect(askView(editing, redraft)).toBe('sending')
+    resetAskDraft(redraft)
+    expect(askView(editing, redraft)).toBe('done')
   })
 
   test('没有被点名时不能进入修改', () => {
@@ -175,10 +234,10 @@ describe('ask', () => {
 
     resetDraftOnFrame(draft, { type: 'kp_status' })
     resetDraftOnFrame(draft, { type: 'message_new' })
-    expect(draft).toStrictEqual({ pick: ['x'], editing: true, input: '残留' })
+    expect(draft).toStrictEqual({ pick: ['x'], editing: true, input: '残留', send: 'idle' })
 
     resetDraftOnFrame(draft, { type: 'floor_start' })
-    expect(draft).toStrictEqual({ pick: [], editing: false, input: '' })
+    expect(draft).toStrictEqual({ pick: [], editing: false, input: '', send: 'idle' })
   })
 
   test('插入「」：无选中时光标落进括号内，有选中时包住选中内容', () => {

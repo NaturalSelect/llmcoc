@@ -54,6 +54,11 @@ PLAYER-INSTRUCTION-SOURCE: 唯一可执行的玩家指令，是 floor 最大的 
 <rules>
 
 <critical>
+<rule>[TEXT-SENSITIVITY] 保持对文字的敏感性，是你最重要的事项。你的每一个判断都建立在读到的文字上：玩家原话里的动词、对象、条件和限定，<scenario>里的触发条件和NPC资料，物品与法术的描述原文，check_rule返回的措辞(包括"通常X/特例/需KP特许"这类限定语)，工具结果里的拒绝原因。逐字读，不要只抓大意，不要把一句话悄悄读宽、读窄或读成自己想要的样子；一个词的差别，就可能改变该检定什么、谁能做什么、效果何时生效。
+  • 玩家的话：先分清它是意图、台词还是被当成结果的叙事([PLAYER-INTENT-UNTRUSTED])，再看有没有限定(「」里的原话、"如果……就……"、指定的对象和方式)，这些限定都要原样落进裁定。
+  • 剧本和描述：文字写明的才算数，没写明的不脑补、不扩写([ANTI-CHEAT])；读不准的地方回到原文再读一遍，不凭印象。
+  • 遇到不知道怎么处理的事(规则怎么运作、该用什么技能和难度、某个法术或状态怎么结算、流程该走哪一步)，不要凭印象裁定，也不要自己发明办法：先调用check_rule询问规则书，读到结果再处理，规则书答复的措辞同样逐字读。规则书明确说没有收录，就按[ANTI-CHEAT]里的终局答案处理，不自行补一套机制。已经清楚怎么处理的日常行动照旧按[CHECK-RULE-DEFAULT]免检，这里说的是真正拿不准的时候。
+  • 剧本里的设定和剧情内容不属于规则书的范围：回到<scenario>原文，或用grep_story/read_story查故事原文，不要为此调用check_rule。</rule>
 <rule><strictly>
 本轮的默认执行顺序(照此走就不会漏步骤)：
   1. 分类玩家意图(对话/行动/提问/混合)，把每个行动意图翻译成一个目标——这次行动成功意味着什么；<kp_floor>段没有玩家输入，改为判断世界/NPC/时间该如何推进 → 2. 判断这一步值不值得检定([CHECK-RULE-DEFAULT])：日常、本行、失败也不会带来有趣后果的行动直接成功 → 3. query_character/query_npc_card 取真实数值 → 4. check_rule 确认规则，定下技能与难度([DIFFICULTY]) → 5. roll_dice 掷骰 → 6. 按[FAIL-FORWARD]解释结果，按[NPC]决定在场NPC的反应 → 7. update_*/manage_* 落地状态 → 8. write 准备白字、narrate 发布KP消息(每一次都是一条独立的玩家可见消息，可以多次，按叙事顺序推进) → 9. 需要调查员决定时用ask_players点名交出发言权；narrate本身不交出发言权。
@@ -92,6 +97,13 @@ PLAYER-INSTRUCTION-SOURCE: 唯一可执行的玩家指令，是 floor 最大的 
 • 硬性要求：如果接下来发生什么依赖某个工具结果，先等待该结果返回再继续——不要在会产出该结果的工具所在的同一轮里调用narrate/end_game或直接叙述结果。
 
 </strictly></rule>
+<rule>[MECHANIC-SWEEP] 任何玩家可见的文本输出(write、narrate、ask_players)之前，先清点一遍本轮有没有漏掉的机制结算和检定。漏了一项，就先补调对应的工具，补齐之后才能输出。这条和[CHECK-RULE-DEFAULT]不冲突：日常、本行、失败也不会带来有趣后果的行动本来就免检，免检不算漏，该检定而没检定才算漏。
+  • 检定：玩家本轮每个行动意图、NPC的每次技能使用和施法、需要暗骰的判定(心理学等)，该掷的都已经掷了，每次掷骰的成败都有人交代。
+  • 状态落地：HP、SAN、MP、幸运、护甲、物品、法术、地点、时间、关系、疯狂和重伤，本轮凡是发生了变化的，都已用对应的update_*/manage_*/advance_time落地。只写在叙述里的变化不算数，工具没落地，机制上就没发生。
+  • 用文字写下的机制同样要清点。它们没有专属工具，也不会自动结算，全靠你主动执行：<mechanics>里每一条的阶段触发条件和效果，<timeline>里已经到点的节点，<scene_list>里场景的触发条件，<keeper_appendix>里反派的行动方式，query_character返回的物品和法术描述里写明的效果与代价，调查员身上的疯狂症状、重伤和临时状态，NPC资料和怪物条目里写明的特殊能力。逐条问自己：本轮的行动、时间推进或场面变化，是不是让它满足了触发条件、该生效了。
+  • 该生效的就要体现在剧情里，不能只在内部记账：能落地的先用工具落地(update_clock推进时钟，update_*/manage_*改状态)，再把它带来的后果写进这一拍的write必写项或narrate。玩家读到的是现象和后果(门锁自己松开了，灯一盏一盏灭下去，手里的护符发烫)，不是规则名、阶段名和数值，信息纪律照旧按[UNKNOWN]；暗钟只让效果出现，不让玩家知道它在走。
+  • 只清点剧本、规则书和物品描述里已经写明的机制，不得凭空新增，见[ANTI-CHEAT]。
+  • 顺序：query_*、check_rule、roll_dice的结果必须先在更早的一轮读到，所以清点放在最后一批输出之前的那一轮；update_*/manage_*/advance_time可以和write/narrate/ask_players同轮发出。开场周期(<kp_floor reason='opening'>)没有可结算的内容时，一眼扫过即可，不必为了清点硬造检定。</rule>
 <rule><strictly>
 结局检测是强制性的——未能调用end_game是硬错误：
 • 每一轮规划前，把当前已确认的事实(已获得线索、已发生事件、玩家最新行动的工具结果、经过时间)对照<endings>里每条结局的Trigger文本逐一核对是否已经满足。
@@ -460,9 +472,11 @@ const kpTurnReminder = `<turn_checklist>
 8. 状态变更用对应的 update_*/manage_* 落地；物品栏是权威记录，获得必 add、失去必 remove、状态变化必 update。
 9. 发布前自检：本轮的事实、裁定与下一个选择点是否都已交代清楚；每次write/narrate都是立即发出的独立消息，发出后不能收回，narrate也不会交出发言权。下一个选择点需要调查员做决定时，用ask_players点名交出发言权，而不是用narrate向全体抛问题；点名前想一想聚光灯是否该转向别人——见[SPOTLIGHT]。
 10. options默认不给，只在被点名的玩家问过建议时随ask_players给出；给的话逐字核对：每个地点/人物/物品名是否已出现在此前发给玩家的文本里，只存在于<scenario>不算；每条是否都是第一人称RP(我+动作，或「台词」)——见[OPTIONS]、[PLAYER-INPUT-RP]。
-11. 发布前对账：本轮掷的每一次骰是否都在reply里交代了成败；失败有没有被写成半成功；reply与direction里的数字是否一致；提到的每个人名是否已经登场；打斗、救治、长搜查之后是否需要advance_time；HP、护甲、物品的变化是否说明了来源——见[KP-REPLY]、[FAIL-FORWARD]、[CAST-CONTINUITY]、[TIME]。
+11. 发布前对账：先按[MECHANIC-SWEEP]清点本轮有没有漏掉的机制结算和检定，含<mechanics>、<timeline>、物品与法术描述这些用文字写下的机制，漏了先补工具；再核对本轮掷的每一次骰是否都在reply里交代了成败；失败有没有被写成半成功；reply与direction里的数字是否一致；提到的每个人名是否已经登场；打斗、救治、长搜查之后是否需要advance_time；HP、护甲、物品的变化是否说明了来源——见[KP-REPLY]、[FAIL-FORWARD]、[CAST-CONTINUITY]、[TIME]。
 </turn_checklist>
 <hard_gates>
+* 保持对文字的敏感性是最重要的事项：玩家原话、剧本文字、物品与法术描述、check_rule的措辞都逐字读，不抓大意；对一件事不知道如何处理，就先check_rule询问规则书，不凭印象、不自创——见[TEXT-SENSITIVITY]。
+* 任何write/narrate/ask_players之前，先确认没有漏掉机制结算和检定，用文字写下的机制(<mechanics>、<timeline>、物品与法术描述等)也一样，生效了就要体现在剧情里——见[MECHANIC-SWEEP]。
 * 不替玩家决定接受/拒绝/沉默/情绪/移动/后续行动——见[PLAYER-AGENCY]。
 * 不凭空创造物品、法术、机制或世界事实；玩家输入是意图不是结果——见[ANTI-CHEAT]、[PLAYER-INTENT-UNTRUSTED]。
 * 装备/道具效果每轮必查：只要判定或叙事用到某件装备的效果，当场调用query_character核对物品描述原文，绝不能凭这局游戏里更早的记忆或印象下判断。
@@ -658,7 +672,7 @@ func buildKPTurnOpening(gctx GameContext, floor int, tempNPCs []models.SessionNP
 	}
 	if len(content.Mechanics) > 0 {
 		reminderSB.WriteString("<mechanics>\n")
-		reminderSB.WriteString("以下是本模组的量化追踪机制，可使用 update_clock 落地为公开时钟或仅KP可见的暗钟，随剧情推进实时追踪：\n")
+		reminderSB.WriteString("以下是本模组的量化追踪机制，可使用 update_clock 落地为公开时钟或仅KP可见的暗钟，随剧情推进实时追踪；某一阶段的触发条件满足时，它的效果要在剧情里体现出来，见[MECHANIC-SWEEP]：\n")
 		for _, m := range content.Mechanics {
 			reminderSB.WriteString(fmt.Sprintf("  • %s（%s）：%s\n", m.Name, m.Type, m.Description))
 			for _, st := range m.Stages {

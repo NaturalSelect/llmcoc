@@ -324,6 +324,91 @@ describe('GameView', () => {
     wrapper.unmount()
   })
 
+  // NOTE: 在 setup 的假 fetch 之上，只接管 /chat：respond 返回 Promise 就能让请求一直挂着
+  function stubChat(respond: () => Promise<Response> | Response) {
+    const base = globalThis.fetch
+    const calls = { count: 0 }
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((path: string, init?: RequestInit) => {
+        if (path !== '/api/sessions/7/chat') return base(path, init)
+        calls.count++
+        return Promise.resolve(respond())
+      }),
+    )
+    return calls
+  }
+
+  async function fillAndSubmit(wrapper: Awaited<ReturnType<typeof setup>>['wrapper']) {
+    await wrapper.findAll('button').find((b) => b.text().includes('绕到后院'))!.trigger('click')
+    await wrapper.find('textarea').setValue('小心点')
+    await wrapper.findAll('button').find((b) => b.text() === '提交')!.trigger('click')
+    await flushPromises()
+  }
+
+  test('提交请求还在途时：立刻收成「发送中」并保留内容，不能重复提交；确认后变成「已提交」', async () => {
+    const { wrapper } = await setup()
+    let release: (r: Response) => void = () => {}
+    const calls = stubChat(() => new Promise<Response>((resolve) => (release = resolve)) as unknown as Response)
+    await fillAndSubmit(wrapper)
+
+    const sent = wrapper.find('[data-testid="ask-sent"]')
+    expect(sent.attributes('data-state')).toBe('sending')
+    expect(sent.attributes('aria-busy')).toBe('true')
+    expect(sent.text()).toContain('发送中')
+    expect(sent.text()).toContain('绕到后院')
+    expect(sent.text()).toContain('小心点')
+    expect(wrapper.find('textarea').exists()).toBe(false)
+    expect(wrapper.findAll('button').some((b) => b.text() === '提交' || b.text().includes('修改'))).toBe(false)
+    expect(calls.count).toBe(1)
+
+    release(json({}, 202))
+    await flushPromises()
+    expect(wrapper.find('[data-testid="ask-sent"]').attributes('data-state')).toBe('done')
+    expect(wrapper.text()).toContain('已提交你的行动')
+    expect(wrapper.text()).not.toContain('发送中')
+    expect(calls.count).toBe(1)
+    wrapper.unmount()
+  })
+
+  test('提交失败：显示「发送失败」并保留内容，点重试再发一次，成功后变成「已提交」', async () => {
+    const { wrapper } = await setup()
+    let status = 422
+    const calls = stubChat(() => json({ error: '输入被拦截' }, status))
+    await fillAndSubmit(wrapper)
+
+    const failed = wrapper.find('[data-testid="ask-sent"]')
+    expect(failed.attributes('data-state')).toBe('failed')
+    expect(failed.text()).toContain('发送失败')
+    expect(failed.text()).toContain('绕到后院')
+    expect(failed.text()).toContain('小心点')
+    expect(useUiStore().toasts.map((t) => t.message)).toContain('输入被拦截')
+    expect(calls.count).toBe(1)
+
+    status = 202
+    await wrapper.findAll('button').find((b) => b.text().includes('重试'))!.trigger('click')
+    await flushPromises()
+    expect(calls.count).toBe(2)
+    expect(wrapper.find('[data-testid="ask-sent"]').attributes('data-state')).toBe('done')
+    expect(wrapper.text()).toContain('已提交你的行动')
+    wrapper.unmount()
+  })
+
+  test('网络错误同样标成发送失败；点「修改」回到问题卡，勾选和写好的内容都还在', async () => {
+    const { wrapper } = await setup()
+    stubChat(() => Promise.reject(new TypeError('Failed to fetch')) as unknown as Response)
+    await fillAndSubmit(wrapper)
+    expect(wrapper.find('[data-testid="ask-sent"]').attributes('data-state')).toBe('failed')
+    expect(useUiStore().toasts.map((t) => t.message)).toContain('网络错误，请重试')
+
+    await wrapper.findAll('button').find((b) => b.text().includes('修改'))!.trigger('click')
+    expect(wrapper.find('[data-testid="ask-sent"]').exists()).toBe(false)
+    expect((wrapper.find('textarea').element as HTMLTextAreaElement).value).toBe('小心点')
+    const picked = wrapper.findAll('button').find((b) => b.text().includes('绕到后院'))!
+    expect(picked.attributes('aria-pressed')).toBe('true')
+    wrapper.unmount()
+  })
+
   test('没有选择也没有输入时提交按钮不可用', async () => {
     const { wrapper } = await setup()
     const submit = wrapper.findAll('button').find((b) => b.text() === '提交')!

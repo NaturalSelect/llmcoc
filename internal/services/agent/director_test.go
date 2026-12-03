@@ -1243,3 +1243,92 @@ func TestDirectorPromptCarriesMapRule(t *testing.T) {
 		t.Error("director summary prompt should keep the last map shown to players")
 	}
 }
+
+// TestDirectorPromptCarriesMechanicSweepRule 验证 Director 提示词要求输出前先清点机制结算和检定，
+// 覆盖用文字写下的机制（mechanics、timeline、物品与法术描述），要求生效后体现在剧情里，
+// 并且每轮提醒的清单、硬红线和 <mechanics> 导语都回指这条规则。
+func TestDirectorPromptCarriesMechanicSweepRule(t *testing.T) {
+	start := strings.Index(kpSystemPrompt, "<rule>[MECHANIC-SWEEP]")
+	if start < 0 {
+		t.Fatal("kp system prompt should define [MECHANIC-SWEEP]")
+	}
+	rule := kpSystemPrompt[start:]
+	rule = rule[:strings.Index(rule, "</rule>")]
+	for _, want := range []string{
+		"write、narrate、ask_players)之前，先清点",
+		"漏了一项，就先补调对应的工具",
+		"免检不算漏，该检定而没检定才算漏",
+		"用文字写下的机制同样要清点",
+		"<mechanics>",
+		"<timeline>",
+		"物品和法术描述里写明的效果与代价",
+		"体现在剧情里",
+		"不是规则名、阶段名和数值",
+		"暗钟只让效果出现",
+		"不得凭空新增",
+		"更早的一轮读到",
+	} {
+		if !strings.Contains(rule, want) {
+			t.Errorf("[MECHANIC-SWEEP] should contain %q", want)
+		}
+	}
+
+	if !strings.Contains(kpTurnReminder, "[MECHANIC-SWEEP]") {
+		t.Error("turn checklist should point at [MECHANIC-SWEEP]")
+	}
+	start = strings.Index(kpTurnReminder, "<hard_gates>")
+	end := strings.Index(kpTurnReminder, "</hard_gates>")
+	if start < 0 || end < start || !strings.Contains(kpTurnReminder[start:end], "[MECHANIC-SWEEP]") {
+		t.Error("hard gates should restate [MECHANIC-SWEEP]")
+	}
+
+	gctx := GameContext{Session: models.GameSession{ID: 1, TurnRound: 1, Scenario: models.Scenario{
+		Content: models.JSONField[models.ScenarioContent]{Data: models.ScenarioContent{
+			Mechanics: []models.MechanicData{{Name: "仪式倒计时", Type: "clock", Description: "祭坛上的蜡烛"}},
+		}},
+	}}}
+	msgs := buildKPTurnOpening(gctx, 1, nil, "", nil, nil)
+	if len(msgs) != 2 || !strings.Contains(msgs[1].Content, "[MECHANIC-SWEEP]") {
+		t.Error("<mechanics> block should tell the director that triggered effects must show up in the story")
+	}
+}
+
+// TestDirectorPromptCarriesTextSensitivityRule 验证 Director 提示词把对文字的敏感性列为最重要事项，
+// 拿不准时先 check_rule 询问规则书，剧本内容则回原文查，并且每轮硬红线回指这条规则。
+func TestDirectorPromptCarriesTextSensitivityRule(t *testing.T) {
+	start := strings.Index(kpSystemPrompt, "<rule>[TEXT-SENSITIVITY]")
+	if start < 0 {
+		t.Fatal("kp system prompt should define [TEXT-SENSITIVITY]")
+	}
+	if critical := strings.Index(kpSystemPrompt, "<critical>"); critical < 0 || critical > start {
+		t.Error("[TEXT-SENSITIVITY] should sit inside <critical>")
+	}
+	rule := kpSystemPrompt[start:]
+	rule = rule[:strings.Index(rule, "</rule>")]
+	for _, want := range []string{
+		"保持对文字的敏感性，是你最重要的事项",
+		"逐字读",
+		"check_rule返回的措辞",
+		"不知道怎么处理的事",
+		"先调用check_rule询问规则书",
+		"不自行补一套机制",
+		"grep_story/read_story",
+		"不要为此调用check_rule",
+	} {
+		if !strings.Contains(rule, want) {
+			t.Errorf("[TEXT-SENSITIVITY] should contain %q", want)
+		}
+	}
+
+	start = strings.Index(kpTurnReminder, "<hard_gates>")
+	end := strings.Index(kpTurnReminder, "</hard_gates>")
+	if start < 0 || end < start {
+		t.Fatal("turn reminder should contain a <hard_gates> section")
+	}
+	gates := kpTurnReminder[start:end]
+	for _, want := range []string{"保持对文字的敏感性是最重要的事项", "先check_rule询问规则书", "[TEXT-SENSITIVITY]"} {
+		if !strings.Contains(gates, want) {
+			t.Errorf("hard gates should contain %q", want)
+		}
+	}
+}

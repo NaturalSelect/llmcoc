@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Backpack, BookOpen, Check, Eye, Flame, Hand, Pencil, Quote, Sparkles, WandSparkles } from '@lucide/vue'
+import { Backpack, BookOpen, Check, CircleAlert, Clock, Eye, Flame, Hand, Pencil, Quote, RotateCw, Sparkles, WandSparkles } from '@lucide/vue'
 import { computed, nextTick, ref } from 'vue'
 import type { CharacterCard } from '@/api/types'
 import BaseButton from '@/components/base/BaseButton.vue'
@@ -21,6 +21,7 @@ import {
   quickCharacterItems,
   quickCharacterSkills,
   quickCharacterSpells,
+  reopenDraft,
   startEdit,
   toggleOption,
 } from '@/game/ask'
@@ -39,6 +40,8 @@ const locked = computed(() => askLocked(props.room))
 const options = computed(() => askOptions(props.room))
 const answer = computed(() => draftAnswer(props.room, props.draft))
 const count = computed(() => askCharCount(answer.value))
+// NOTE: 已提交的内容以服务端确认过的 room.me.draft 为准；发送中和失败时请求还没确认，显示的是草稿
+const sentText = computed(() => (view.value === 'done' ? props.room.me.draft : answer.value))
 const currentLuck = computed(() => statNum(props.card, 'luck'))
 const burnable = computed(() => findBurnableFailedCheck(props.room, props.card?.name, currentLuck.value))
 const inUnderlyingMadness = computed(() => isCharacterMad(props.card))
@@ -305,17 +308,43 @@ function insertItem(name: string) {
     </div>
   </section>
 
-  <section v-else-if="view === 'done'" class="space-y-1.5 rounded-xl bg-surface-2 px-4 py-3 text-sm">
+  <!-- NOTE: 提交的三种结果共用一块：发送中（时钟、内容变暗）、失败（红色提示，内容保留，可重试或改写）、已提交（对勾）。像聊天软件发消息，点下去立刻有反馈，不会让人盯着没反应的按钮 -->
+  <section
+    v-else-if="view === 'sending' || view === 'failed' || view === 'done'"
+    class="space-y-1.5 rounded-xl px-4 py-3 text-sm transition-colors"
+    :class="view === 'failed' ? 'bg-danger/10' : 'bg-surface-2'"
+    :aria-busy="view === 'sending'"
+    data-testid="ask-sent"
+    :data-state="view"
+  >
     <div class="flex items-center justify-between gap-2">
-      <span class="inline-flex items-center gap-1.5 text-success">
+      <span v-if="view === 'sending'" class="inline-flex items-center gap-1.5 text-fg-subtle" aria-live="polite">
+        <Clock :size="16" :stroke-width="1.75" class="shrink-0 animate-pulse motion-reduce:animate-none" aria-hidden="true" />
+        发送中…
+      </span>
+      <span v-else-if="view === 'failed'" class="inline-flex items-center gap-1.5 text-danger" role="alert">
+        <CircleAlert :size="16" :stroke-width="1.75" class="shrink-0" aria-hidden="true" />
+        发送失败，内容已保留
+      </span>
+      <span v-else class="inline-flex items-center gap-1.5 text-success">
         <Check :size="16" :stroke-width="1.75" class="shrink-0" aria-hidden="true" />
         已提交你的行动
       </span>
-      <BaseButton variant="ghost" size="sm" @click="edit">
+      <div v-if="view === 'failed'" class="flex items-center gap-1">
+        <BaseButton variant="ghost" size="sm" @click="reopenDraft(draft)">
+          <Pencil :size="16" :stroke-width="1.75" />
+          修改
+        </BaseButton>
+        <BaseButton size="sm" :disabled="locked" @click="submit">
+          <RotateCw :size="16" :stroke-width="1.75" />
+          重试
+        </BaseButton>
+      </div>
+      <BaseButton v-else-if="view === 'done'" variant="ghost" size="sm" @click="edit">
         <Pencil :size="16" :stroke-width="1.75" />
         修改
       </BaseButton>
     </div>
-    <p v-if="room.me.draft" class="line-clamp-2 whitespace-pre-wrap text-sm text-fg-muted">{{ room.me.draft }}</p>
+    <p v-if="sentText" class="line-clamp-2 whitespace-pre-wrap text-sm" :class="view === 'sending' ? 'text-fg-subtle' : 'text-fg-muted'">{{ sentText }}</p>
   </section>
 </template>

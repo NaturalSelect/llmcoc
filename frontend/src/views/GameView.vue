@@ -29,7 +29,7 @@ import StatusDock from '@/components/game/StatusDock.vue'
 import TableTalkPanel from '@/components/game/TableTalkPanel.vue'
 import AddCompanionModal from '@/components/session/AddCompanionModal.vue'
 import JoinSessionModal from '@/components/session/JoinSessionModal.vue'
-import { askAnchor, askView, createAskDraft, resetAskDraft, resetDraftOnFrame } from '@/game/ask'
+import { askAnchor, askView, beginSend, createAskDraft, failSend, resetAskDraft, resetDraftOnFrame } from '@/game/ask'
 import { showWaiting } from '@/game/banner'
 import { emptyPlacement, placeClassifierLogs } from '@/game/classifierPlacement'
 import { startHistoryMerge } from '@/game/classifier'
@@ -344,9 +344,12 @@ function errMsg(e: unknown): string {
 }
 
 async function submit(text: string) {
+  if (!beginSend(draft)) return
   if (await controller.sendChat(text)) {
     resetAskDraft(draft)
     void nextTick(() => scrollChat(true))
+  } else {
+    failSend(draft)
   }
 }
 
