@@ -272,7 +272,7 @@ const EVENT_TONES: Record<EventTone, string> = {
             data-testid="writer-direction"
           >{{ direction.direction }}</pre>
         </div>
-        <!-- NOTE: renderProse 只放行段落/强调/引用/分隔线和后端图片接口的配图，是这里唯一允许 v-html 的来源 -->
+        <!-- NOTE: renderProse 只放行段落/强调/引用/分隔线/代码和后端图片接口的配图，是这里（含下面的旁白）唯一允许 v-html 的来源 -->
         <p v-if="msg.status === 'failed'" class="text-sm text-danger">{{ error || '叙事生成失败' }}</p>
         <template v-else>
           <pre
@@ -309,7 +309,8 @@ const EVENT_TONES: Record<EventTone, string> = {
       </div>
 
       <div v-else-if="kind === 'kp' || kind === 'ask'">
-        <p class="whitespace-pre-wrap text-base leading-relaxed text-fg">{{ msg.content }}</p>
+        <!-- NOTE: 旁白同样是 AI 生成的不可信文字，和 writer 正文走同一个 renderProse，没有配图，所以不传 illustrations -->
+        <div class="narration-md text-base leading-relaxed text-fg" v-html="renderProse(msg.content)" />
         <p
           v-if="kind === 'ask' && names.length"
           class="mt-3 inline-flex items-center gap-1.5 rounded-full bg-accent/20 px-2.5 py-1 text-xs font-medium text-accent"

@@ -13,9 +13,10 @@ export function renderMarkdown(md: string | null | undefined): string {
   return DOMPurify.sanitize(marked.parse(md || '', { async: false }))
 }
 
-// NOTE: Writer 正文是 AI 生成的不可信文字，只放行小说排版用的标签；标题、列表、链接等去掉标签保留文字。
+// NOTE: Writer 正文和旁白是 AI 生成的不可信文字，只放行小说排版用的标签；标题、列表、链接等去掉标签保留文字。
+// pre / code 用于代码块和行内代码（语言 class 会被下面的钩子去掉，不做高亮）；
 // img 只用于 Painter 的配图，span 只用于「配图生成中」占位
-const PROSE_TAGS = ['p', 'br', 'em', 'strong', 'del', 'blockquote', 'hr', 'img', 'span']
+const PROSE_TAGS = ['p', 'br', 'em', 'strong', 'del', 'blockquote', 'hr', 'pre', 'code', 'img', 'span']
 const PROSE_ATTRS = ['src', 'alt', 'class', 'loading', 'decoding']
 
 const IMAGE_SRC_RE = /^\/api\/images\/[0-9a-f]{64}$/

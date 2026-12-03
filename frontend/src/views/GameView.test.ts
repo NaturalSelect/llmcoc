@@ -698,6 +698,30 @@ describe('GameView', () => {
     wrapper.unmount()
   })
 
+  test('旁白（kp / ask）按 markdown 渲染，支持代码块和行内代码；脚本和外链图片被去掉', async () => {
+    const kp = {
+      id: 4,
+      role: 'assistant',
+      kind: 'kp',
+      status: 'done',
+      floor: 1,
+      content: '**注意**：门上刻着 `XIII`。\n\n```\nline 1\n  line 2\n```\n\n<script>alert(1)</script>\n\n![x](https://evil.example/a.png)',
+    }
+    const ask = { ...askMessage, id: 5, content: '你要*怎么*做？' }
+    const { wrapper } = await setup({ extraMessages: [kp, ask] })
+
+    const kpBox = wrapper.findAll('.narration-md').find((n) => n.text().includes('注意'))!
+    expect(kpBox.find('strong').text()).toBe('注意')
+    expect(kpBox.find('p code').text()).toBe('XIII')
+    expect(kpBox.find('pre code').text()).toBe('line 1\n  line 2')
+    expect(kpBox.find('script').exists()).toBe(false)
+    expect(kpBox.find('img').exists()).toBe(false)
+    expect(kpBox.html()).not.toContain('evil')
+
+    expect(wrapper.findAll('.narration-md em').map((e) => e.text())).toStrictEqual(['怎么'])
+    wrapper.unmount()
+  })
+
   test('离开页面时关闭 WebSocket', async () => {
     const { wrapper, ws } = await setup()
     expect(ws.closed).toBe(false)

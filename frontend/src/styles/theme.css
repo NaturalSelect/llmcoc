@@ -120,28 +120,49 @@
     max-width: 100%;
   }
 
-  /* NOTE: Writer 正文的小说排版：段间留白；引用块是人物读到的信件/字迹，用偏暗的斜体区分；--- 是场景跳转 */
-  .prose-md > * + * {
+  /* NOTE: Writer 正文（.prose-md）和 KP 旁白（.narration-md）共用的排版：段间留白；引用块是人物读到的信件/字迹，用偏暗的斜体区分；--- 是场景跳转；代码块和行内代码用等宽字体 */
+  :is(.prose-md, .narration-md) > * + * {
     margin-top: 0.9em;
   }
-  .prose-md em {
+  :is(.prose-md, .narration-md) em {
     color: var(--color-fg-muted);
   }
-  .prose-md strong {
+  :is(.prose-md, .narration-md) strong {
     font-weight: 600;
     color: var(--color-accent-strong);
   }
-  .prose-md blockquote {
+  :is(.prose-md, .narration-md) blockquote {
     border-left: 1px solid var(--color-line-strong);
     padding-left: 1em;
     color: var(--color-fg-muted);
     font-style: italic;
   }
-  .prose-md hr {
+  :is(.prose-md, .narration-md) hr {
     width: 3em;
     margin-inline: auto;
     border: 0;
     border-top: 1px solid var(--color-line-strong);
+  }
+  :is(.prose-md, .narration-md) code {
+    background: var(--color-surface-3);
+    padding: 1px 5px;
+    border-radius: 4px;
+    font-family: var(--font-mono);
+    font-size: 0.85em;
+    font-style: normal;
+  }
+  :is(.prose-md, .narration-md) pre {
+    background: var(--color-surface-3);
+    padding: 0.75em 1em;
+    border-radius: 0.5rem;
+    overflow-x: auto;
+    line-height: 1.6;
+  }
+  :is(.prose-md, .narration-md) pre code {
+    background: none;
+    padding: 0;
+    border-radius: 0;
+    font-size: 0.85rem;
   }
   /* NOTE: 配图是单格漫画，独占一行全宽；画失败或被过滤掉的图会在段落里留下空内容，隐藏它以免多出一段留白 */
   .prose-md img {

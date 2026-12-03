@@ -130,6 +130,38 @@ describe('renderProse 配图', () => {
   })
 })
 
+describe('renderProse 代码块', () => {
+  test('围栏代码块输出 pre > code，换行和缩进原样保留，尖括号被转义，不插入 br', () => {
+    expect(renderProse('```\nif (a < b) {\n  go()\n}\n```')).toBe('<pre><code>if (a &lt; b) {\n  go()\n}\n</code></pre>\n')
+  })
+
+  test('行内代码输出 code，夹在段落里', () => {
+    expect(renderProse('门上刻着 `XIII`。')).toBe('<p>门上刻着 <code>XIII</code>。</p>\n')
+  })
+
+  test('语言标记不产生 class，代码里的 markdown 和配图语法不被渲染', () => {
+    const html = renderProse('```js\n**不加粗** ![图](illust://1)\n```', { 1: { status: 'done', url: `/api/images/${'ab'.repeat(32)}` } })
+    expect(html).toBe('<pre><code>**不加粗** ![图](illust://1)\n</code></pre>\n')
+  })
+
+  test('代码里的 HTML 只是文字，不会被执行', () => {
+    const html = renderProse('`<script>alert(1)</script>`\n\n```html\n<img src=x onerror="alert(1)">\n```')
+    expect(html).not.toMatch(/<(script|img)\b/)
+    expect(html).toContain('<code>&lt;script&gt;alert(1)&lt;/script&gt;</code>')
+    expect(html).toContain('&lt;img src=x onerror="alert(1)"&gt;')
+  })
+
+  test('正文里直接写的 pre / code 标签：属性全部去掉', () => {
+    const html = renderProse('<pre class="fixed inset-0" onclick="x()"><code class="language-js" style="x:y">a</code></pre>')
+    expect(html).toContain('<pre><code>a</code></pre>')
+    expect(html).not.toMatch(/class|onclick|style/)
+  })
+
+  test('流式正文停在没闭合的代码块里：已写出的部分照常显示为代码', () => {
+    expect(renderProse('前文\n\n```\nline 1\nline 2')).toBe('<p>前文</p>\n<pre><code>line 1\nline 2\n</code></pre>\n')
+  })
+})
+
 describe('renderProse 不影响 renderMarkdown', () => {
   test('渲染过 prose 之后，renderMarkdown 仍放行外链图片、class 和链接补属性', () => {
     renderProse('<img src="https://evil.example/a.png"><span class="x">字</span>')
