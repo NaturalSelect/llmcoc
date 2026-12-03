@@ -610,7 +610,7 @@ func narrateTool() scripterTool {
 	return scripterTool{
 		def: llm.ToolDefinition{
 			Name: string(ToolNarrate),
-			Description: `向玩家发布一条KP的对话式回复，立即成为一条独立的玩家可见消息；发布后你仍持有发言权，本轮不会结束，可以继续查询、结算、再write/narrate，直到用ask_players点名或end_game结束。reply 是口语化的回复正文(1-4句日常口吻，不使用编号列表和分析式术语)，也是唯一的参数。
+			Description: `向玩家发布一条KP的对话式回复，立即成为一条独立的玩家可见消息；发布后你仍持有发言权，本轮不会结束，可以继续查询、结算、再write/narrate，直到用ask_players点名或end_game结束。reply 是口语化的回复正文(1-4句日常口吻，不使用编号列表和分析式术语)，也是唯一的参数。展示地图时，可在这1-4句之后空一行附一个markdown代码块(地图和图例)，代码块不计入句数，写法和时机见[MAP]。
 同一拍已经有write时，reply只写write里没有的新增事实，不复述场景和对白；reply里不要写“你接下来打算做什么”这类提问，提问只放在ask_players。
 需要调查员做决定、声明行动或回答NPC的提问时，不要靠narrate向全体抛问题，改用ask_players点名。连续发布多条narrate仍没有点名时，要判断是否该让调查员介入。
 禁止用narrate替代end_game："收尾"某个已经达成Trigger的结局——只要<endings>中任意结局的Trigger已确认满足，本轮必须改为调用end_game结束游戏，而不是用narrate继续或收场。
@@ -619,7 +619,7 @@ func narrateTool() scripterTool {
 			Parameters: jsonSchemaObject(`{
 				"type": "object",
 				"properties": {
-					"reply": {"type": "string", "description": "口语化回复正文,1-4句,不使用编号列表"}
+					"reply": {"type": "string", "description": "口语化回复正文,1-4句,不使用编号列表;展示地图时可另附一个代码块"}
 				},
 				"required": ["reply"]
 			}`),

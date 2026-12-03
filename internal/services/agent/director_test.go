@@ -1192,3 +1192,54 @@ func TestDirectorHandoutPromptInjection(t *testing.T) {
 		t.Fatalf("character detail should include handout tag:\n%s", detail)
 	}
 }
+
+// TestDirectorPromptCarriesMapRule 验证 Director 提示词带有地图规则：地图只走 narrate.reply 的代码块、
+// 只画玩家已经知道的部分、随探索增补，示例图是纯 ASCII 的矩形，narrate 说明和总结提示词也交代了地图。
+func TestDirectorPromptCarriesMapRule(t *testing.T) {
+	start := strings.Index(kpSystemPrompt, "<rule>[MAP]")
+	if start < 0 {
+		t.Fatal("kp system prompt should define [MAP]")
+	}
+	rule := kpSystemPrompt[start:]
+	rule = rule[:strings.Index(rule, "</rule>")]
+	for _, want := range []string{
+		"只放在narrate.reply里",
+		"地图不能交给Writer",
+		"代码块不计入[KP-REPLY]和[ANTI-LITERARY]的1–4句",
+		"只画调查员此刻已经知道的",
+		"连轮廓、空白格和问号占位都不要",
+		"在上一张的基础上增补",
+		"三个反引号",
+	} {
+		if !strings.Contains(rule, want) {
+			t.Errorf("[MAP] should contain %q", want)
+		}
+	}
+
+	var grid []string
+	for _, line := range strings.Split(rule, "\n") {
+		if strings.HasPrefix(line, "+") || strings.HasPrefix(line, "|") {
+			grid = append(grid, line)
+		}
+	}
+	if len(grid) < 3 {
+		t.Fatalf("[MAP] should carry an example map, got %d grid lines", len(grid))
+	}
+	for _, line := range grid {
+		if len(line) != len(grid[0]) {
+			t.Errorf("example map rows must have equal width, %q is %d wide but the first row is %d", line, len(line), len(grid[0]))
+		}
+		for _, r := range line {
+			if r > 127 {
+				t.Errorf("example map must be pure ASCII, %q has %q", line, r)
+			}
+		}
+	}
+
+	if !strings.Contains(narrateTool().def.Description, "[MAP]") {
+		t.Error("narrate tool should point at [MAP] for the code block exception to its 1-4 sentence limit")
+	}
+	if !strings.Contains(directorSummaryPrompt, "地图") {
+		t.Error("director summary prompt should keep the last map shown to players")
+	}
+}
