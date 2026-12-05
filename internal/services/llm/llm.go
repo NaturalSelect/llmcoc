@@ -163,8 +163,8 @@ func NewProviderFromConfig(cfg *models.LLMProviderConfig, modelName string, maxT
 // "anthropic" 走 Anthropic，"openai-responses" 走 OpenAI Responses API(/responses)；
 // 其余未识别的类型(包括历史遗留的 "custom"/空字符串)一律回落 OpenAI 兼容实现(/chat/completions)，
 // 保持与既有行为一致。imageViaChat 只对 OpenAI 兼容与 Responses 实现生效(Anthropic 目前不支持画图)。
-// 三种类型都由 fantasy.LanguageModel 驱动(见 fantasy_provider.go)，画图和嵌入能力则始终由
-// openAIProvider 提供，与聊天用的是哪个 provider 无关。
+// 三种类型都由 fantasy.LanguageModel 驱动(见 fantasy_provider.go)，OpenAI 兼容与 Responses 两类
+// 在此之上追加画图和嵌入能力(见 fantasy_media.go)，与聊天走哪个接口无关。
 func newProviderByType(providerType, apiKey, baseURL, model string, maxTokens int, temperature float32, disableTemperature bool, reasoningEffort string, thinkingBudgetTokens int, imageViaChat bool) Provider {
 	kind := kindOpenAICompat
 	switch strings.ToLower(strings.TrimSpace(providerType)) {
@@ -182,7 +182,7 @@ func newProviderByType(providerType, apiKey, baseURL, model string, maxTokens in
 	if kind == kindAnthropic {
 		return p
 	}
-	return &fantasyOpenAIProvider{fantasyProvider: p, image: newOpenAIProvider(apiKey, baseURL, model, imageViaChat)}
+	return &fantasyOpenAIProvider{fantasyProvider: p, apiKey: apiKey, baseURL: baseURL, imageViaChat: imageViaChat}
 }
 
 // LoadProviderFromDB loads an LLM provider for the given agent role from the database.

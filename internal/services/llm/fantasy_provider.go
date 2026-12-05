@@ -2,8 +2,7 @@
 // OpenAI 兼容、OpenAI Responses 三类 provider 的 Chat/ChatStream/JsonChat/ChatWithTools，取代原来分别手写的
 // openAIProvider(聊天部分)/anthropicProvider。三者在 token 用量口径、cache breakpoint、
 // 思考/推理回放上的差异被封装在 isAnthropic / isResponses 分支里，对外行为与旧实现保持一致。
-// 画图能力与本文件无关，仍由 openai_provider.go 里精简后的 openAIProvider 提供，见
-// fantasyOpenAIProvider 的组合方式。
+// 画图和嵌入见 fantasy_media.go，由 fantasyOpenAIProvider 在聊天能力之上追加。
 package llm
 
 import (
@@ -20,8 +19,7 @@ import (
 	"charm.land/fantasy/providers/anthropic"
 	fantasyopenai "charm.land/fantasy/providers/openai"
 	"charm.land/fantasy/providers/openaicompat"
-	// NOTE: fantasy 的 fork 把 OpenAI SDK 换成了 charmbracelet/openai-go，传给 fantasyopenai.WithSDKOptions 的选项类型必须与之一致；
-	// 图片和嵌入仍用 openai-go/v3(见 openai_provider.go)，两者互不相通。
+	// NOTE: fantasy 的 fork 把 OpenAI SDK 换成了 charmbracelet/openai-go，传给 fantasyopenai.WithSDKOptions 的选项类型必须与之一致。
 	"github.com/charmbracelet/openai-go/option"
 )
 
@@ -183,20 +181,16 @@ func newFantasyProvider(kind providerKind, apiKey, baseURL, model string, maxTok
 	}, nil
 }
 
-// fantasyOpenAIProvider 在 fantasyProvider 之上追加画图能力，仅用于 OpenAI 兼容 provider——
+// fantasyOpenAIProvider 在 fantasyProvider 之上追加画图和嵌入能力(见 fantasy_media.go)，仅用于 OpenAI 兼容 provider——
 // Anthropic 不支持画图，对应分支直接返回裸的 *fantasyProvider，llm.ImageGenerator 类型断言
 // 会如预期般失败，与旧 anthropicProvider 从不实现 GenerateImage 的行为一致。
 type fantasyOpenAIProvider struct {
 	*fantasyProvider
-	image *openAIProvider
-}
-
-func (p *fantasyOpenAIProvider) GenerateImage(ctx context.Context, prompt string, opts ImageOptions) (string, string, error) {
-	return p.image.GenerateImage(ctx, prompt, opts)
-}
-
-func (p *fantasyOpenAIProvider) Embed(ctx context.Context, texts []string) ([][]float32, error) {
-	return p.image.Embed(ctx, texts)
+	apiKey  string
+	baseURL string
+	// imageViaChat 为 true 时 GenerateImage 改走 /chat/completions 而非 /images/generations，
+	// 用于只能通过 Chat 接口调用的画图模型/中转网关。
+	imageViaChat bool
 }
 
 func sessionIDFromContext(ctx context.Context) string {

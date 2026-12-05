@@ -1,8 +1,8 @@
 // NOTE: 部分画图模型/中转网关不提供专用的 /images/generations 接口，只能通过标准的
 // /chat/completions 接口调用；图片数据以扩展字段 delta.images[].image_url.url 的形式
-// 随流式响应返回(data URL，形如 data:image/jpeg;base64,...)。该字段不属于 go-openai SDK
-// ChatCompletionStreamChoiceDelta 结构体的标准字段，SDK 反序列化时会静默丢弃，因此这里
-// 绕开 SDK，用原始 HTTP + SSE 解析实现，由 openAIProvider.imageViaChat 开关控制是否启用。
+// 随流式响应返回(data URL，形如 data:image/jpeg;base64,...)。该字段不属于 OpenAI SDK
+// 流式分片结构体的标准字段，SDK 反序列化时会静默丢弃，因此这里绕开 SDK，
+// 用原始 HTTP + SSE 解析实现，由 fantasyOpenAIProvider.imageViaChat 开关控制是否启用。
 package llm
 
 import (
@@ -39,7 +39,7 @@ type imageChatStreamChunk struct {
 // generateImageViaChat 通过 /chat/completions 接口调用只支持 Chat 方式的画图模型，
 // 从流式响应的 delta.images[0].image_url.url 中取回图片(data URL 或远程 URL)，
 // 返回值与 generateImage 保持一致：(base64Data, mimeType, err)。
-func (p *openAIProvider) generateImageViaChat(ctx context.Context, model, prompt string) (string, string, error) {
+func (p *fantasyOpenAIProvider) generateImageViaChat(ctx context.Context, model, prompt string) (string, string, error) {
 	reqBody, err := json.Marshal(map[string]any{
 		"model": model,
 		"messages": []map[string]string{

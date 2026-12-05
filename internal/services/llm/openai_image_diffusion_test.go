@@ -5,9 +5,7 @@ package llm
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -45,26 +43,12 @@ func TestImageSizeForDiffusion(t *testing.T) {
 // newFakeImagesServer 起一个假 /images/generations 端点，记录请求体并返回一张假图。
 func newFakeImagesServer(t *testing.T) (*httptest.Server, *map[string]any) {
 	t.Helper()
-	captured := map[string]any{}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/images/generations" {
-			http.NotFound(w, r)
-			return
-		}
-		body, _ := io.ReadAll(r.Body)
-		if err := json.Unmarshal(body, &captured); err != nil {
-			t.Errorf("unmarshal request body: %v", err)
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"data":[{"b64_json":"ZmFrZS1pbWFnZQ=="}]}`))
-	}))
-	t.Cleanup(srv.Close)
-	return srv, &captured
+	return newImagesServer(t, http.StatusOK, `{"data":[{"b64_json":"`+fakePNGBase64+`"}]}`)
 }
 
 func TestGenerateImage_DiffusionRequestShape(t *testing.T) {
 	srv, captured := newFakeImagesServer(t)
-	p := newOpenAIProvider("test-key", srv.URL, "nai-diffusion-4-5-full", false)
+	p := newOpenAICompatTestProvider(t, "test-key", srv.URL, "nai-diffusion-4-5-full", false)
 
 	data, mime, err := p.generateImage(context.Background(), "1girl, solo, library", ImageOptions{
 		Aspect:         ImageAspectPortrait,
@@ -74,7 +58,7 @@ func TestGenerateImage_DiffusionRequestShape(t *testing.T) {
 	if err != nil {
 		t.Fatalf("generateImage error: %v", err)
 	}
-	if data != "ZmFrZS1pbWFnZQ==" || mime != "image/png" {
+	if data != fakePNGBase64 || mime != "image/png" {
 		t.Errorf("got data=%q mime=%q", data, mime)
 	}
 
@@ -94,6 +78,9 @@ func TestGenerateImage_DiffusionRequestShape(t *testing.T) {
 	if _, ok := body["quality"]; ok {
 		t.Errorf("quality must not be sent in diffusion mode, got %v", body["quality"])
 	}
+	if _, ok := body["stream"]; ok {
+		t.Errorf("stream must not be sent, got %v", body["stream"])
+	}
 	if body["response_format"] != "b64_json" {
 		t.Errorf("response_format = %v", body["response_format"])
 	}
@@ -101,7 +88,7 @@ func TestGenerateImage_DiffusionRequestShape(t *testing.T) {
 
 func TestGenerateImage_DiffusionOmitsEmptyNegativePrompt(t *testing.T) {
 	srv, captured := newFakeImagesServer(t)
-	p := newOpenAIProvider("test-key", srv.URL, "nai-diffusion-4-5-full", false)
+	p := newOpenAICompatTestProvider(t, "test-key", srv.URL, "nai-diffusion-4-5-full", false)
 
 	if _, _, err := p.generateImage(context.Background(), "no humans, library", ImageOptions{Diffusion: true}); err != nil {
 		t.Fatalf("generateImage error: %v", err)
@@ -113,7 +100,7 @@ func TestGenerateImage_DiffusionOmitsEmptyNegativePrompt(t *testing.T) {
 
 func TestGenerateImage_NonDiffusionKeepsOpenAIParams(t *testing.T) {
 	srv, captured := newFakeImagesServer(t)
-	p := newOpenAIProvider("test-key", srv.URL, "gpt-image-1", false)
+	p := newOpenAICompatTestProvider(t, "test-key", srv.URL, "gpt-image-1", false)
 
 	if _, _, err := p.generateImage(context.Background(), "a cat", ImageOptions{Aspect: ImageAspectLandscape}); err != nil {
 		t.Fatalf("generateImage error: %v", err)

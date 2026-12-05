@@ -40,7 +40,7 @@ func TestOpenAIEmbedReordersByIndexAndNormalizes(t *testing.T) {
 			{"object":"embedding","index":1,"embedding":[0,2]},
 			{"object":"embedding","index":0,"embedding":[3,4]}]}`
 	})
-	p := newOpenAIProvider("test-key", srv.URL, "text-embedding-3-small", false)
+	p := newOpenAICompatTestProvider(t, "test-key", srv.URL, "text-embedding-3-small", false)
 
 	vecs, err := p.Embed(context.Background(), []string{"first", "second"})
 	if err != nil {
@@ -79,7 +79,7 @@ func TestOpenAIEmbedRejectsBadResponses(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			srv, _ := embeddingServer(t, func(map[string]any) (int, string) { return tc.status, tc.body })
-			p := newOpenAIProvider("test-key", srv.URL, "text-embedding-3-small", false)
+			p := newOpenAICompatTestProvider(t, "test-key", srv.URL, "text-embedding-3-small", false)
 			if vecs, err := p.Embed(context.Background(), []string{"x"}); err == nil {
 				t.Fatalf("want error, got vectors %v", vecs)
 			}
@@ -88,14 +88,14 @@ func TestOpenAIEmbedRejectsBadResponses(t *testing.T) {
 }
 
 func TestOpenAIEmbedRejectsBadInput(t *testing.T) {
-	p := newOpenAIProvider("test-key", "http://127.0.0.1:1", "text-embedding-3-small", false)
+	p := newOpenAICompatTestProvider(t, "test-key", "http://127.0.0.1:1", "text-embedding-3-small", false)
 	if _, err := p.Embed(context.Background(), nil); err == nil {
 		t.Error("nil texts must be rejected before any request")
 	}
 	if _, err := p.Embed(context.Background(), []string{"ok", "  "}); err == nil {
 		t.Error("blank text must be rejected before any request")
 	}
-	empty := newOpenAIProvider("test-key", "http://127.0.0.1:1", " ", false)
+	empty := newOpenAICompatTestProvider(t, "test-key", "http://127.0.0.1:1", " ", false)
 	if _, err := empty.Embed(context.Background(), []string{"x"}); err == nil {
 		t.Error("empty model must be rejected before any request")
 	}
