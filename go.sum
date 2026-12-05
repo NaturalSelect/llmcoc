@@ -4,8 +4,8 @@ cloud.google.com/go/auth/oauth2adapt v0.3.1 h1:BKLDdbWS7pafd820dsyFDF6fPEzIGqr7n
 cloud.google.com/go/auth/oauth2adapt v0.3.1/go.mod h1:B1nM4FJDxoDqAt3PXFG4IflUoQ5kvWAOOM3R+5wAszg=
 cloud.google.com/go/compute/metadata v0.10.0 h1:pyKMUQSwchgkIBBJGdILqQbs/BNJXqwSA7Ej6LAvvtY=
 cloud.google.com/go/compute/metadata v0.10.0/go.mod h1:rGFHRrIif570kSibjFTMbt6/4/tzgJWFGI/HVol4GIk=
-github.com/NaturalSelect/fantasy v0.0.0-20261205100822-217df56e841f h1:xEIRUXBfdQ9zH1JE1+kpXJD5qUqf1KaoL2ePg+8yOSU=
-github.com/NaturalSelect/fantasy v0.0.0-20261205100822-217df56e841f/go.mod h1:JgaLekzZ29lyH+NYkHd+4/Eb/5+f24J7GiXMTyXvCcA=
+github.com/NaturalSelect/fantasy v0.0.0-20261205170509-8aa4597357a6 h1:KgERst/LXI7hKo7G+ZJstibCnRlg7/QT+/O/d9wDceM=
+github.com/NaturalSelect/fantasy v0.0.0-20261205170509-8aa4597357a6/go.mod h1:JgaLekzZ29lyH+NYkHd+4/Eb/5+f24J7GiXMTyXvCcA=
 github.com/anthropics/anthropic-sdk-go/v2 v2.18.0 h1:GDvy6/s2oHgPufnAvyIYKHGT2yLQd+SDiGPFod3Cb2Q=
 github.com/anthropics/anthropic-sdk-go/v2 v2.18.0/go.mod h1:BNnpwTpGVAmxFvpLmI8K61rZqFbzhJIYzg19qiMIN7g=
 github.com/aws/aws-sdk-go-v2 v1.48.0 h1:tFU7EJVm7MfyaXLsXdYTZ0Vd6vwt9OljCyqq0gqk0Mc=

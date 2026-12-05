@@ -1,6 +1,6 @@
-// NOTE: 覆盖 /images/generations 出图请求的形状(非扩散路径)和响应处理：一次性请求而非流式、
+// NOTE: 覆盖 /images/generations 出图请求的公共参数和响应处理：
 // response_format 固定 b64_json、quality/size 按模型选取、MIME 取自响应、HTTP 错误带上游信息、
-// 只返回 URL 的响应视为失败。全部基于内存假 HTTP 端点，禁止真实网络。
+// 只返回 URL 的响应视为失败。流式请求本身见 openai_image_stream_test.go。全部基于内存假 HTTP 端点，禁止真实网络。
 package llm
 
 import (
@@ -41,21 +41,21 @@ func newImagesServer(t *testing.T, status int, respBody string) (*httptest.Serve
 	return srv, &captured
 }
 
-func TestGenerateImage_RequestIsNotStreamed(t *testing.T) {
-	srv, captured := newFakeImagesServer(t)
+func TestGenerateImage_RequestCarriesCommonParams(t *testing.T) {
+	srv, captured := newFakeImageStreamServer(t, []string{completedImageEvent}, "")
 	p := newOpenAICompatTestProvider(t, "test-key", srv.URL, "gpt-image-1", false)
 
 	data, mime, err := p.generateImage(context.Background(), "a cat", ImageOptions{Aspect: ImageAspectLandscape})
 	if err != nil {
 		t.Fatalf("generateImage error: %v", err)
 	}
-	if data != fakePNGBase64 || mime != "image/png" {
-		t.Errorf("got data=%q mime=%q, want fake PNG", data, mime)
+	if data != "ZmluYWw=" || mime != "image/png" {
+		t.Errorf("got data=%q mime=%q, want the completed image", data, mime)
 	}
 
 	body := *captured
-	if _, ok := body["stream"]; ok {
-		t.Errorf("stream must not be sent, got %v", body["stream"])
+	if body["stream"] != true {
+		t.Errorf("stream = %v, want true", body["stream"])
 	}
 	if body["model"] != "gpt-image-1" || body["prompt"] != "a cat" {
 		t.Errorf("model/prompt = %v/%v", body["model"], body["prompt"])

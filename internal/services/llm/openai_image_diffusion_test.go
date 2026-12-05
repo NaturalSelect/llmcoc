@@ -78,8 +78,8 @@ func TestGenerateImage_DiffusionRequestShape(t *testing.T) {
 	if _, ok := body["quality"]; ok {
 		t.Errorf("quality must not be sent in diffusion mode, got %v", body["quality"])
 	}
-	if _, ok := body["stream"]; ok {
-		t.Errorf("stream must not be sent, got %v", body["stream"])
+	if body["stream"] != true {
+		t.Errorf("stream = %v, want true", body["stream"])
 	}
 	if body["response_format"] != "b64_json" {
 		t.Errorf("response_format = %v", body["response_format"])

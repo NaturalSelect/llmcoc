@@ -118,4 +118,4 @@ require (
 	google.golang.org/protobuf v1.36.12 // indirect
 )
 
-replace charm.land/fantasy => github.com/NaturalSelect/fantasy v0.0.0-20261205100822-217df56e841f
+replace charm.land/fantasy => github.com/NaturalSelect/fantasy v0.0.0-20261205170509-8aa4597357a6

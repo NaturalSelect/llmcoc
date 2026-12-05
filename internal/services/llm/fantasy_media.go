@@ -118,9 +118,9 @@ func (p *fantasyOpenAIProvider) newMediaProvider(extra ...fantasyopenai.Option) 
 }
 
 func (p *fantasyOpenAIProvider) imageModel(model string, sdk []option.RequestOption) (fantasy.ImageModel, error) {
-	// NOTE: 图片请求不是流式的，生成期间连接上读不到任何字节，所以不能用带 2 分钟空闲超时的 llmHTTPClient，
+	// NOTE: 不请求中间预览图，所以生成期间连接上可能读不到任何字节，不能用带 2 分钟空闲超时的 llmHTTPClient，
 	// 用 SDK 默认的 HTTP 客户端，整体耗时只受调用方的 ctx 限制。
-	provider, err := p.newMediaProvider(fantasyopenai.WithSDKOptions(sdk...))
+	provider, err := p.newMediaProvider(fantasyopenai.WithHTTPClient(imageHTTPClient), fantasyopenai.WithSDKOptions(sdk...))
 	if err != nil {
 		return nil, err
 	}
@@ -154,12 +154,19 @@ func (p *fantasyOpenAIProvider) generateImage(ctx context.Context, prompt string
 	if err != nil {
 		return "", "", fmt.Errorf("LLM image error: %w", err)
 	}
-	resp, err := im.Generate(ctx, call)
+	stream, err := im.Stream(ctx, call)
 	if err != nil {
 		return "", "", fmt.Errorf("LLM image error: %w", err)
 	}
-	img := resp.Images[0]
-	return base64.StdEncoding.EncodeToString(img.Data), img.MediaType, nil
+	for part := range stream {
+		switch part.Type {
+		case fantasy.ImageStreamPartTypeImage:
+			return base64.StdEncoding.EncodeToString(part.Image.Data), part.Image.MediaType, nil
+		case fantasy.ImageStreamPartTypeError:
+			return "", "", fmt.Errorf("LLM image error: %w", part.Error)
+		}
+	}
+	return "", "", errors.New("LLM image stream ended without a completed image")
 }
 
 func (p *fantasyOpenAIProvider) GenerateImage(ctx context.Context, prompt string, opts ImageOptions) (string, string, error) {
