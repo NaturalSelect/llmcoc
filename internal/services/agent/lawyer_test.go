@@ -29,6 +29,43 @@ func responseArgsJSON(t *testing.T, ruling string) string {
 	return string(b)
 }
 
+// NOTE: 计数没变就不能重写统计行：每次提交都会往 WAL 追加页，空闲时每 30 秒写一次会让日志一直涨。
+func TestPersistLawyerCacheStats_SkipsWhenUnchanged(t *testing.T) {
+	initAgentTestDB(t)
+	if err := models.DB.AutoMigrate(&models.LawyerCacheStats{}); err != nil {
+		t.Fatal(err)
+	}
+	prevFull, prevPartial, prevMiss := lawyerCache.HitStats()
+	lastPersistedLawyerStats.saved = false
+	t.Cleanup(func() {
+		lawyerCache.SetStats(prevFull, prevPartial, prevMiss)
+		lastPersistedLawyerStats.saved = false
+	})
+	load := func() models.LawyerCacheStats {
+		var row models.LawyerCacheStats
+		if err := models.DB.First(&row, 1).Error; err != nil {
+			t.Fatalf("load stats row: %v", err)
+		}
+		return row
+	}
+
+	lawyerCache.SetStats(1, 2, 3)
+	persistLawyerCacheStats()
+	first := load()
+
+	persistLawyerCacheStats()
+	if got := load(); !got.SavedAt.Equal(first.SavedAt) {
+		t.Errorf("row rewritten without any change: saved_at %v -> %v", first.SavedAt, got.SavedAt)
+	}
+
+	lawyerCache.SetStats(1, 2, 4)
+	persistLawyerCacheStats()
+	got := load()
+	if got.Misses != 4 || !got.SavedAt.After(first.SavedAt) {
+		t.Errorf("changed counters not persisted: misses=%d saved_at %v -> %v", got.Misses, first.SavedAt, got.SavedAt)
+	}
+}
+
 func TestAppendGrepResultsKeepsKeywordAsOneRegexp(t *testing.T) {
 	var gotKeyword string
 	var sb strings.Builder

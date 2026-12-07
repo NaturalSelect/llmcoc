@@ -766,11 +766,22 @@ func StartLawyerCacheStatsPersistence(interval time.Duration) (stop func()) {
 	return func() { close(done) }
 }
 
+// lastPersistedLawyerStats 是上次成功落库的计数，只由落库协程读写。
+var lastPersistedLawyerStats struct {
+	full, partial, miss int64
+	saved               bool
+}
+
 // persistLawyerCacheStats snapshots the current in-memory hit/miss counters
 // into the single LawyerCacheStats row (ID=1). It uses GORM's Save which
 // performs an upinsert when the primary key is non-zero.
+// NOTE: 计数没变就不写：每 30 秒无条件提交一次，空闲时也会持续往 WAL 追加页。
 func persistLawyerCacheStats() {
 	full, partial, miss := lawyerCache.HitStats()
+	last := lastPersistedLawyerStats
+	if last.saved && last.full == full && last.partial == partial && last.miss == miss {
+		return
+	}
 	if err := models.DB.Save(&models.LawyerCacheStats{
 		ID:          1,
 		FullHits:    full,
@@ -779,5 +790,8 @@ func persistLawyerCacheStats() {
 		SavedAt:     time.Now(),
 	}).Error; err != nil {
 		alog.Error("lawyer cache stats persist failed", "err", err)
+		return
 	}
+	lastPersistedLawyerStats.full, lastPersistedLawyerStats.partial, lastPersistedLawyerStats.miss = full, partial, miss
+	lastPersistedLawyerStats.saved = true
 }

@@ -73,6 +73,8 @@ const maxStatKeys = 500
 var (
 	statsMu      sync.Mutex
 	statsEntries = make(map[statKey]*statEntry)
+	// NOTE: persistedStats 是上次成功落库的计数，用来跳过没有变化的行；与 statsEntries 同受 statsMu 保护。
+	persistedStats = make(map[statKey]statEntry)
 )
 
 // roleFromCacheKey 从 cacheKey 中提取调用方角色。cacheKey 格式约定为
@@ -234,6 +236,7 @@ func toLines(m map[string]*statEntry) []StatLine {
 func ResetStats() {
 	statsMu.Lock()
 	statsEntries = make(map[statKey]*statEntry)
+	persistedStats = make(map[statKey]statEntry)
 	statsMu.Unlock()
 	if err := models.DB.Where("1 = 1").Delete(&models.LLMLatencyStat{}).Error; err != nil {
 		log.Error("reset stats: delete rows failed", "err", err)
@@ -285,26 +288,46 @@ func StartStatsPersistence(interval time.Duration) (stop func()) {
 	return func() { close(done) }
 }
 
-// persistStats snapshots每个 (role,model,method) 组合的当前计数，按唯一键 upsert
-// 进 LLMLatencyStat 表。
+// persistStats 把自上次落库以来有变化的 (role,model,method) 组合，按唯一键 upsert
+// 进 LLMLatencyStat 表，所有变化行在同一个事务里提交。
+// NOTE: 空闲时不能写：每次提交都会往 WAL 追加页，每 30 秒改写全部行会在没有任何流量时也持续涨日志。
 func persistStats() {
 	statsMu.Lock()
-	snapshot := make(map[statKey]statEntry, len(statsEntries))
+	changed := make(map[statKey]statEntry)
 	for k, e := range statsEntries {
-		snapshot[k] = *e
+		if last, ok := persistedStats[k]; ok && last == *e {
+			continue
+		}
+		changed[k] = *e
 	}
 	statsMu.Unlock()
-
-	for k, e := range snapshot {
-		err := models.DB.Where(models.LLMLatencyStat{Role: k.Role, Model: k.Model, Method: k.Method}).
-			Assign(models.LLMLatencyStat{
-				Count: e.Count, SumMs: e.SumMs, ErrCount: e.ErrCount, MaxMs: e.MaxMs, SavedAt: time.Now(),
-				PromptTokens: e.PromptTokens, OutputTokens: e.OutputTokens,
-				CacheReadTokens: e.CacheReadTokens, CacheCreationTokens: e.CacheCreationTokens,
-			}).
-			FirstOrCreate(&models.LLMLatencyStat{}).Error
-		if err != nil {
-			log.Error("persist stats error", "role", k.Role, "model", k.Model, "method", k.Method, "err", err)
-		}
+	if len(changed) == 0 {
+		return
 	}
+
+	now := time.Now()
+	err := models.DB.Transaction(func(tx *gorm.DB) error {
+		for k, e := range changed {
+			if err := tx.Where(models.LLMLatencyStat{Role: k.Role, Model: k.Model, Method: k.Method}).
+				Assign(models.LLMLatencyStat{
+					Count: e.Count, SumMs: e.SumMs, ErrCount: e.ErrCount, MaxMs: e.MaxMs, SavedAt: now,
+					PromptTokens: e.PromptTokens, OutputTokens: e.OutputTokens,
+					CacheReadTokens: e.CacheReadTokens, CacheCreationTokens: e.CacheCreationTokens,
+				}).
+				FirstOrCreate(&models.LLMLatencyStat{}).Error; err != nil {
+				return fmt.Errorf("%s/%s/%s: %w", k.Role, k.Model, k.Method, err)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		log.Error("persist stats error", "rows", len(changed), "err", err)
+		return
+	}
+
+	statsMu.Lock()
+	for k, e := range changed {
+		persistedStats[k] = e
+	}
+	statsMu.Unlock()
 }

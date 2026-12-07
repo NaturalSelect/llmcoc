@@ -513,8 +513,10 @@ func (c *ContextManager) CommitTail(round int, msgs []llm.ChatMessage) {
 		return
 	}
 	c.appendUnit(round, msgs, cut, "tail")
-	c.trimIfNeeded(msgs[:cut], c.lastUsage)
-	c.save()
+	// NOTE: appendUnit 已经落过库；只有裁剪真的改了历史才需要再写一遍，整份记录每次都是整体重写。
+	if _, n := c.trimIfNeeded(msgs[:cut], c.lastUsage); n > 0 {
+		c.save()
+	}
 }
 
 // completeTailEnd 返回 msgs[from:] 中最后一个"完整"位置：遍历到带 tool_calls 的 assistant 消息时，

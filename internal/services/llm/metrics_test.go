@@ -58,6 +58,7 @@ func TestRoleFromCacheKey(t *testing.T) {
 func resetStatsForTest() {
 	statsMu.Lock()
 	statsEntries = make(map[statKey]*statEntry)
+	persistedStats = make(map[statKey]statEntry)
 	statsMu.Unlock()
 }
 
@@ -183,6 +184,61 @@ func TestPersistAndLoadStatsRoundTrip(t *testing.T) {
 	models.DB.Model(&models.LLMLatencyStat{}).Count(&count)
 	if count != 1 {
 		t.Fatalf("db row count after second persist = %d, want 1 (upsert not insert)", count)
+	}
+}
+
+func statRowFor(t *testing.T, role string) models.LLMLatencyStat {
+	t.Helper()
+	var row models.LLMLatencyStat
+	if err := models.DB.Where("role = ?", role).First(&row).Error; err != nil {
+		t.Fatalf("load stat row %q: %v", role, err)
+	}
+	return row
+}
+
+// NOTE: 没有变化的行不能重写：每次提交都会往 WAL 追加页，空闲时每 30 秒改写全部行会让日志一直涨。
+func TestPersistStatsSkipsUnchangedRows(t *testing.T) {
+	initLLMTestDB(t)
+	resetStatsForTest()
+	recordLatency("writer", "gpt-4o", "chat", 10*time.Millisecond, nil)
+	recordLatency("director", "gpt-4o", "chat", 10*time.Millisecond, nil)
+	persistStats()
+	writerBefore, directorBefore := statRowFor(t, "writer"), statRowFor(t, "director")
+
+	persistStats()
+	if got := statRowFor(t, "writer"); !got.SavedAt.Equal(writerBefore.SavedAt) {
+		t.Errorf("writer row rewritten without any change: saved_at %v -> %v", writerBefore.SavedAt, got.SavedAt)
+	}
+
+	recordLatency("writer", "gpt-4o", "chat", 30*time.Millisecond, nil)
+	persistStats()
+	writerAfter := statRowFor(t, "writer")
+	if writerAfter.Count != 2 || writerAfter.SumMs != 40 {
+		t.Errorf("writer row = count %d sum %d, want 2 / 40", writerAfter.Count, writerAfter.SumMs)
+	}
+	if !writerAfter.SavedAt.After(writerBefore.SavedAt) {
+		t.Error("changed writer row was not rewritten")
+	}
+	if got := statRowFor(t, "director"); !got.SavedAt.Equal(directorBefore.SavedAt) {
+		t.Errorf("unchanged director row rewritten: saved_at %v -> %v", directorBefore.SavedAt, got.SavedAt)
+	}
+}
+
+// NOTE: 重置会删掉库里的行；之后内存里长回同样的计数时必须重新落库，不能被"和上次一样"跳过。
+func TestPersistStatsWritesAgainAfterReset(t *testing.T) {
+	initLLMTestDB(t)
+	resetStatsForTest()
+	recordLatency("writer", "gpt-4o", "chat", 10*time.Millisecond, nil)
+	persistStats()
+
+	ResetStats()
+	recordLatency("writer", "gpt-4o", "chat", 10*time.Millisecond, nil)
+	persistStats()
+
+	var count int64
+	models.DB.Model(&models.LLMLatencyStat{}).Count(&count)
+	if count != 1 {
+		t.Fatalf("db rows after reset and identical re-record = %d, want 1", count)
 	}
 }
 

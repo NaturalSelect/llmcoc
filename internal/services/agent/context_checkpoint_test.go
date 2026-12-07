@@ -10,6 +10,7 @@ import (
 
 	"github.com/llmcoc/server/internal/models"
 	"github.com/llmcoc/server/internal/services/llm"
+	"gorm.io/gorm"
 )
 
 func ckCall(id, name, args string) llm.ToolCall {
@@ -170,6 +171,41 @@ func TestCommitTail_DoesNotDoubleCountAfterCheckpoint(t *testing.T) {
 	data := loadTranscript(t, sid, "director")
 	if len(data.Turns) != 1 {
 		t.Errorf("Checkpoint 之后没有新消息时 CommitTail 不应再追加, got %d 个单元", len(data.Turns))
+	}
+}
+
+// countTranscriptWrites 统计 agent_transcripts 上成功的 INSERT / UPDATE 次数；整份记录每次都是整体重写，次数就是写放大的倍数。
+func countTranscriptWrites(t *testing.T) *int {
+	t.Helper()
+	n := new(int)
+	count := func(tx *gorm.DB) {
+		if tx.Statement.Table == "agent_transcripts" && tx.Error == nil {
+			*n++
+		}
+	}
+	if err := models.DB.Callback().Create().After("gorm:create").Register("test:count_transcript_create", count); err != nil {
+		t.Fatal(err)
+	}
+	if err := models.DB.Callback().Update().After("gorm:update").Register("test:count_transcript_update", count); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+func TestCommitTail_WritesTranscriptOnce(t *testing.T) {
+	initAgentTestDB(t)
+	writes := countTranscriptWrites(t)
+	cm := LoadContext(37, "director", ckHead(), ContextOptions{})
+	msgs := cm.Build(llm.ChatMessage{Role: "user", Content: "open"})
+	msgs = append(msgs, ckAssistant(ckCall("a", "narrate", `{"reply":"r"}`)), ckTool("a", "已发给玩家"))
+	cm.Checkpoint(1, msgs)
+	before := *writes
+
+	msgs = append(msgs, ckAssistant(ckCall("b", "update_characters", `{"hp":-1}`)), ckTool("b", "已更新"))
+	cm.CommitTail(1, msgs)
+
+	if got := *writes - before; got != 1 {
+		t.Errorf("CommitTail 落库一个 tail 单元应只写 1 次, got %d", got)
 	}
 }
 
