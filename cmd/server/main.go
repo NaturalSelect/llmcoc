@@ -161,6 +161,7 @@ func main() {
 	cleanupCtx, stopPurge := context.WithCancel(context.Background())
 	defer stopPurge()
 	handlers.StartSessionPurge(cleanupCtx, 24*time.Hour)
+	models.StartWALCheckpoint(cleanupCtx, 5*time.Minute)
 
 	// Create Gin engine
 	gin.SetMode(gin.ReleaseMode)
