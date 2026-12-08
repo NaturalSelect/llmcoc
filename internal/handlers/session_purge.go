@@ -29,6 +29,7 @@ var sessionChildTables = []any{
 	&models.SessionClue{},
 	&models.SessionNote{},
 	&models.AgentTranscript{},
+	&models.AgentTranscriptTurn{},
 	&models.GameEvaluation{},
 	&models.ClassifierLog{},
 }

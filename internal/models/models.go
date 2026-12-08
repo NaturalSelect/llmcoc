@@ -374,12 +374,24 @@ type AgentTranscript struct {
 	UpdatedAt time.Time                 `json:"updated_at"`
 }
 
+// AgentTranscriptTurn 是 AgentTranscript 的一个历史单元，按 (session_id, agent_key, seq) 唯一，seq 决定顺序。
+// 整份历史曾经塞在 AgentTranscript.Data 里，每个发布单元都要整体重写（MB 级），所以单元拆成一行一个，
+// Data 只留下序号、水位和统计这些小字段；读写都经 LoadTranscript 和 ContextManager.save，不要直接碰这张表。
+type AgentTranscriptTurn struct {
+	ID        uint                      `gorm:"primaryKey;autoIncrement"`
+	SessionID uint                      `gorm:"not null;uniqueIndex:idx_agent_transcript_turn_key"`
+	AgentKey  string                    `gorm:"not null;size:100;uniqueIndex:idx_agent_transcript_turn_key"`
+	Seq       int                       `gorm:"not null;uniqueIndex:idx_agent_transcript_turn_key"`
+	Turn      JSONField[TranscriptTurn] `gorm:"type:text"`
+}
+
 // TranscriptData 是 AgentTranscript.Data 的负载。NextSeq 是下一个待分配的回合序号——
 // 不能直接借用 GameSession.TurnRound，因为同一个 TurnRound 内可能有多次调用(如战斗/追逐
 // 一个回合内多名参与者各自触发一次 run())，seq 必须严格递增且每次调用唯一，才能在
 // system prompt 里准确指代"最新一轮"。Turns 按回合切分，两种 trim 策略(整轮丢弃/剥离
 // 轮内工具调用)都不会拆散某一轮内部 tool_call 与对应 tool 结果的配对。Stats 只保留最近
 // 若干条供后台按会话展示缓存命中率，是纯审计数据，不参与 trim 等业务判断。
+// Turns 只存在于内存：落库时拆成 AgentTranscriptTurn 行，这一列里只会在升级前的旧记录里出现。
 type TranscriptData struct {
 	NextSeq int `json:"next_seq"`
 	// NextFloor 是 Director 下一次发言权周期（floor）的编号，只有 Director 使用；

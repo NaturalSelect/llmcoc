@@ -52,6 +52,7 @@ func (f purgeFixture) seedPurgeSession(t *testing.T, status models.SessionStatus
 		&models.SessionNPCMemory{SessionID: s.ID, Name: "NPC"},
 		&models.SessionTurnAction{SessionID: s.ID, Round: 1, UserID: f.userID},
 		&models.AgentTranscript{SessionID: s.ID, AgentKey: "director"},
+		&models.AgentTranscriptTurn{SessionID: s.ID, AgentKey: "director", Seq: 0},
 		&models.GameEvaluation{SessionID: s.ID},
 		&models.ClassifierLog{SessionID: s.ID, Kind: models.ClassifierKindInputGuard},
 	}

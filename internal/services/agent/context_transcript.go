@@ -2,7 +2,7 @@
 //
 // 取代原来 director_history.go 里 Director 专用、"发送版/归档版"两份内容不一致的实现：
 // 发送版=归档版，历史轮原样持久化(含 reasoning/ReasoningBlocks)，按 (session_id,
-// agent_key) 落在独立的 AgentTranscript 表(具体设计见 models.AgentTranscript 的注释)，
+// agent_key) 落在 AgentTranscript(头部)加 AgentTranscriptTurn(一单元一行)两张表(具体设计见 models.AgentTranscript 的注释)，
 // 供 Director/Writer/Dramaturg/NPC/AI 陪玩共用同一套"按整轮裁剪 + 显式断点标记"逻辑。裁剪
 // 有两种互斥的策略(见 TrimStrategy)：TrimDropTurns 整轮丢弃(Writer/Dramaturg/NPC，
 // 轮内本就是纯文本，没有需要保留的中间结构)；TrimSummarize 不在这里改动历史(Director、
@@ -20,6 +20,9 @@
 package agent
 
 import (
+	"bytes"
+	"encoding/json"
+
 	"github.com/llmcoc/server/internal/models"
 	"github.com/llmcoc/server/internal/services/llm"
 )
@@ -249,6 +252,9 @@ type ContextManager struct {
 	head      []llm.ChatMessage
 	opts      ContextOptions
 	data      models.TranscriptData
+	// persistedTurns 是库里每个单元行当前的编码（key 是 seq），save 只写和它不同的行；
+	// 必须在加载时取，initProseHistory 之类会就地改单元，等到 save 时再编码就看不出变化。
+	persistedTurns map[int][]byte
 
 	// headLen/historyLen 是 Build 时 [head...][历史轮...] 各自贡献的消息条数；
 	// historyTurns 是历史轮的条数(不是消息数)，标记 c.data.Turns 里"已经反映在
@@ -276,9 +282,17 @@ type ContextManager struct {
 // 不持久化——历史里的消息只包含 Build 的 opening 之后新产生的部分。
 func LoadContext(sessionID uint, agentKey string, head []llm.ChatMessage, opts ContextOptions) *ContextManager {
 	cm := &ContextManager{sessionID: sessionID, agentKey: agentKey, head: head, opts: opts}
-	var rec models.AgentTranscript
-	if err := models.DB.Where("session_id = ? AND agent_key = ?", sessionID, agentKey).
-		First(&rec).Error; err == nil && rec.Version == contextTranscriptVersion {
+	rec, found, err := models.LoadTranscript(sessionID, agentKey)
+	if err != nil {
+		// NOTE: 读失败按空记录处理；persistedTurns 为空时第一次 save 会撞上已有的 seq，事务整体回滚，库里的历史不会被覆盖。
+		alog.Error("load agent transcript failed", "session", sessionID, "agent_key", agentKey, "err", err)
+		return cm
+	}
+	// NOTE: Version 不匹配时历史视为空，但库里的行仍要记下来，第一次 save 才会把它们清掉而不是撞唯一键。
+	if cm.persistedTurns, err = encodeTurns(rec.Data.Data.Turns); err != nil {
+		alog.Error("encode agent transcript failed", "session", sessionID, "agent_key", agentKey, "err", err)
+	}
+	if found && rec.Version == contextTranscriptVersion {
 		cm.data = rec.Data.Data
 	}
 	return cm
@@ -580,15 +594,46 @@ func (c *ContextManager) appendUnit(round int, msgs []llm.ChatMessage, cut int, 
 	c.save()
 }
 
-// save 按 (session_id, agent_key) upsert 整个 TranscriptData。
+// save 把 c.data 落库：头部整体写，单元只写相对 persistedTurns 有变化的行（新增、被改写、被总结或裁剪掉的）。
+// NOTE: 整份历史是 MB 级，每个发布单元都整体重写会让 WAL 暴涨；追加一个单元只写新的一行。
+// 失败时 persistedTurns 不动，下次 save 会重新求差异。
 func (c *ContextManager) save() {
-	err := models.DB.Where(models.AgentTranscript{SessionID: c.sessionID, AgentKey: c.agentKey}).
-		Assign(models.AgentTranscript{
-			Version: contextTranscriptVersion,
-			Data:    models.JSONField[models.TranscriptData]{Data: c.data},
-		}).
-		FirstOrCreate(&models.AgentTranscript{}).Error
+	encoded, err := encodeTurns(c.data.Turns)
 	if err != nil {
-		alog.Error("save agent transcript failed", "session", c.sessionID, "agent_key", c.agentKey, "err", err)
+		alog.Error("encode agent transcript failed", "session", c.sessionID, "agent_key", c.agentKey, "err", err)
+		return
 	}
+	var changes models.TranscriptTurnChanges
+	for _, turn := range c.data.Turns {
+		old, ok := c.persistedTurns[turn.Seq]
+		switch {
+		case !ok:
+			changes.Insert = append(changes.Insert, turn)
+		case !bytes.Equal(old, encoded[turn.Seq]):
+			changes.Update = append(changes.Update, turn)
+		}
+	}
+	for seq := range c.persistedTurns {
+		if _, ok := encoded[seq]; !ok {
+			changes.Delete = append(changes.Delete, seq)
+		}
+	}
+	if err := models.SaveTranscript(c.sessionID, c.agentKey, contextTranscriptVersion, c.data, changes); err != nil {
+		alog.Error("save agent transcript failed", "session", c.sessionID, "agent_key", c.agentKey, "err", err)
+		return
+	}
+	c.persistedTurns = encoded
+}
+
+// encodeTurns 把单元编码成可以逐字节比较的形式，key 是 seq。
+func encodeTurns(turns []models.TranscriptTurn) (map[int][]byte, error) {
+	out := make(map[int][]byte, len(turns))
+	for _, turn := range turns {
+		b, err := json.Marshal(turn)
+		if err != nil {
+			return nil, err
+		}
+		out[turn.Seq] = b
+	}
+	return out, nil
 }

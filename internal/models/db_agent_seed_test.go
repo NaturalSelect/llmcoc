@@ -101,7 +101,7 @@ func TestSeedDefaultAgentConfigs_RemovesNPCRoles(t *testing.T) {
 // TestPurgeRetiredAgentData 验证已下线的 npc 角色留下的统计行和会话记录被清掉，其余数据原样保留，且可重复执行。
 func TestPurgeRetiredAgentData(t *testing.T) {
 	db := openSeedTestDB(t)
-	if err := db.AutoMigrate(&LLMLatencyStat{}, &AgentTranscript{}); err != nil {
+	if err := db.AutoMigrate(&LLMLatencyStat{}, &AgentTranscript{}, &AgentTranscriptTurn{}); err != nil {
 		t.Fatalf("auto-migrate: %v", err)
 	}
 
@@ -113,6 +113,9 @@ func TestPurgeRetiredAgentData(t *testing.T) {
 	for _, key := range []string{"npc:老板", "npc:醉汉", "director", "writer"} {
 		if err := db.Create(&AgentTranscript{SessionID: 1, AgentKey: key}).Error; err != nil {
 			t.Fatalf("seed transcript %s: %v", key, err)
+		}
+		if err := db.Create(&AgentTranscriptTurn{SessionID: 1, AgentKey: key, Seq: 0}).Error; err != nil {
+			t.Fatalf("seed transcript turn %s: %v", key, err)
 		}
 	}
 
@@ -128,6 +131,11 @@ func TestPurgeRetiredAgentData(t *testing.T) {
 	db.Model(&AgentTranscript{}).Order("agent_key").Pluck("agent_key", &keys)
 	if len(keys) != 2 || keys[0] != "director" || keys[1] != "writer" {
 		t.Errorf("remaining transcript keys = %v, want [director writer]", keys)
+	}
+	var turnKeys []string
+	db.Model(&AgentTranscriptTurn{}).Order("agent_key").Pluck("agent_key", &turnKeys)
+	if len(turnKeys) != 2 || turnKeys[0] != "director" || turnKeys[1] != "writer" {
+		t.Errorf("remaining transcript turn keys = %v, want [director writer]", turnKeys)
 	}
 }
 

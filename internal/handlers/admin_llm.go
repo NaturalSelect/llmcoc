@@ -73,7 +73,13 @@ func AdminGetSessionContext(c *gin.Context) {
 
 	agents := make([]sessionContextAgentView, 0, len(recs))
 	for _, rec := range recs {
-		data := rec.Data.Data
+		// NOTE: 头部里不再有历史单元，要经 LoadTranscript 读出单元行才算得出轮数和字符数。
+		full, _, err := models.LoadTranscript(uint(sid), rec.AgentKey)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "查询会话上下文失败"})
+			return
+		}
+		data := full.Data.Data
 		agents = append(agents, sessionContextAgentView{
 			AgentKey:       rec.AgentKey,
 			Turns:          len(data.Turns),

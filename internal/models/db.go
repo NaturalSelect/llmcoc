@@ -79,6 +79,7 @@ func InitDB() error {
 		&LawyerCacheStats{},
 		&LLMLatencyStat{},
 		&AgentTranscript{},
+		&AgentTranscriptTurn{},
 		&ClassifierLog{},
 		&OnlineModule{},
 		&OnlineModuleDocument{},
@@ -98,6 +99,7 @@ func InitDB() error {
 
 	backfillLegacyItems()
 	purgeRetiredAgentData()
+	backfillTranscriptTurns()
 	seedDefaultData()
 	logging.For("models").Info("database initialized", "path", dbPath)
 	return nil
@@ -109,6 +111,7 @@ func InitDB() error {
 func purgeRetiredAgentData() {
 	DB.Where("role IN ?", []string{"npc", "npc_nsfw"}).Delete(&LLMLatencyStat{})
 	DB.Where("agent_key LIKE ?", "npc:%").Delete(&AgentTranscript{})
+	DB.Where("agent_key LIKE ?", "npc:%").Delete(&AgentTranscriptTurn{})
 }
 
 func seedDefaultData() {

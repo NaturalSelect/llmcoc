@@ -16,7 +16,6 @@ import (
 
 	"github.com/llmcoc/server/internal/models"
 	"github.com/llmcoc/server/internal/services/llm"
-	"gorm.io/gorm"
 )
 
 const (
@@ -34,7 +33,7 @@ const (
 func companionTestDB(t *testing.T) {
 	t.Helper()
 	initSiteSettingTestDB(t)
-	if err := models.DB.AutoMigrate(&models.AgentTranscript{}, &models.LLMProviderConfig{}, &models.AgentConfig{}); err != nil {
+	if err := models.DB.AutoMigrate(&models.AgentTranscript{}, &models.AgentTranscriptTurn{}, &models.LLMProviderConfig{}, &models.AgentConfig{}); err != nil {
 		t.Fatalf("auto-migrate: %v", err)
 	}
 }
@@ -242,15 +241,11 @@ func lastToolReplies(msgs []llm.ChatMessage) []string {
 
 func loadCompanionTranscript(t *testing.T) (models.AgentTranscript, bool) {
 	t.Helper()
-	var rec models.AgentTranscript
-	err := models.DB.Where("session_id = ? AND agent_key = ?", companionTestSession, companionAgentKey).First(&rec).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return rec, false
-	}
+	rec, found, err := models.LoadTranscript(companionTestSession, companionAgentKey)
 	if err != nil {
 		t.Fatalf("load transcript: %v", err)
 	}
-	return rec, true
+	return rec, found
 }
 
 func assertSubmits(t *testing.T, env *fakeCompanionEnv, want ...string) {

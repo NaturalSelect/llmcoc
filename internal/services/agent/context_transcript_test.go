@@ -641,9 +641,9 @@ func TestContextManager_Commit_PersistsNewTurnAndStats(t *testing.T) {
 
 	cm.Commit(1, msgs)
 
-	var rec models.AgentTranscript
-	if err := models.DB.Where("session_id = ? AND agent_key = ?", 1, "director").First(&rec).Error; err != nil {
-		t.Fatalf("读取持久化记录失败: %v", err)
+	rec, found, err := models.LoadTranscript(1, "director")
+	if err != nil || !found {
+		t.Fatalf("读取持久化记录失败: found=%v err=%v", found, err)
 	}
 	if rec.Version != contextTranscriptVersion {
 		t.Errorf("Version = %d, want %d", rec.Version, contextTranscriptVersion)
@@ -745,13 +745,15 @@ func TestContextManager_VersionMismatch_StartsEmpty(t *testing.T) {
 		SessionID: 3,
 		AgentKey:  "director",
 		Version:   contextTranscriptVersion + 1,
-		Data: models.JSONField[models.TranscriptData]{Data: models.TranscriptData{
-			NextSeq: 5,
-			Turns:   []models.TranscriptTurn{makeTranscriptTurn(0, 1, 10)},
-		}},
+		Data:      models.JSONField[models.TranscriptData]{Data: models.TranscriptData{NextSeq: 5}},
 	}
 	if err := models.DB.Create(&stale).Error; err != nil {
 		t.Fatalf("create stale transcript: %v", err)
+	}
+	staleRow := models.AgentTranscriptTurn{SessionID: 3, AgentKey: "director", Seq: 0,
+		Turn: models.JSONField[models.TranscriptTurn]{Data: makeTranscriptTurn(0, 1, 10)}}
+	if err := models.DB.Create(&staleRow).Error; err != nil {
+		t.Fatalf("create stale transcript turn: %v", err)
 	}
 
 	cm := LoadContext(3, "director", []llm.ChatMessage{{Role: "system"}}, ContextOptions{Window: 100_000})

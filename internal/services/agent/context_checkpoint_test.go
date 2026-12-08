@@ -174,38 +174,223 @@ func TestCommitTail_DoesNotDoubleCountAfterCheckpoint(t *testing.T) {
 	}
 }
 
-// countTranscriptWrites 统计 agent_transcripts 上成功的 INSERT / UPDATE 次数；整份记录每次都是整体重写，次数就是写放大的倍数。
-func countTranscriptWrites(t *testing.T) *int {
+// transcriptWrites 是 agent_transcripts（头部）和 agent_transcript_turns（单元行）上成功的写语句数；
+// 单元行的次数就是写放大的倍数，追加一个单元只应该有一次插入。
+type transcriptWrites struct {
+	header      int
+	turnInserts int
+	turnUpdates int
+	turnDeletes int
+}
+
+func countTranscriptWrites(t *testing.T) *transcriptWrites {
 	t.Helper()
-	n := new(int)
-	count := func(tx *gorm.DB) {
-		if tx.Statement.Table == "agent_transcripts" && tx.Error == nil {
-			*n++
+	w := &transcriptWrites{}
+	cb := models.DB.Callback()
+	register := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
 		}
 	}
-	if err := models.DB.Callback().Create().After("gorm:create").Register("test:count_transcript_create", count); err != nil {
-		t.Fatal(err)
-	}
-	if err := models.DB.Callback().Update().After("gorm:update").Register("test:count_transcript_update", count); err != nil {
-		t.Fatal(err)
-	}
-	return n
+	register(cb.Create().After("gorm:create").Register("test:count_create", func(tx *gorm.DB) {
+		switch {
+		case tx.Error != nil:
+		case tx.Statement.Table == "agent_transcripts":
+			w.header++
+		case tx.Statement.Table == "agent_transcript_turns":
+			w.turnInserts++
+		}
+	}))
+	register(cb.Update().After("gorm:update").Register("test:count_update", func(tx *gorm.DB) {
+		switch {
+		case tx.Error != nil:
+		case tx.Statement.Table == "agent_transcripts":
+			w.header++
+		case tx.Statement.Table == "agent_transcript_turns":
+			w.turnUpdates++
+		}
+	}))
+	register(cb.Delete().After("gorm:delete").Register("test:count_delete", func(tx *gorm.DB) {
+		if tx.Error == nil && tx.Statement.Table == "agent_transcript_turns" {
+			w.turnDeletes++
+		}
+	}))
+	return w
 }
 
 func TestCommitTail_WritesTranscriptOnce(t *testing.T) {
 	initAgentTestDB(t)
-	writes := countTranscriptWrites(t)
 	cm := LoadContext(37, "director", ckHead(), ContextOptions{})
 	msgs := cm.Build(llm.ChatMessage{Role: "user", Content: "open"})
 	msgs = append(msgs, ckAssistant(ckCall("a", "narrate", `{"reply":"r"}`)), ckTool("a", "已发给玩家"))
 	cm.Checkpoint(1, msgs)
-	before := *writes
+	writes := countTranscriptWrites(t)
 
 	msgs = append(msgs, ckAssistant(ckCall("b", "update_characters", `{"hp":-1}`)), ckTool("b", "已更新"))
 	cm.CommitTail(1, msgs)
 
-	if got := *writes - before; got != 1 {
-		t.Errorf("CommitTail 落库一个 tail 单元应只写 1 次, got %d", got)
+	if *writes != (transcriptWrites{header: 1, turnInserts: 1}) {
+		t.Errorf("CommitTail 落库一个 tail 单元应只写 1 次头部和 1 行新单元, got %+v", *writes)
+	}
+}
+
+func ckNarrateUnit(msgs []llm.ChatMessage, id string) []llm.ChatMessage {
+	return append(msgs, ckAssistant(ckCall(id, "narrate", `{"reply":"r"}`)), ckTool(id, "已发给玩家"))
+}
+
+// NOTE: 历史再长，追加一个单元也只写新的那一行；重新加载后的第一次追加同样不能改写旧行，
+// 否则加载时记下的编码和落库时的编码有偏差，每次都会多写一遍。
+func TestSave_AppendsOnlyNewTurnRow(t *testing.T) {
+	initAgentTestDB(t)
+	const sid = uint(38)
+	cm := LoadContext(sid, "director", ckHead(), ContextOptions{})
+	msgs := cm.Build(llm.ChatMessage{Role: "user", Content: "open"})
+	for i := range 5 {
+		msgs = ckNarrateUnit(msgs, fmt.Sprintf("c%d", i))
+		cm.Checkpoint(1, msgs)
+	}
+	writes := countTranscriptWrites(t)
+
+	msgs = ckNarrateUnit(msgs, "c5")
+	cm.Checkpoint(1, msgs)
+	if *writes != (transcriptWrites{header: 1, turnInserts: 1}) {
+		t.Fatalf("追加第 6 个单元的写入 = %+v, want 1 次头部 + 1 行插入", *writes)
+	}
+	if got := len(loadTranscript(t, sid, "director").Turns); got != 6 {
+		t.Fatalf("落库的单元数 = %d, want 6", got)
+	}
+
+	*writes = transcriptWrites{}
+	cm2 := LoadContext(sid, "director", ckHead(), ContextOptions{})
+	msgs2 := cm2.Build(llm.ChatMessage{Role: "user", Content: "open2"})
+	msgs2 = ckNarrateUnit(msgs2, "d0")
+	cm2.Checkpoint(1, msgs2)
+	if *writes != (transcriptWrites{header: 1, turnInserts: 1}) {
+		t.Errorf("重新加载后追加单元的写入 = %+v, want 1 次头部 + 1 行插入，不能改写旧行", *writes)
+	}
+	if got := len(loadTranscript(t, sid, "director").Turns); got != 7 {
+		t.Errorf("落库的单元数 = %d, want 7", got)
+	}
+}
+
+// NOTE: 行写失败时头部也要回滚（水位不能领先），内存里的快照不能前移，下一次 save 要把落下的单元一起补上。
+func TestSave_FailureRollsBackAndNextSaveCatchesUp(t *testing.T) {
+	initAgentTestDB(t)
+	const sid = uint(39)
+	cm := LoadContext(sid, "director", ckHead(), ContextOptions{})
+	msgs := cm.Build(llm.ChatMessage{Role: "user", Content: "open"})
+	msgs = ckNarrateUnit(msgs, "a")
+	cm.Checkpoint(1, msgs)
+
+	failInserts := true
+	err := models.DB.Callback().Create().Before("gorm:create").Register("test:fail_turn_insert", func(tx *gorm.DB) {
+		if failInserts && tx.Statement.Table == "agent_transcript_turns" {
+			_ = tx.AddError(errors.New("boom"))
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	msgs = ckNarrateUnit(msgs, "b")
+	cm.Checkpoint(1, msgs)
+	data := loadTranscript(t, sid, "director")
+	if len(data.Turns) != 1 || data.NextSeq != 1 {
+		t.Fatalf("失败的落库应整体回滚: turns=%d NextSeq=%d, want 1 / 1", len(data.Turns), data.NextSeq)
+	}
+
+	failInserts = false
+	msgs = ckNarrateUnit(msgs, "c")
+	cm.Checkpoint(1, msgs)
+	data = loadTranscript(t, sid, "director")
+	if len(data.Turns) != 3 || data.NextSeq != 3 {
+		t.Fatalf("下一次落库应补上落下的单元: turns=%d NextSeq=%d, want 3 / 3", len(data.Turns), data.NextSeq)
+	}
+}
+
+// NOTE: 总结把前缀换成一个沿用第一个 seq 的总结单元：被总结的其余行删掉，没被总结的行不能重写。
+func TestCompactHistory_ReplacesPrefixRows(t *testing.T) {
+	initAgentTestDB(t)
+	turns := summaryTestTurns(6)
+	var perTurn int64
+	for _, tt := range turns {
+		perTurn = max(perTurn, transcriptTurnRunes(tt))
+	}
+	cm := newSummaryTestManager(turns, perTurn*7/2, perTurn*6+chatMessagesRuneCount(cm0Head()))
+	cm.save()
+	writes := countTranscriptWrites(t)
+
+	if !cm.MaybeCompact(context.Background(), func(context.Context, string) (string, error) { return "摘要", nil }) {
+		t.Fatal("应改写历史")
+	}
+
+	if writes.turnInserts != 0 || writes.turnUpdates != 1 || writes.turnDeletes != 1 {
+		t.Errorf("总结的行写入 = %+v, want 0 次插入 / 1 次更新（总结单元）/ 1 次删除（被总结的其余行）", *writes)
+	}
+	saved := loadTranscript(t, 90, "director")
+	if len(saved.Turns) != 2 || saved.Turns[0].Kind != "summary" || saved.Turns[0].Seq != 0 || saved.Turns[1].Seq != 5 || saved.Turns[1].Floor != 6 {
+		t.Errorf("总结后落库的单元不对: %+v", saved.Turns)
+	}
+}
+
+// NOTE: 版本不匹配的旧行视为空历史，但必须在第一次落库时清掉，不能和新编号的单元撞唯一键。
+func TestLoadContext_VersionMismatchReplacesStaleRows(t *testing.T) {
+	initAgentTestDB(t)
+	const sid = uint(40)
+	stale := models.AgentTranscript{
+		SessionID: sid, AgentKey: "director", Version: contextTranscriptVersion + 1,
+		Data: models.JSONField[models.TranscriptData]{Data: models.TranscriptData{NextSeq: 2}},
+	}
+	if err := models.DB.Create(&stale).Error; err != nil {
+		t.Fatal(err)
+	}
+	for seq := range 2 {
+		row := models.AgentTranscriptTurn{SessionID: sid, AgentKey: "director", Seq: seq,
+			Turn: models.JSONField[models.TranscriptTurn]{Data: makeTranscriptTurn(seq, 1, 10)}}
+		if err := models.DB.Create(&row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	cm := LoadContext(sid, "director", ckHead(), ContextOptions{})
+	if !cm.IsEmpty() {
+		t.Fatal("版本不匹配应视为空历史")
+	}
+	msgs := cm.Build(llm.ChatMessage{Role: "user", Content: "open"})
+	msgs = ckNarrateUnit(msgs, "n")
+	cm.Checkpoint(1, msgs)
+
+	rec, _, err := models.LoadTranscript(sid, "director")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.Version != contextTranscriptVersion || len(rec.Data.Data.Turns) != 1 || rec.Data.Data.Turns[0].Seq != 0 ||
+		rec.Data.Data.Turns[0].Messages[0].Content != "open" {
+		t.Errorf("旧行应被新单元取代、多出来的旧行应被清掉: version=%d turns=%+v", rec.Version, rec.Data.Data.Turns)
+	}
+}
+
+// NOTE: 一次性回填只改写被补进正文的那一行，其余单元不能被重写。
+func TestInitProseHistory_UpdatesOnlyRewrittenRows(t *testing.T) {
+	initAgentTestDB(t)
+	const sid = uint(41)
+	seedWriterRow(t, sid, models.MessageStatusDone, "old1", "他推开了门。")
+
+	cm := LoadContext(sid, "director", ckHead(), ContextOptions{})
+	msgs := cm.Build(llm.ChatMessage{Role: "user", Content: "open"})
+	msgs = append(msgs, ckAssistant(ckCall("old1", "write", `{"direction":"推门"}`)), ckTool("old1", "已发布。"))
+	cm.Checkpoint(1, msgs)
+	msgs = ckNarrateUnit(msgs, "n")
+	cm.Checkpoint(1, msgs)
+
+	cm2 := LoadContext(sid, "director", ckHead(), ContextOptions{})
+	writes := countTranscriptWrites(t)
+	if !cm2.initProseHistory() {
+		t.Fatal("应当补回旧 tool 结果里的正文")
+	}
+	if *writes != (transcriptWrites{header: 1, turnUpdates: 1}) {
+		t.Errorf("回填的写入 = %+v, want 1 次头部 + 只更新被补正文的那一行", *writes)
 	}
 }
 

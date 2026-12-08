@@ -123,9 +123,9 @@ func setDirectorFakeHandle(t *testing.T, sessionID uint, prov llm.Provider, cont
 // 直接Fatal——调用方应仅在预期已经Commit过的场景下使用。
 func loadTranscript(t *testing.T, sessionID uint, agentKey string) models.TranscriptData {
 	t.Helper()
-	var rec models.AgentTranscript
-	if err := models.DB.Where("session_id = ? AND agent_key = ?", sessionID, agentKey).First(&rec).Error; err != nil {
-		t.Fatalf("load agent transcript(session=%d agent_key=%s): %v", sessionID, agentKey, err)
+	rec, found, err := models.LoadTranscript(sessionID, agentKey)
+	if err != nil || !found {
+		t.Fatalf("load agent transcript(session=%d agent_key=%s): found=%v err=%v", sessionID, agentKey, found, err)
 	}
 	return rec.Data.Data
 }

@@ -121,21 +121,18 @@ func TestAdminGetSessionContext_ReturnsAgentTranscriptSummary(t *testing.T) {
 	initTestDB(t)
 	const sessionID = 42
 
+	turns := []models.TranscriptTurn{
+		{Seq: 0, Round: 1, Messages: []models.TranscriptMsg{{Role: "user", Content: "第一轮"}}},
+		{Seq: 1, Round: 2, Messages: []models.TranscriptMsg{{Role: "user", Content: "第二轮内容更长一些"}}},
+	}
 	data := models.TranscriptData{
 		NextSeq: 2,
-		Turns: []models.TranscriptTurn{
-			{Seq: 0, Round: 1, Messages: []models.TranscriptMsg{{Role: "user", Content: "第一轮"}}},
-			{Seq: 1, Round: 2, Messages: []models.TranscriptMsg{{Role: "user", Content: "第二轮内容更长一些"}}},
-		},
 		Stats: []models.TurnCacheStat{
 			{Seq: 0, Round: 1, Calls: 1, PromptTokens: 100, CacheReadTokens: 0},
 			{Seq: 1, Round: 2, Calls: 1, PromptTokens: 200, CacheReadTokens: 190},
 		},
 	}
-	if err := models.DB.Create(&models.AgentTranscript{
-		SessionID: sessionID, AgentKey: "director", Version: 1,
-		Data: models.JSONField[models.TranscriptData]{Data: data},
-	}).Error; err != nil {
+	if err := models.SaveTranscript(sessionID, "director", 1, data, models.TranscriptTurnChanges{Insert: turns}); err != nil {
 		t.Fatalf("seed agent transcript: %v", err)
 	}
 
