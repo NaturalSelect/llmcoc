@@ -789,7 +789,7 @@ func TestWriteToolAsksDirectorToCarryInvestigatorSpeech(t *testing.T) {
 			t.Errorf("write tool description should contain %q", want)
 		}
 	}
-	if !strings.Contains(kpSystemPrompt, "玩家本轮已用「」声明的台词不属于虚构") {
+	if !strings.Contains(kpHandbook, "玩家本轮已用「」声明的台词不属于虚构") {
 		t.Error("kp system prompt should exempt player-declared speech from the write no-fabrication rule")
 	}
 }

@@ -8,7 +8,7 @@ import (
 )
 
 // NOTE: 本文件是 Director/KP 原生 tool calling 的工具定义与参数解码，取代旧的
-// kpSystemPrompt <tools> 文本块 + JSON 数组输出协议。29 个工具对应 actionRegistry
+// kpHandbook <tools> 文本块 + JSON 数组输出协议。29 个工具对应 actionRegistry
 // 去掉 yield 后的全部条目（read_rulebook_const 已按需求整体下线，其底层
 // rulebook.ReadConstant 系列函数也已删除）。
 //

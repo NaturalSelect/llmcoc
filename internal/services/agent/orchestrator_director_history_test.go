@@ -189,11 +189,11 @@ func TestRun_DirectorContextPrefixStableAcrossTurns(t *testing.T) {
 		t.Errorf("turn2收到的历史里,turn1的reasoning应原样保留,got %+v", assistantInTurn2.ReasoningBlocks)
 	}
 
-	// ④CacheBreakpoint只打在head末尾(system+scenario的scenario消息)与上一轮末尾
-	// (turn1归档的最后一条消息,即ask_players对应的tool结果消息)。head长度固定为2
-	// (见buildKPHead:system+scenario);turn1归档的历史长度为4
+	// ④CacheBreakpoint只打在head末尾(system+手册+scenario的scenario消息)与上一轮末尾
+	// (turn1归档的最后一条消息,即ask_players对应的tool结果消息)。head长度固定为3
+	// (见buildKPHead:system+手册+scenario);turn1归档的历史长度为4
 	// (buildKPTurnOpening的2条opening消息 + assistant + tool结果)。
-	const headLen = 2
+	const headLen = 3
 	const turn1HistoryLen = 4
 	for i, m := range turn2Msgs {
 		want := i == headLen-1 || i == headLen+turn1HistoryLen-1
@@ -263,7 +263,7 @@ func TestRun_DirectorSummarizesOldBeatsWhenOverThreshold(t *testing.T) {
 
 	// 第3个周期第1次调用收到的msgs以head+当时的历史为前缀。
 	sent := prov.msgsAt(prov.callCount() - 1)
-	const headLen = 2
+	const headLen = 3
 	if len(sent) <= headLen || !strings.HasPrefix(sent[headLen].Content, "<story_so_far") {
 		t.Fatalf("head之后应紧跟总结: %+v", sent[:min(len(sent), headLen+1)])
 	}

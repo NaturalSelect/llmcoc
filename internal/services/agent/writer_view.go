@@ -14,7 +14,8 @@ import (
 //  2. keepReasoning 为 false 时清掉推理内容，它们的签名绑定在 Director 的模型上；
 //  3. 末尾追加 instruction。
 //
-// Director 的消息一条都不删：窗口比 Director 小的模型会在请求时直接失败。
+// 这里不再删任何消息：窗口比 Director 小的模型会在请求时直接失败。守秘人手册已在 Director 侧由
+// directorChainForWriter 去掉，Writer 看不到 KP 守则。
 func buildWriterView(director []llm.ChatMessage, system string, keepReasoning bool, instruction llm.ChatMessage) []llm.ChatMessage {
 	msgs := make([]llm.ChatMessage, 0, len(director)+2)
 	systemReplaced := false

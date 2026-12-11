@@ -222,7 +222,7 @@ func (f *floorRun) flush(round int, msgs []llm.ChatMessage) error {
 		ro := RoundOutputs{Floor: f.floor, Round: round, Items: items, Events: f.events, WriterCtx: snapshotGameContext(*f.gctx)}
 		if len(writers) > 0 {
 			// NOTE: Writer 在 Publish 期间就会入队开跑，此时 Checkpoint 还没落库，只能在这里把消息链浅拷贝交出去。
-			ro.Director = append([]llm.ChatMessage(nil), msgs...)
+			ro.Director = directorChainForWriter(msgs)
 			ro.ProseSeen = f.proseSeen
 		}
 		if closesBeat {
@@ -314,7 +314,7 @@ func run(ctx context.Context, gctx GameContext) (RunOutput, error) {
 	if director.config != nil {
 		directorWindow = int64(director.config.ContextWindow)
 	}
-	kpSysPrompt := director.systemPrompt(renderNSFW(kpSystemPrompt, gctx.Session.EnableNSFW))
+	kpSysPrompt := director.systemPrompt(renderNSFW(kpPersonaPrompt, gctx.Session.EnableNSFW))
 	turnAgent := ""
 	if role != models.AgentRoleDirector {
 		turnAgent = string(role)

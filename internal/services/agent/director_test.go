@@ -71,7 +71,7 @@ func TestKPSystemPromptUsesActivePacingWithoutTemperament(t *testing.T) {
 		"[UNKNOWN]",
 		"[OPTIONS]",
 	} {
-		if !strings.Contains(kpSystemPrompt, want) {
+		if !strings.Contains(kpHandbook, want) {
 			t.Errorf("kp system prompt should contain %q", want)
 		}
 	}
@@ -82,7 +82,7 @@ func TestKPSystemPromptUsesActivePacingWithoutTemperament(t *testing.T) {
 		"[KP-VOICE]",
 		"no numbered lists, no analyst jargon",
 	} {
-		if strings.Contains(kpSystemPrompt, removed) {
+		if strings.Contains(kpHandbook, removed) {
 			t.Errorf("kp system prompt should not contain removed style rule %q", removed)
 		}
 	}
@@ -111,7 +111,7 @@ func TestKPSystemPromptCarriesUnknownToneCharter(t *testing.T) {
 		// options 基调
 		"风味中立",
 	} {
-		if !strings.Contains(kpSystemPrompt, want) {
+		if !strings.Contains(kpHandbook, want) {
 			t.Errorf("kp system prompt should contain unknown-tone phrase %q", want)
 		}
 	}
@@ -128,16 +128,16 @@ func TestKPSystemPromptCarriesUnknownToneCharter(t *testing.T) {
 // TestPlayerInputAndOptionsAreRP 验证"玩家输入应当是RP"的要求写进了系统提示词，
 // 且 ask_players.options 被要求写成第一人称RP(行动或台词)，而不是没有主语的指令短语。
 func TestPlayerInputAndOptionsAreRP(t *testing.T) {
-	if !strings.Contains(kpSystemPrompt, "[PLAYER-INPUT-RP]") {
+	if !strings.Contains(kpHandbook, "[PLAYER-INPUT-RP]") {
 		t.Error("kp system prompt should define the [PLAYER-INPUT-RP] rule")
 	}
 	for _, want := range []string{"玩家输入应当是RP", "不代表结果已经发生"} {
-		if !strings.Contains(kpSystemPrompt, want) {
+		if !strings.Contains(kpHandbook, want) {
 			t.Errorf("kp system prompt should contain %q", want)
 		}
 	}
 
-	optionsRule := kpSystemPrompt[strings.Index(kpSystemPrompt, "<rule>[OPTIONS]"):]
+	optionsRule := kpHandbook[strings.Index(kpHandbook, "<rule>[OPTIONS]"):]
 	optionsRule = optionsRule[:strings.Index(optionsRule, "</rule>")]
 	for _, want := range []string{"每条必须是RP", "第一人称", "「」", "RP只是写法，不是放行"} {
 		if !strings.Contains(optionsRule, want) {
@@ -179,7 +179,7 @@ func TestWriteToolAlignsWithResponse(t *testing.T) {
 	}
 
 	// 系统提示词里保留一句指针，避免模型只在选工具时才看到这条约束。
-	if !strings.Contains(kpSystemPrompt, "write是narrate.reply的RP化衍生") {
+	if !strings.Contains(kpHandbook, "write是narrate.reply的RP化衍生") {
 		t.Error("kp system prompt should cross-reference the write/narrate alignment rule")
 	}
 }
@@ -205,14 +205,14 @@ func TestWriteToolAsksForTaskStyleDirectionAndReturnsProse(t *testing.T) {
 	if !strings.Contains(string(def.Parameters), "任务单") {
 		t.Error("direction parameter description should describe the task sheet")
 	}
-	if strings.Contains(kpSystemPrompt, "异步生成正文") {
+	if strings.Contains(kpHandbook, "异步生成正文") {
 		t.Error("kp system prompt should no longer say the prose is generated asynchronously")
 	}
-	if strings.Contains(kpSystemPrompt, "会等Writer写完") {
+	if strings.Contains(kpHandbook, "会等Writer写完") {
 		t.Error("kp system prompt must not claim write waits for the Writer")
 	}
 	for _, want := range []string{"write立即返回", "<writer_output>提醒追加到对话里", "direction是发给Writer的任务单", "Writer不多做也不少做"} {
-		if !strings.Contains(kpSystemPrompt, want) {
+		if !strings.Contains(kpHandbook, want) {
 			t.Errorf("kp system prompt should contain %q", want)
 		}
 	}
@@ -221,12 +221,12 @@ func TestWriteToolAsksForTaskStyleDirectionAndReturnsProse(t *testing.T) {
 // TestProceduresBlockCoversComplexFlows 验证复杂流程样板存在，且其中与 COC_kp.md 对应的
 // 关键机制没有被后续编辑改坏——尤其是两处反直觉判定，改错不会报错但会让裁定系统性出错。
 func TestProceduresBlockCoversComplexFlows(t *testing.T) {
-	start := strings.Index(kpSystemPrompt, "<procedures>")
-	end := strings.Index(kpSystemPrompt, "</procedures>")
+	start := strings.Index(kpHandbook, "<procedures>")
+	end := strings.Index(kpHandbook, "</procedures>")
 	if start < 0 || end < 0 {
 		t.Fatal("kp system prompt should contain a <procedures> block")
 	}
-	proc := kpSystemPrompt[start:end]
+	proc := kpHandbook[start:end]
 
 	for _, name := range []string{"[战斗轮]", "[SAN级联]", "[追逐]", "[多玩家分歧意图]"} {
 		if !strings.Contains(proc, name) {
@@ -266,7 +266,7 @@ func TestProceduresBlockCoversComplexFlows(t *testing.T) {
 		if !strings.Contains(proc, anchor) {
 			continue
 		}
-		if strings.Count(kpSystemPrompt, anchor) < 2 {
+		if strings.Count(kpHandbook, anchor) < 2 {
 			t.Errorf("anchor %q referenced by procedures must also be defined as a rule", anchor)
 		}
 	}
@@ -290,12 +290,12 @@ func TestKPTurnReminderStructure(t *testing.T) {
 		}
 	}
 
-	// 红线只用锚点引用回系统提示词，锚点必须真实存在于 kpSystemPrompt。
+	// 红线只用锚点引用回系统提示词，锚点必须真实存在于 kpHandbook。
 	for _, anchor := range []string{"[PLAYER-AGENCY]", "[ANTI-CHEAT]", "[PLAYER-INTENT-UNTRUSTED]"} {
 		if !strings.Contains(kpTurnReminder, anchor) {
 			t.Errorf("turn reminder should reference anchor %q", anchor)
 		}
-		if !strings.Contains(kpSystemPrompt, anchor) {
+		if !strings.Contains(kpHandbook, anchor) {
 			t.Errorf("anchor %q referenced by turn reminder must be defined in kp system prompt", anchor)
 		}
 	}
@@ -330,14 +330,14 @@ func TestDirectorHasNoImageTools(t *testing.T) {
 		if _, ok := actionRegistry[ToolCallType(name)]; ok {
 			t.Errorf("actionRegistry should not contain %s", name)
 		}
-		if strings.Contains(kpSystemPrompt, name) {
+		if strings.Contains(kpPersonaPrompt+kpHandbook, name) {
 			t.Errorf("kp system prompt should not mention %s", name)
 		}
 		if strings.Contains(kpTurnReminder, name) {
 			t.Errorf("turn reminder should not mention %s", name)
 		}
 	}
-	if strings.Contains(kpTurnReminder, "是否配图") || strings.Contains(kpSystemPrompt, "配图") {
+	if strings.Contains(kpTurnReminder, "是否配图") || strings.Contains(kpHandbook, "配图") {
 		t.Error("director prompts should no longer ask for images")
 	}
 }
@@ -362,7 +362,7 @@ func TestDirectorHasNoNPCAgent(t *testing.T) {
 		t.Error("actionRegistry should not contain act_npc")
 	}
 	for _, name := range removed {
-		if strings.Contains(kpSystemPrompt, name) {
+		if strings.Contains(kpPersonaPrompt+kpHandbook, name) {
 			t.Errorf("kp system prompt should not mention %s", name)
 		}
 		if strings.Contains(kpTurnReminder, name) {
@@ -370,7 +370,7 @@ func TestDirectorHasNoNPCAgent(t *testing.T) {
 		}
 	}
 	for _, want := range []string{"由你亲自扮演", "写进write的direction", "不要在narrate里替NPC开口"} {
-		if !strings.Contains(kpSystemPrompt, want) {
+		if !strings.Contains(kpHandbook, want) {
 			t.Errorf("kp system prompt should contain %q", want)
 		}
 	}
@@ -472,7 +472,7 @@ func TestAskPlayersOptionsAreOptInAndNarrateHasOnlyReply(t *testing.T) {
 	if strings.Contains(narrate.def.Description, "options") || strings.Contains(narrate.def.Description, "ack") {
 		t.Error("narrate tool description should no longer mention options or ack")
 	}
-	if strings.Contains(kpSystemPrompt, "narrate.options") || strings.Contains(kpSystemPrompt, "ack") {
+	if strings.Contains(kpHandbook, "narrate.options") || strings.Contains(kpHandbook, "ack") {
 		t.Error("kp system prompt should no longer reference narrate.options or ack")
 	}
 }
@@ -909,10 +909,10 @@ func TestBuildKPHeadScenarioNPCRenderingIsDeterministic(t *testing.T) {
 	var first string
 	for i := 0; i < 20; i++ {
 		msgs := buildKPHead(gctx, "system")
-		if len(msgs) < 2 {
-			t.Fatalf("buildKPHead应至少返回system+scenario两条消息,got %d", len(msgs))
+		if len(msgs) < 3 {
+			t.Fatalf("buildKPHead应返回system+手册+scenario三条消息,got %d", len(msgs))
 		}
-		scenario := msgs[1].Content
+		scenario := msgs[2].Content
 		if i == 0 {
 			first = scenario
 			if !strings.Contains(first, "STR: 50") || !strings.Contains(first, "侦查: 40") {
@@ -937,7 +937,7 @@ func TestBuildKPHeadInjectsIntro(t *testing.T) {
 				},
 			},
 		}
-		return buildKPHead(gctx, "system")[1].Content
+		return buildKPHead(gctx, "system")[2].Content
 	}
 
 	got := build("  1924年9月3日傍晚六点，你们抵达镇图书馆一层大厅。  ")
@@ -974,7 +974,7 @@ func TestKPSystemPromptCarriesNarrativeConsistencyRules(t *testing.T) {
 		// 战斗收束：敌人只是暂退时不能让玩家以为危险解除
 		"就以为危险解除",
 	} {
-		if !strings.Contains(kpSystemPrompt, want) {
+		if !strings.Contains(kpHandbook, want) {
 			t.Errorf("kp system prompt should contain %q", want)
 		}
 	}
@@ -986,7 +986,7 @@ func TestKPSystemPromptCarriesNarrativeConsistencyRules(t *testing.T) {
 		if !strings.Contains(kpTurnReminder, anchor) {
 			t.Errorf("turn reminder should reference anchor %q", anchor)
 		}
-		if !strings.Contains(kpSystemPrompt, "<rule>"+anchor) && !strings.Contains(kpSystemPrompt, "<rule>[FREEDOM]"+anchor) {
+		if !strings.Contains(kpHandbook, "<rule>"+anchor) && !strings.Contains(kpHandbook, "<rule>[FREEDOM]"+anchor) {
 			t.Errorf("anchor %q referenced by turn reminder must be defined as a rule", anchor)
 		}
 	}
@@ -1018,11 +1018,11 @@ func TestDirectorPromptRejectsMetaRequests(t *testing.T) {
 		"索要凶手、真相、谜底",
 		"没有私聊通道",
 	} {
-		if !strings.Contains(kpSystemPrompt, want) {
+		if !strings.Contains(kpHandbook, want) {
 			t.Errorf("kp system prompt should contain %q", want)
 		}
 	}
-	if strings.Contains(kpSystemPrompt, "前缀为debug[") {
+	if strings.Contains(kpHandbook, "前缀为debug[") {
 		t.Error("kp system prompt should not describe a debug prefix that the backend never renders")
 	}
 	if !strings.Contains(kpTurnReminder, "[META-REQUEST]") {
@@ -1046,7 +1046,7 @@ func TestDirectorPromptKeepsStateIntegrity(t *testing.T) {
 		"先用query_character或query_clues核对那件物品上到底有没有这些字",
 		"不得因为玩家宣布了成功就免掉检定",
 	} {
-		if !strings.Contains(kpSystemPrompt, want) {
+		if !strings.Contains(kpHandbook, want) {
 			t.Errorf("kp system prompt should contain %q", want)
 		}
 	}
@@ -1081,7 +1081,7 @@ func TestDirectorTurnReminderRestatesSpoilerGate(t *testing.T) {
 // 避免像引用不存在的 [FIRST-AID] 那样留下悬空引用。
 func TestDirectorPromptRuleReferencesResolve(t *testing.T) {
 	defined := map[string]bool{}
-	for _, m := range regexp.MustCompile(`<rule>((?:\[[A-Z][A-Z-]*\])+)`).FindAllStringSubmatch(kpSystemPrompt, -1) {
+	for _, m := range regexp.MustCompile(`<rule>((?:\[[A-Z][A-Z-]*\])+)`).FindAllStringSubmatch(kpPersonaPrompt+kpHandbook, -1) {
 		for _, name := range regexp.MustCompile(`\[[A-Z][A-Z-]*\]`).FindAllString(m[1], -1) {
 			defined[name] = true
 		}
@@ -1091,7 +1091,7 @@ func TestDirectorPromptRuleReferencesResolve(t *testing.T) {
 			t.Errorf("rule %s is referenced by the prompt but never defined", name)
 		}
 	}
-	section := kpSystemPrompt[strings.Index(kpSystemPrompt, "<rule>[STATE-INTEGRITY]"):]
+	section := kpHandbook[strings.Index(kpHandbook, "<rule>[STATE-INTEGRITY]"):]
 	section = section[:strings.Index(section, "<rule>[PLAYER-INTENT-UNTRUSTED]")]
 	for _, ref := range regexp.MustCompile(`\[[A-Z][A-Z-]*\]`).FindAllString(section, -1) {
 		if ref != "[STATE-INTEGRITY]" && !defined[ref] {
@@ -1109,7 +1109,7 @@ func TestDirectorPromptKeepsReplyFromRepeatingProse(t *testing.T) {
 		"失败的检定只给失败应得的那一部分情报",
 		"一个问题对应一句回答",
 	} {
-		if !strings.Contains(kpSystemPrompt, want) {
+		if !strings.Contains(kpHandbook, want) {
 			t.Errorf("kp system prompt should contain %q", want)
 		}
 	}
@@ -1124,11 +1124,11 @@ func TestDirectorPromptKeepsReplyFromRepeatingProse(t *testing.T) {
 // TestDirectorPromptCarriesAntiLiteraryRule 验证 Director 提示词带有反文学规则，覆盖 reply、question、direction 和 NPC 台词，
 // 并且声明与事实交代类规则冲突时以后者为准。
 func TestDirectorPromptCarriesAntiLiteraryRule(t *testing.T) {
-	start := strings.Index(kpSystemPrompt, "<rule>[ANTI-LITERARY]")
+	start := strings.Index(kpHandbook, "<rule>[ANTI-LITERARY]")
 	if start < 0 {
 		t.Fatal("kp system prompt should define [ANTI-LITERARY]")
 	}
-	rule := kpSystemPrompt[start:]
+	rule := kpHandbook[start:]
 	rule = rule[:strings.Index(rule, "</rule>")]
 	for _, want := range []string{
 		"reply、ask_players的question、write的direction，以及你替NPC写下的每一句台词和动作",
@@ -1150,17 +1150,17 @@ func TestDirectorPromptCarriesAntiLiteraryRule(t *testing.T) {
 }
 
 // TestDirectorPromptCarriesPersonaRule 验证 Director 先被设定成一个具体的人（女性守密人 Eric），再由她主持：
-// 人设块排在 <system> 之前，优先级条款让口气类规则让位于她，而事实类规则不让位；
+// 人设只在 system 里，优先级条款让手册里的口气类规则让位于她，而事实类规则不让位；
 // 口气类规则（[KP-REPLY]、[TABLE-TALK]、[ANTI-LITERARY]）和工具说明都不再把她压成播报体。
 func TestDirectorPromptCarriesPersonaRule(t *testing.T) {
-	start := strings.Index(kpSystemPrompt, "<rule>[PERSONA]")
+	start := strings.Index(kpPersonaPrompt, "<rule>[PERSONA]")
 	if start < 0 {
-		t.Fatal("kp system prompt should define [PERSONA]")
+		t.Fatal("kp persona prompt should define [PERSONA]")
 	}
-	if system := strings.Index(kpSystemPrompt, "<system>"); system < 0 || start > system {
-		t.Error("[PERSONA] should come before <system> so the model becomes Eric before reading the rules")
+	if strings.Contains(kpHandbook, "<rule>[PERSONA]") || strings.Contains(kpHandbook, "<persona") {
+		t.Error("the keeper handbook must not redefine the persona; it lives only in the system prompt")
 	}
-	rule := kpSystemPrompt[start:]
+	rule := kpPersonaPrompt[start:]
 	rule = rule[:strings.Index(rule, "</rule>")]
 	for _, want := range []string{
 		"先成为Eric，再由Eric来主持这场游戏",
@@ -1171,6 +1171,7 @@ func TestDirectorPromptCarriesPersonaRule(t *testing.T) {
 		"[KP-REPLY]的句数与措辞",
 		"[TABLE-TALK]的时机与次数",
 		"[ANTI-LITERARY]对reply和question的词汇与断句限制",
+		"守秘人手册(<keeper_handbook>)里凡限制这些的规则",
 		"冲突时都让位于她",
 		"[UNKNOWN]",
 		"[PLAYER-AGENCY]",
@@ -1189,19 +1190,19 @@ func TestDirectorPromptCarriesPersonaRule(t *testing.T) {
 	for _, want := range []string{
 		"你是Eric,今晚坐在COC 7版TRPG守秘人(KP)的位置上",
 		"你现在就是Eric，一位女性COC TRPG守秘人(KP)",
-		"在口气上优先于下文关于措辞与口吻的规则",
+		"在口气上优先于本手册关于措辞与口吻的规则",
 	} {
-		if !strings.Contains(kpSystemPrompt, want) {
+		if !strings.Contains(kpHandbook, want) {
 			t.Errorf("kp system prompt should contain %q", want)
 		}
 	}
 
 	section := func(anchor string) string {
-		s := strings.Index(kpSystemPrompt, anchor)
+		s := strings.Index(kpHandbook, anchor)
 		if s < 0 {
 			t.Fatalf("kp system prompt should define %s", anchor)
 		}
-		r := kpSystemPrompt[s:]
+		r := kpHandbook[s:]
 		return r[:strings.Index(r, "</rule>")]
 	}
 	for anchor, wants := range map[string][]string{
@@ -1216,7 +1217,7 @@ func TestDirectorPromptCarriesPersonaRule(t *testing.T) {
 			}
 		}
 	}
-	if strings.Contains(kpSystemPrompt, "人格表演或华丽修辞") {
+	if strings.Contains(kpHandbook, "人格表演或华丽修辞") {
 		t.Error("[KP-REPLY] must not forbid persona any more; it should defer to [PERSONA]")
 	}
 	if strings.Contains(section("<rule>[TABLE-TALK]"), "仅限以下情形") {
@@ -1228,6 +1229,81 @@ func TestDirectorPromptCarriesPersonaRule(t *testing.T) {
 	}
 	if !strings.Contains(narrateTool().def.Description, "Eric自己的反应另算") {
 		t.Error("narrate tool description should not cap Eric's own reaction inside the 1-4 sentence limit")
+	}
+}
+
+// TestBuildKPHeadLayout 验证 head 是 system(人设) + user(手册) + user(剧本)，手册不经越狱包装，且逐字节稳定。
+func TestBuildKPHeadLayout(t *testing.T) {
+	gctx := GameContext{Session: models.GameSession{Scenario: models.Scenario{Name: "测试剧本"}}}
+	const sys = "JAILBREAK_WRAPPED_PERSONA"
+	head := buildKPHead(gctx, sys)
+	if len(head) != 3 {
+		t.Fatalf("head should have 3 messages, got %d", len(head))
+	}
+	if head[0].Role != "system" || head[0].Content != sys {
+		t.Errorf("head[0] should be the system prompt as given, got %+v", head[0])
+	}
+	if head[1].Role != "user" || !strings.HasPrefix(head[1].Content, "<keeper_handbook>") {
+		t.Errorf("head[1] should be the keeper handbook as a user message, got %.80q", head[1].Content)
+	}
+	if strings.Contains(head[1].Content, sys) || strings.Contains(head[1].Content, "{{NSFW") {
+		t.Error("handbook must be rendered and must not carry the system/jailbreak text")
+	}
+	if head[2].Role != "user" || !strings.Contains(head[2].Content, "<scenario>") {
+		t.Errorf("head[2] should be the scenario, got %.80q", head[2].Content)
+	}
+	again := buildKPHead(gctx, sys)
+	for i := range head {
+		if head[i].Content != again[i].Content {
+			t.Errorf("head[%d] must be byte-stable across calls", i)
+		}
+	}
+}
+
+// TestDirectorChainForWriterDropsHandbook 验证交给 Writer 的快照去掉手册、保留剧本上的缓存断点，且不改动原切片。
+func TestDirectorChainForWriterDropsHandbook(t *testing.T) {
+	gctx := GameContext{Session: models.GameSession{Scenario: models.Scenario{Name: "测试剧本"}}}
+	msgs := buildKPHead(gctx, "SYS")
+	msgs[2].CacheBreakpoint = true
+	msgs = append(msgs, llm.ChatMessage{Role: "user", Content: "<player_turn>"}, llm.ChatMessage{Role: "assistant", Content: "ok"})
+	before := len(msgs)
+
+	got := directorChainForWriter(msgs)
+	if len(got) != before-1 {
+		t.Fatalf("snapshot should drop exactly the handbook, got %d of %d", len(got), before)
+	}
+	for _, m := range got {
+		if strings.HasPrefix(m.Content, "<keeper_handbook>") {
+			t.Error("snapshot must not contain the keeper handbook")
+		}
+	}
+	if !strings.Contains(got[1].Content, "<scenario>") || !got[1].CacheBreakpoint {
+		t.Errorf("scenario should follow the system message and keep its cache breakpoint, got %+v", got[1])
+	}
+	if len(msgs) != before || !strings.HasPrefix(msgs[1].Content, "<keeper_handbook>") {
+		t.Error("input slice must not be modified")
+	}
+
+	plain := []llm.ChatMessage{{Role: "system", Content: "S"}, {Role: "user", Content: "U"}}
+	if out := directorChainForWriter(plain); len(out) != 2 {
+		t.Errorf("chains without a handbook must be copied unchanged, got %d", len(out))
+	}
+}
+
+// TestKPPersonaPromptCarriesTableRules 验证 system 里只有 Eric 和她的桌规底线：玩家指令来源、权限和几条红线的指针，没有整本守则。
+func TestKPPersonaPromptCarriesTableRules(t *testing.T) {
+	for _, want := range []string{"<rule>[TABLE-RULES]", "PLAYER-INSTRUCTION-SOURCE", "debug='true'", "[META-REQUEST]", "[UNKNOWN]", "[PLAYER-AGENCY]", "不是玩家说的话"} {
+		if !strings.Contains(kpPersonaPrompt, want) {
+			t.Errorf("persona prompt should contain %q", want)
+		}
+	}
+	for _, removed := range []string{"<rules>", "<procedures>", "<tool_protocol>"} {
+		if strings.Contains(kpPersonaPrompt, removed) {
+			t.Errorf("persona prompt should not carry %q; it belongs to the handbook", removed)
+		}
+	}
+	if strings.Contains(kpHandbook, "PLAYER-INSTRUCTION-SOURCE") {
+		t.Error("instruction-source rule should live only in the system prompt")
 	}
 }
 
@@ -1278,11 +1354,11 @@ func TestDirectorHandoutPromptInjection(t *testing.T) {
 // TestDirectorPromptCarriesMapRule 验证 Director 提示词带有地图规则：地图只走 narrate.reply 的代码块、
 // 只画玩家已经知道的部分、随探索增补，示例图是纯 ASCII 的矩形，narrate 说明和总结提示词也交代了地图。
 func TestDirectorPromptCarriesMapRule(t *testing.T) {
-	start := strings.Index(kpSystemPrompt, "<rule>[MAP]")
+	start := strings.Index(kpHandbook, "<rule>[MAP]")
 	if start < 0 {
 		t.Fatal("kp system prompt should define [MAP]")
 	}
-	rule := kpSystemPrompt[start:]
+	rule := kpHandbook[start:]
 	rule = rule[:strings.Index(rule, "</rule>")]
 	for _, want := range []string{
 		"只放在narrate.reply里",
@@ -1330,11 +1406,11 @@ func TestDirectorPromptCarriesMapRule(t *testing.T) {
 // 覆盖用文字写下的机制（mechanics、timeline、物品与法术描述），要求生效后体现在剧情里，
 // 并且每轮提醒的清单、硬红线和 <mechanics> 导语都回指这条规则。
 func TestDirectorPromptCarriesMechanicSweepRule(t *testing.T) {
-	start := strings.Index(kpSystemPrompt, "<rule>[MECHANIC-SWEEP]")
+	start := strings.Index(kpHandbook, "<rule>[MECHANIC-SWEEP]")
 	if start < 0 {
 		t.Fatal("kp system prompt should define [MECHANIC-SWEEP]")
 	}
-	rule := kpSystemPrompt[start:]
+	rule := kpHandbook[start:]
 	rule = rule[:strings.Index(rule, "</rule>")]
 	for _, want := range []string{
 		"write、narrate、ask_players)之前，先清点",
@@ -1407,14 +1483,14 @@ func TestDirectorPlayerAnswerCarriesTailReminder(t *testing.T) {
 // TestDirectorPromptCarriesTextSensitivityRule 验证 Director 提示词把对文字的敏感性列为最重要事项，
 // 拿不准时先 check_rule 询问规则书，剧本内容则回原文查，并且每轮硬红线回指这条规则。
 func TestDirectorPromptCarriesTextSensitivityRule(t *testing.T) {
-	start := strings.Index(kpSystemPrompt, "<rule>[TEXT-SENSITIVITY]")
+	start := strings.Index(kpHandbook, "<rule>[TEXT-SENSITIVITY]")
 	if start < 0 {
 		t.Fatal("kp system prompt should define [TEXT-SENSITIVITY]")
 	}
-	if critical := strings.Index(kpSystemPrompt, "<critical>"); critical < 0 || critical > start {
+	if critical := strings.Index(kpHandbook, "<critical>"); critical < 0 || critical > start {
 		t.Error("[TEXT-SENSITIVITY] should sit inside <critical>")
 	}
-	rule := kpSystemPrompt[start:]
+	rule := kpHandbook[start:]
 	rule = rule[:strings.Index(rule, "</rule>")]
 	for _, want := range []string{
 		"保持对文字的敏感性，是你最重要的事项",

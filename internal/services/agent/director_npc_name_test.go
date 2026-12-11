@@ -32,11 +32,11 @@ func TestKPSystemPromptEncouragesCustomNPCs(t *testing.T) {
 		"generate_npc_name抽名字 → create_npc建卡 → 在write的必写里让他登场开口",
 		"自定义NPC是气氛、压力、误导和人情的来源，不是新线索的来源",
 	} {
-		if !strings.Contains(kpSystemPrompt, want) {
+		if !strings.Contains(kpHandbook, want) {
 			t.Errorf("kp system prompt should contain %q", want)
 		}
 	}
-	if strings.Contains(kpSystemPrompt, "凭空新增线索/物品/NPC/规则/真相的禁令") {
+	if strings.Contains(kpHandbook, "凭空新增线索/物品/NPC/规则/真相的禁令") {
 		t.Error("the pacing rule must not forbid adding NPCs any more")
 	}
 }

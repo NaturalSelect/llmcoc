@@ -80,7 +80,7 @@ func TestBuildKPHead_RewardHidesInternalType(t *testing.T) {
 		Content: models.JSONField[models.ScenarioContent]{Data: content},
 	}}}
 
-	scenario := buildKPHead(gctx, "system")[1].Content
+	scenario := buildKPHead(gctx, "system")[2].Content
 
 	if strings.Contains(scenario, "[tome]") {
 		t.Errorf("scenario prompt must not present the raw [tome] tag to the Director:\n%s", scenario)

@@ -244,6 +244,11 @@ func TestFloor_RoundOutputsOrderedWriterKPAsk(t *testing.T) {
 	} else if !strings.HasPrefix(last.Content, `<tool_result name="write" status="ok">`) {
 		t.Errorf("Director 的 tool 消息应带 <tool_result> 信封, got %q", last.Content)
 	}
+	for _, m := range ro.Director {
+		if strings.HasPrefix(m.Content, "<keeper_handbook>") {
+			t.Errorf("Writer 的快照不应带守秘人手册: %.80q", m.Content)
+		}
+	}
 }
 
 // TestFloor_WriteNSFWIsIndependentPerCall 验证两条 write 的 NSFW 标记各自独立。
@@ -595,7 +600,7 @@ func TestFloor_MidFloorCompactContinuesSameFloor(t *testing.T) {
 	// 总结发生在第 1 轮之后：第 2、3 次调用收到的 msgs 以 head + 总结开头，且仍含本周期的 opening 和备注轮。
 	for _, idx := range []int{1, 2} {
 		sent := prov.calls[idx]
-		const headLen = 2
+		const headLen = 3
 		if len(sent) <= headLen || !strings.HasPrefix(sent[headLen].Content, "<story_so_far") {
 			t.Fatalf("第 %d 次调用 head 之后应紧跟总结: %+v", idx+1, sent[:min(len(sent), headLen+1)])
 		}

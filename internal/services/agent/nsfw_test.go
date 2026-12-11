@@ -16,7 +16,7 @@ func TestRenderNSFW(t *testing.T) {
 	}{
 		{
 			name: "director",
-			tpl:  kpSystemPrompt,
+			tpl:  kpPersonaPrompt,
 			onWanted: []string{
 				"<nsfw>true</nsfw>",
 				"<sexual_content>true</sexual_content>",
@@ -46,7 +46,7 @@ func TestRenderNSFW(t *testing.T) {
 		},
 		{
 			name: "npc desires in director",
-			tpl:  kpSystemPrompt,
+			tpl:  kpHandbook,
 			onWanted: []string{
 				"社交欲和性欲",
 			},
