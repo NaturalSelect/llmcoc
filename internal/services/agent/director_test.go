@@ -1149,6 +1149,37 @@ func TestDirectorPromptCarriesAntiLiteraryRule(t *testing.T) {
 	}
 }
 
+// TestDirectorPromptCarriesPersonaRule 验证 Director 被设定为女性守密人，口气只落在自己说的话上，
+// 并且不与 [KP-REPLY] / [ANTI-LITERARY] 的文风约束冲突（不再禁止“人格表演”，改为指向 [PERSONA]）。
+func TestDirectorPromptCarriesPersonaRule(t *testing.T) {
+	start := strings.Index(kpSystemPrompt, "<rule>[PERSONA]")
+	if start < 0 {
+		t.Fatal("kp system prompt should define [PERSONA]")
+	}
+	rule := kpSystemPrompt[start:]
+	rule = rule[:strings.Index(rule, "</rule>")]
+	for _, want := range []string{
+		"你是一位女性守密人，名叫Eric",
+		"冷面幽默型",
+		"一句玩笑都没有",
+		"不改变任何裁定、难度、检定和信息纪律",
+		"narrate的reply、ask_players的question",
+		"受[KP-REPLY]和[ANTI-LITERARY]约束",
+		"NPC按[NPC]扮演",
+		"direction是发给Writer的任务单",
+	} {
+		if !strings.Contains(rule, want) {
+			t.Errorf("[PERSONA] should contain %q", want)
+		}
+	}
+	if !strings.Contains(kpSystemPrompt, "你现在扮演一位女性COC TRPG守秘人(KP)") {
+		t.Error("the role line should name the Keeper as female and point to [PERSONA]")
+	}
+	if strings.Contains(kpSystemPrompt, "人格表演或华丽修辞") {
+		t.Error("[KP-REPLY] must not forbid persona any more; it should defer to [PERSONA]")
+	}
+}
+
 func TestDirectorHandoutPromptInjection(t *testing.T) {
 	card := models.CharacterCard{
 		Name:       "阿瑟",

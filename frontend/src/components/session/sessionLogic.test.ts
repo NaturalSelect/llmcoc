@@ -132,13 +132,6 @@ describe('创建房间表单', () => {
   test('最大玩家数被清空时传 0，由后端取剧本上限，不会把空串发给整型字段', () => {
     expect(buildCreatePayload(form({ scenario_id: 3, name: 'x', max_players: '' }), null)?.max_players).toBe(0)
   })
-
-  test('叙事文风：仅非默认档位（lovecraft/cinematic）附带，空串或 plain 省略', () => {
-    expect(buildCreatePayload(form({ scenario_id: 3, name: 'x', narrative_style: 'lovecraft' }), null)?.narrative_style).toBe('lovecraft')
-    expect(buildCreatePayload(form({ scenario_id: 3, name: 'x', narrative_style: 'cinematic' }), null)?.narrative_style).toBe('cinematic')
-    expect(buildCreatePayload(form({ scenario_id: 3, name: 'x', narrative_style: 'plain' }), null)).not.toHaveProperty('narrative_style')
-    expect(buildCreatePayload(form({ scenario_id: 3, name: 'x', narrative_style: '' }), null)).not.toHaveProperty('narrative_style')
-  })
 })
 
 describe('加入房间表单', () => {

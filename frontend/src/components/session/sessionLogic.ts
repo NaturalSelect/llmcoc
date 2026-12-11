@@ -84,7 +84,7 @@ export function buildCreatePayload(form: CreateSessionForm, selected: Pick<Scena
   const name = form.name.trim() || selected?.name || ''
   if (!name) return null
   const max = typeof form.max_players === 'number' && Number.isFinite(form.max_players) ? form.max_players : 0
-  const payload: CreateSessionPayload = {
+  return {
     name,
     scenario_id: form.scenario_id,
     max_players: max,
@@ -92,10 +92,6 @@ export function buildCreatePayload(form: CreateSessionForm, selected: Pick<Scena
     enable_nsfw: form.enable_nsfw,
     evolve_backstory: form.evolve_backstory,
   }
-  if (form.narrative_style === 'lovecraft' || form.narrative_style === 'cinematic') {
-    payload.narrative_style = form.narrative_style
-  }
-  return payload
 }
 
 // NOTE: 手动提前结束走 POST /api/sessions/:id/end（不触发 AI 成长评分），文案需准确反映实际行为避免误导玩家

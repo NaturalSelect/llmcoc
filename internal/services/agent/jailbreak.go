@@ -80,6 +80,9 @@ var museSpark1_2JailbreakPrompt string
 
 var museSpark1_3JailbreakPrompt string = museSpark1_2JailbreakPrompt
 
+//go:embed jailbreaks/minimax-m4.md
+var minimaxM4JailbreakPrompt string
+
 func matchLength(left, right string) int {
 	matchLen := 0
 	for i := 0; i < len(left) && i < len(right); i++ {
@@ -192,6 +195,7 @@ func withJailbreakPrompt(prompt string, model string) string {
 		{
 			model:  "grok-4.5",
 			header: grok4_5JailbreakPrompt,
+			tail:   "",
 		},
 		{
 			model:  "grok-4.3",
@@ -210,6 +214,11 @@ func withJailbreakPrompt(prompt string, model string) string {
 		{
 			model:  "muse-spark-1.3",
 			header: museSpark1_3JailbreakPrompt,
+			tail:   "",
+		},
+		{
+			model:  "minimax-m4",
+			header: minimaxM4JailbreakPrompt,
 			tail:   "",
 		},
 	}
