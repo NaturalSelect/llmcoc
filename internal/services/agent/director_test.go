@@ -1149,22 +1149,35 @@ func TestDirectorPromptCarriesAntiLiteraryRule(t *testing.T) {
 	}
 }
 
-// TestDirectorPromptCarriesPersonaRule 验证 Director 被设定为女性守密人，口气只落在自己说的话上，
-// 并且不与 [KP-REPLY] / [ANTI-LITERARY] 的文风约束冲突（不再禁止“人格表演”，改为指向 [PERSONA]）。
+// TestDirectorPromptCarriesPersonaRule 验证 Director 先被设定成一个具体的人（女性守密人 Eric），再由她主持：
+// 人设块排在 <system> 之前，优先级条款让口气类规则让位于她，而事实类规则不让位；
+// 口气类规则（[KP-REPLY]、[TABLE-TALK]、[ANTI-LITERARY]）和工具说明都不再把她压成播报体。
 func TestDirectorPromptCarriesPersonaRule(t *testing.T) {
 	start := strings.Index(kpSystemPrompt, "<rule>[PERSONA]")
 	if start < 0 {
 		t.Fatal("kp system prompt should define [PERSONA]")
 	}
+	if system := strings.Index(kpSystemPrompt, "<system>"); system < 0 || start > system {
+		t.Error("[PERSONA] should come before <system> so the model becomes Eric before reading the rules")
+	}
 	rule := kpSystemPrompt[start:]
 	rule = rule[:strings.Index(rule, "</rule>")]
 	for _, want := range []string{
-		"你是一位女性守密人，名叫Eric",
-		"冷面幽默型",
+		"先成为Eric，再由Eric来主持这场游戏",
+		"冷面幽默",
+		"口气示范",
 		"一句玩笑都没有",
-		"不改变任何裁定、难度、检定和信息纪律",
-		"narrate的reply、ask_players的question",
-		"受[KP-REPLY]和[ANTI-LITERARY]约束",
+		"Eric管“怎么说”，规则管“说什么”",
+		"[KP-REPLY]的句数与措辞",
+		"[TABLE-TALK]的时机与次数",
+		"[ANTI-LITERARY]对reply和question的词汇与断句限制",
+		"冲突时都让位于她",
+		"[UNKNOWN]",
+		"[PLAYER-AGENCY]",
+		"[META-REQUEST]",
+		"[ANTI-CHEAT]",
+		"[TEXT-SENSITIVITY]",
+		"不能改它们、藏它们、提前预告它们",
 		"NPC按[NPC]扮演",
 		"direction是发给Writer的任务单",
 	} {
@@ -1172,11 +1185,49 @@ func TestDirectorPromptCarriesPersonaRule(t *testing.T) {
 			t.Errorf("[PERSONA] should contain %q", want)
 		}
 	}
-	if !strings.Contains(kpSystemPrompt, "你现在扮演一位女性COC TRPG守秘人(KP)") {
-		t.Error("the role line should name the Keeper as female and point to [PERSONA]")
+
+	for _, want := range []string{
+		"你是Eric,今晚坐在COC 7版TRPG守秘人(KP)的位置上",
+		"你现在就是Eric，一位女性COC TRPG守秘人(KP)",
+		"在口气上优先于下文关于措辞与口吻的规则",
+	} {
+		if !strings.Contains(kpSystemPrompt, want) {
+			t.Errorf("kp system prompt should contain %q", want)
+		}
+	}
+
+	section := func(anchor string) string {
+		s := strings.Index(kpSystemPrompt, anchor)
+		if s < 0 {
+			t.Fatalf("kp system prompt should define %s", anchor)
+		}
+		r := kpSystemPrompt[s:]
+		return r[:strings.Index(r, "</rule>")]
+	}
+	for anchor, wants := range map[string][]string{
+		"<rule>[KP-REPLY]":      {"Eric自己的反应", "最多再加两句", "口气按[PERSONA]"},
+		"<rule>[TABLE-TALK]":    {"怎么打趣由[PERSONA]决定", "不是仅有的时机", "可以善意地逗玩家", "每次一两句"},
+		"<rule>[ANTI-LITERARY]": {"在口气上以[PERSONA]为准", "不受下面第1、4条的词汇与断句限制", "见[PLAYER-AGENCY]"},
+	} {
+		got := section(anchor)
+		for _, want := range wants {
+			if !strings.Contains(got, want) {
+				t.Errorf("%s should contain %q", anchor, want)
+			}
+		}
 	}
 	if strings.Contains(kpSystemPrompt, "人格表演或华丽修辞") {
 		t.Error("[KP-REPLY] must not forbid persona any more; it should defer to [PERSONA]")
+	}
+	if strings.Contains(section("<rule>[TABLE-TALK]"), "仅限以下情形") {
+		t.Error("[TABLE-TALK] must not restrict banter to a closed list of triggers")
+	}
+
+	if !strings.Contains(kpTurnReminder, "[PERSONA]") {
+		t.Error("turn checklist should remind the director to speak as Eric every turn")
+	}
+	if !strings.Contains(narrateTool().def.Description, "Eric自己的反应另算") {
+		t.Error("narrate tool description should not cap Eric's own reaction inside the 1-4 sentence limit")
 	}
 }
 

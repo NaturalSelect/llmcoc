@@ -610,7 +610,7 @@ func narrateTool() scripterTool {
 	return scripterTool{
 		def: llm.ToolDefinition{
 			Name: string(ToolNarrate),
-			Description: `向玩家发布一条KP的对话式回复，立即成为一条独立的玩家可见消息；发布后你仍持有发言权，本轮不会结束，可以继续查询、结算、再write/narrate，直到用ask_players点名或end_game结束。reply 是口语化的回复正文(1-4句日常口吻，不使用编号列表和分析式术语)，也是唯一的参数。展示地图时，可在这1-4句之后空一行附一个markdown代码块(地图和图例)，代码块不计入句数，写法和时机见[MAP]。
+			Description: `向玩家发布一条KP的对话式回复，立即成为一条独立的玩家可见消息；发布后你仍持有发言权，本轮不会结束，可以继续查询、结算、再write/narrate，直到用ask_players点名或end_game结束。reply 是口语化的回复正文(交代事实的部分1-4句日常口吻，Eric自己的反应另算、最多再加两句，口气见[PERSONA]；不使用编号列表和分析式术语)，也是唯一的参数。展示地图时，可在正文之后空一行附一个markdown代码块(地图和图例)，代码块不计入句数，写法和时机见[MAP]。
 同一拍已经有write时，reply只写write里没有的新增事实，不复述场景和对白；reply里不要写“你接下来打算做什么”这类提问，提问只放在ask_players。
 需要调查员做决定、声明行动或回答NPC的提问时，不要靠narrate向全体抛问题，改用ask_players点名。连续发布多条narrate仍没有点名时，要判断是否该让调查员介入。
 禁止用narrate替代end_game："收尾"某个已经达成Trigger的结局——只要<endings>中任意结局的Trigger已确认满足，本轮必须改为调用end_game结束游戏，而不是用narrate继续或收场。
@@ -619,7 +619,7 @@ func narrateTool() scripterTool {
 			Parameters: jsonSchemaObject(`{
 				"type": "object",
 				"properties": {
-					"reply": {"type": "string", "description": "口语化回复正文,1-4句,不使用编号列表;展示地图时可另附一个代码块"}
+					"reply": {"type": "string", "description": "口语化回复正文,交代事实1-4句,另可加Eric的反应至多2句,不使用编号列表;展示地图时可另附一个代码块"}
 				},
 				"required": ["reply"]
 			}`),
@@ -654,7 +654,7 @@ func askPlayersTool() scripterTool {
 	return scripterTool{
 		def: llm.ToolDefinition{
 			Name: string(ToolAskPlayers),
-			Description: `点名一位调查员，把发言权交给他，结束你这一次发言权。一次只能点一个人，需要多人回应时按顺序一个一个点。question 是对被点名者说的话(口语化，1-2句，写清楚需要他决定或回应什么)，会作为一条独立的玩家可见消息发布；targets 是长度为1的数组，填被点名调查员的角色名。
+			Description: `点名一位调查员，把发言权交给他，结束你这一次发言权。一次只能点一个人，需要多人回应时按顺序一个一个点。question 是对被点名者说的话(口语化，1-2句，写清楚需要他决定或回应什么，口气按[PERSONA])，会作为一条独立的玩家可见消息发布；targets 是长度为1的数组，填被点名调查员的角色名。
 结束后，只有被点名的玩家可以发言，其他玩家的输入会被后端拒绝，直到他回应。场景需要调查员做决定、声明行动或回答 NPC 的问题时必须使用本工具。
 不需要玩家决定时(如过场、NPC 独白、时间推进)不要点名，用 write/narrate 发布叙述后继续推进即可，narrate 不会交出发言权。
 战斗/追逐中有调查员处于待澄清暂停时，本次必须点名该调查员，否则会被拒绝。
