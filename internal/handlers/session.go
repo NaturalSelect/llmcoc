@@ -57,11 +57,12 @@ func (h *SessionHandlers) classify(ctx context.Context, sessionID, userID uint, 
 }
 
 type CreateSessionReq struct {
-	Name       string `json:"name" binding:"required,max=200"`
-	ScenarioID uint   `json:"scenario_id" binding:"required"`
-	MaxPlayers int    `json:"max_players"`
-	Password   string `json:"password"`
-	EnableNSFW bool   `json:"enable_nsfw"`
+	Name          string `json:"name" binding:"required,max=200"`
+	ScenarioID    uint   `json:"scenario_id" binding:"required"`
+	MaxPlayers    int    `json:"max_players"`
+	Password      string `json:"password"`
+	EnableNSFW    bool   `json:"enable_nsfw"`
+	StorytellerID uint   `json:"storyteller_id" binding:"max=9223372036854775807"`
 	// NOTE: 胜利结算时是否改写存活调查员的个人经历。
 	EvolveBackstory bool `json:"evolve_backstory"`
 }
@@ -276,9 +277,19 @@ func CreateSession(c *gin.Context) {
 		req.MaxPlayers = 4
 	}
 
-	// NOTE: 全局 NSFW 开关禁用时忽略客户端传入的 enable_nsfw，防止绕过前端隐藏的选项直接调 API。
-	if models.GetSiteSetting("allow_nsfw", "true") != "true" {
-		req.EnableNSFW = false
+	req.EnableNSFW = effectiveSessionNSFW(req.EnableNSFW)
+	var storyteller *models.StorytellerSnapshot
+	if req.StorytellerID != 0 {
+		storyteller = &models.StorytellerSnapshot{}
+		err := availableStorytellers(req.EnableNSFW).First(storyteller, req.StorytellerID).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "所选 Story Teller 预设已不可用，请重新选择"})
+			return
+		}
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "查询 Story Teller 预设失败"})
+			return
+		}
 	}
 
 	var pwHash string
@@ -300,6 +311,7 @@ func CreateSession(c *gin.Context) {
 		Password:        pwHash,
 		HasPassword:     hasPassword,
 		EnableNSFW:      req.EnableNSFW,
+		Storyteller:     models.JSONField[*models.StorytellerSnapshot]{Data: storyteller},
 		EvolveBackstory: req.EvolveBackstory,
 		CreatedBy:       userID,
 	}

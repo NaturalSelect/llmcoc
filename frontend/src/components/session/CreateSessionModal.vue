@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { Check } from '@lucide/vue'
 import { computed, reactive, ref, useId, watch } from 'vue'
-import { api } from '@/api/client'
+import { api, ApiError } from '@/api/client'
 import type { Scenario } from '@/api/scenarioTypes'
-import type { CreateSessionForm, LobbySession } from '@/api/sessionTypes'
+import type { CreateSessionForm, LobbySession, StorytellerOption } from '@/api/sessionTypes'
 import BaseButton from '@/components/base/BaseButton.vue'
 import BaseInput from '@/components/base/BaseInput.vue'
 import BaseModal from '@/components/base/BaseModal.vue'
+import BaseSelect from '@/components/base/BaseSelect.vue'
 import FormField from '@/components/base/FormField.vue'
 import PaginationBar from '@/components/base/PaginationBar.vue'
 import { playersLabel, scenarioContent, splitTags } from '@/components/scenario/scenarioFormat'
@@ -29,6 +30,9 @@ const form = ref<CreateSessionForm>(emptyCreateForm())
 const selected = ref<Scenario | null>(null)
 const submitting = ref(false)
 const scenarios = reactive(usePagedList<Scenario>('/api/scenarios'))
+const storytellers = ref<StorytellerOption[]>([])
+const storyteller = computed(() => storytellers.value.find((s) => s.id === form.value.storyteller_id))
+const refreshStorytellers = ref(0)
 
 async function loadScenarios(page?: number) {
   try {
@@ -53,7 +57,32 @@ watch(
     if (!open) return
     selected.value = null
     form.value = emptyCreateForm()
+    storytellers.value = []
     void loadScenarios(1)
+  },
+  { immediate: true },
+)
+
+watch(
+  [() => props.open, () => auth.publicSettings.allowNSFW && form.value.enable_nsfw, refreshStorytellers],
+  async ([open, enableNSFW], _, onCleanup) => {
+    if (!open) return
+    if (!enableNSFW) {
+      form.value.enable_nsfw = false
+      if (storyteller.value?.nsfw) form.value.storyteller_id = 0
+      storytellers.value = storytellers.value.filter((s) => !s.nsfw)
+    }
+    // NOTE: 切换分级或重开弹窗后，旧请求可能更迟返回。
+    let stale = false
+    onCleanup(() => { stale = true })
+    try {
+      const options = await api<StorytellerOption[]>('GET', `/api/sessions/storytellers?enable_nsfw=${enableNSFW}`)
+      if (stale) return
+      storytellers.value = options
+      if (!storyteller.value) form.value.storyteller_id = 0
+    } catch {
+      if (!stale) ui.toast('无法加载 Story Teller 预设，仍可使用原版 Eric', 'error')
+    }
   },
   { immediate: true },
 )
@@ -74,6 +103,7 @@ async function submit() {
     emit('close')
   } catch (e) {
     ui.toast(errorMessage(e), 'error')
+    if (payload.storyteller_id && e instanceof ApiError && e.status === 400) refreshStorytellers.value++
   } finally {
     submitting.value = false
   }
@@ -156,6 +186,16 @@ async function submit() {
         <input v-model="form.enable_nsfw" type="checkbox" class="accent-accent" />
         启用 NSFW 内容（创建后不可修改）
       </label>
+
+      <FormField
+        label="Story Teller · Eric（创建后不可修改）"
+        :hint="storyteller?.description ?? 'Eric 面不改色地吐槽，跟骰子讨价还价。她跟着你们的行动调整节奏，真到吓人的时候就不说笑了。'"
+      >
+        <BaseSelect v-model="form.storyteller_id" aria-label="Story Teller · Eric">
+          <option :value="0">冷面吐槽（原版）</option>
+          <option v-for="s in storytellers" :key="s.id" :value="s.id">{{ s.name }}{{ s.nsfw ? '（仅限 NSFW）' : '' }}</option>
+        </BaseSelect>
+      </FormField>
 
       <label class="flex items-start gap-2 text-sm text-fg-muted">
         <input v-model="form.evolve_backstory" type="checkbox" class="mt-0.5 accent-accent" />

@@ -275,6 +275,7 @@ func main() {
 	sessions := api.Group("/sessions", middleware.AuthRequired(), middleware.BanCheck())
 	{
 		sessions.GET("", handlers.ListSessions)
+		sessions.GET("/storytellers", handlers.ListStorytellers)
 		sessions.GET("/my-history", handlers.ListMyHistorySessions)
 		sessions.GET("/my-favorites", handlers.ListMyFavoriteSessions)
 		sessions.POST("", handlers.CreateSession)
@@ -337,6 +338,9 @@ func main() {
 		admin.POST("/companion-cards", handlers.AdminAddCompanionCard)
 		admin.GET("/companion-cards/generate/ws", handlers.AdminGenerateCompanionCardsWS)
 		admin.POST("/companion-cards/:id/return", handlers.AdminReturnCompanionCard)
+		admin.GET("/storytellers", handlers.AdminListStorytellers)
+		admin.POST("/storytellers", handlers.AdminCreateStoryteller)
+		admin.PUT("/storytellers/:id", handlers.AdminUpdateStoryteller)
 		admin.GET("/scenarios", handlers.AdminListScenarios)
 		admin.GET("/scenarios/:id/generation-log", handlers.AdminGetScenarioGenerationLog)
 		// Online modules (cnmods)

@@ -499,6 +499,8 @@ type GameSession struct {
 	Clocks           JSONField[[]SessionClock] `gorm:"type:text" json:"-"`
 	// NOTE: 房主创建时决定；开启后胜利结算会改写存活调查员的个人经历，改写不可撤销，所以默认关闭。
 	EvolveBackstory bool `gorm:"default:false" json:"evolve_backstory"`
+	// NOTE: 旧房间和原版 Eric 都留空；自选预设仅在建房时写入，提示词不对玩家公开。
+	Storyteller JSONField[*StorytellerSnapshot] `gorm:"type:text;<-:create" json:"-"`
 	// NOTE: Spotlight 记录发言权：nil 与 UserIDs 为空都表示 KP 持有；非空表示等这些玩家回应。
 	Spotlight     JSONField[*SpotlightState] `gorm:"type:text" json:"-"`
 	KPHint        string                     `gorm:"type:text" json:"-"` // KP自写的当前场景高密度提示

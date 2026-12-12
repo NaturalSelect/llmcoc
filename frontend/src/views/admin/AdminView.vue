@@ -21,6 +21,7 @@ const panels: Record<AdminTabKey, ReturnType<typeof defineAsyncComponent>> = {
   settings: defineAsyncComponent(() => import('./SettingsTab.vue')),
   cache: defineAsyncComponent(() => import('./CacheTab.vue')),
   companions: defineAsyncComponent(() => import('@/components/admin/companions/CompanionPoolTab.vue')),
+  storytellers: defineAsyncComponent(() => import('./StorytellersTab.vue')),
 }
 
 const active = computed<AdminTabKey>({

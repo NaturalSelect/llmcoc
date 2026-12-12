@@ -1232,6 +1232,35 @@ func TestDirectorPromptCarriesPersonaRule(t *testing.T) {
 	}
 }
 
+func TestStorytellerReplacesOnlyEricPersonalityAndAddsPacingToHandbook(t *testing.T) {
+	g := GameContext{}
+	g.Session.Storyteller.Data = &models.StorytellerSnapshot{Personality: "测试性格", Pacing: "测试节奏"}
+	head := buildKPHead(g, renderKPPersona(g.Session))
+	if len(head) != 3 || head[0].Role != "system" || head[1].Role != "user" || !strings.HasPrefix(head[2].Content, "<scenario>") {
+		t.Fatal("Story Teller must keep the three-message head")
+	}
+	persona, handbook := head[0].Content, head[1].Content
+	for _, marker := range []string{"[PERSONA]", "女性守秘人Eric", "旧书店", "测试性格", "一句玩笑都没有", "冲突时都让位于她", "不串戏", "[TABLE-RULES]", "PLAYER-INSTRUCTION-SOURCE"} {
+		if !strings.Contains(persona, marker) {
+			t.Errorf("missing %q in system", marker)
+		}
+	}
+	for _, marker := range []string{"冷面幽默", "给骰子塞钱", "测试节奏"} {
+		if strings.Contains(persona, marker) {
+			t.Errorf("unexpected %q in system", marker)
+		}
+	}
+	if strings.Contains(handbook, "测试性格") || !strings.Contains(handbook, "<pacing>测试节奏</pacing>") || !strings.Contains(handbook, "<rule>[ACTIVE-PACING]") {
+		t.Fatal("handbook should add the pacing preference without replacing the rules or copying the personality")
+	}
+	again := buildKPHead(g, renderKPPersona(g.Session))
+	for i := range head {
+		if head[i].Content != again[i].Content {
+			t.Errorf("head[%d] changed between renders", i)
+		}
+	}
+}
+
 // TestBuildKPHeadLayout 验证 head 是 system(人设) + user(手册) + user(剧本)，手册不经越狱包装，且逐字节稳定。
 func TestBuildKPHeadLayout(t *testing.T) {
 	gctx := GameContext{Session: models.GameSession{Scenario: models.Scenario{Name: "测试剧本"}}}

@@ -86,8 +86,8 @@ describe('joinableCharacters', () => {
 })
 
 describe('创建房间表单', () => {
-  test('默认值与旧前端一致', () => {
-    expect(emptyCreateForm()).toEqual({ name: '', scenario_id: '', max_players: 4, password: '', enable_nsfw: false, evolve_backstory: false })
+  test('建房默认选原版 Eric', () => {
+    expect(emptyCreateForm()).toEqual({ name: '', scenario_id: '', storyteller_id: 0, max_players: 4, password: '', enable_nsfw: false, evolve_backstory: false })
     expect(emptyJoinForm()).toEqual({ character_card_id: '', password: '' })
   })
 
@@ -122,6 +122,13 @@ describe('创建房间表单', () => {
   test('透传密码与 NSFW 开关；房间名去首尾空白', () => {
     const p = buildCreatePayload(form({ scenario_id: 3, name: ' 夜话 ', password: 'abc', enable_nsfw: true, max_players: 2 }), null)
     expect(p).toEqual({ name: '夜话', scenario_id: 3, max_players: 2, password: 'abc', enable_nsfw: true, evolve_backstory: false })
+  })
+
+  test('原版不传 Story Teller，选择预设后换剧本仍只传预设 ID', () => {
+    const base = form({ scenario_id: 3, name: '夜话' })
+    expect(buildCreatePayload(base, null)).not.toHaveProperty('storyteller_id')
+    const next = applyScenarioSelection({ ...base, storyteller_id: 7 }, { id: 5, name: '雾中' })
+    expect(buildCreatePayload(next, null)).toMatchObject({ scenario_id: 5, storyteller_id: 7 })
   })
 
   test('透传经历改写开关，默认关闭', () => {

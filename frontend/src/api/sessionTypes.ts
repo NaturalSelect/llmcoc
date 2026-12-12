@@ -48,9 +48,17 @@ export interface PagedResponse<T> extends Page<T> {
   page_size?: number
 }
 
+export interface StorytellerOption {
+  id: number
+  name: string
+  description: string
+  nsfw: boolean
+}
+
 export interface CreateSessionForm {
   name: string
   scenario_id: number | ''
+  storyteller_id: number
   max_players: number | ''
   password: string
   enable_nsfw: boolean
@@ -60,6 +68,7 @@ export interface CreateSessionForm {
 export interface CreateSessionPayload {
   name: string
   scenario_id: number
+  storyteller_id?: number
   max_players: number
   password: string
   enable_nsfw: boolean

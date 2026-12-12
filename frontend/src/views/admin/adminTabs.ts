@@ -9,6 +9,7 @@ export const ADMIN_TABS = [
   { key: 'settings', label: '系统设置' },
   { key: 'cache', label: '规则缓存' },
   { key: 'companions', label: 'AI 卡池' },
+  { key: 'storytellers', label: 'Story Teller' },
 ] as const
 
 export type AdminTabKey = (typeof ADMIN_TABS)[number]['key']

@@ -57,6 +57,7 @@ func InitDB() error {
 		&Scenario{},
 		&ScenarioGenerationLog{},
 		&GameSession{},
+		&StorytellerPreset{},
 		&SessionPlayer{},
 		&SessionFavorite{},
 		&SessionNPC{},
@@ -117,6 +118,9 @@ func purgeRetiredAgentData() {
 func seedDefaultData() {
 	if _, err := EnsureCompanionUser(); err != nil {
 		logging.For("models").Error("seed companion user failed", "err", err)
+	}
+	if err := seedStorytellerPresets(); err != nil {
+		logging.For("models").Error("seed storyteller presets failed", "err", err)
 	}
 	seedDefaultShopItems()
 	seedDefaultAgentConfigs()

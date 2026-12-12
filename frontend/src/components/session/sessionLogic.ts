@@ -39,7 +39,7 @@ export function scenarioOptionLabel(s: Scenario): string {
 }
 
 export function emptyCreateForm(): CreateSessionForm {
-  return { name: '', scenario_id: '', max_players: 4, password: '', enable_nsfw: false, evolve_backstory: false }
+  return { name: '', scenario_id: '', storyteller_id: 0, max_players: 4, password: '', enable_nsfw: false, evolve_backstory: false }
 }
 
 export function emptyJoinForm(): JoinSessionForm {
@@ -87,6 +87,7 @@ export function buildCreatePayload(form: CreateSessionForm, selected: Pick<Scena
   return {
     name,
     scenario_id: form.scenario_id,
+    ...(form.storyteller_id ? { storyteller_id: form.storyteller_id } : {}),
     max_players: max,
     password: form.password,
     enable_nsfw: form.enable_nsfw,

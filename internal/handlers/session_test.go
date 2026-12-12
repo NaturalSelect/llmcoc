@@ -46,6 +46,7 @@ func initTestDB(t *testing.T) {
 		&models.Scenario{},
 		&models.ScenarioGenerationLog{},
 		&models.GameSession{},
+		&models.StorytellerPreset{},
 		&models.SessionPlayer{},
 		&models.SessionFavorite{},
 		&models.SessionNPC{},

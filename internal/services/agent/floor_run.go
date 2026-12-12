@@ -314,7 +314,7 @@ func run(ctx context.Context, gctx GameContext) (RunOutput, error) {
 	if director.config != nil {
 		directorWindow = int64(director.config.ContextWindow)
 	}
-	kpSysPrompt := director.systemPrompt(renderNSFW(kpPersonaPrompt, gctx.Session.EnableNSFW))
+	kpSysPrompt := director.systemPrompt(renderKPPersona(gctx.Session))
 	turnAgent := ""
 	if role != models.AgentRoleDirector {
 		turnAgent = string(role)

@@ -251,6 +251,53 @@ func TestFloor_RoundOutputsOrderedWriterKPAsk(t *testing.T) {
 	}
 }
 
+func TestFloor_StorytellerIsSharedByDirectorsButNotWriter(t *testing.T) {
+	const sid = 320
+	newRouteSession(t, sid, true)
+	script := func(_ int, _ []llm.ChatMessage) (llm.ToolChatResult, error) {
+		return toolRound(
+			floorCall("write", "write", map[string]any{"direction": "门开了"}),
+			floorCall("ask", "ask_players", map[string]any{"targets": []string{"甲"}, "question": "然后呢？"}),
+		), nil
+	}
+	dir, nsfw := &scriptedDirectorProvider{script: script}, &scriptedDirectorProvider{script: script}
+	setRouteHandles(t, sid, dir, nsfw, false)
+	var published []RoundOutputs
+	g := routeFloorGctx(sid, true, &published)
+	g.Session.Storyteller.Data = &models.StorytellerSnapshot{Personality: "私有性格", Pacing: "私有节奏", NSFW: true}
+	for _, route := range []nsfwRouteOutcome{nsfwRouteClean, nsfwRouteNSFW} {
+		useFakeClassifier(t, route)
+		if _, err := run(context.Background(), g); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if dir.callCount() != 1 || nsfw.callCount() != 1 || len(published) != 2 {
+		t.Fatalf("calls director=%d nsfw=%d published=%d", dir.callCount(), nsfw.callCount(), len(published))
+	}
+	for i, provider := range []*scriptedDirectorProvider{dir, nsfw} {
+		msgs := provider.calls[0]
+		if !strings.Contains(msgs[0].Content, "私有性格") || !strings.Contains(msgs[1].Content, "私有节奏") || !msgs[2].CacheBreakpoint {
+			t.Fatalf("director %d missing preset or scenario cache breakpoint", i)
+		}
+		view := buildWriterView(published[i].Director, "writer system", true, llm.ChatMessage{Role: "user", Content: "续写"})
+		if len(view) < 3 || !strings.HasPrefix(view[1].Content, "<scenario>") {
+			t.Fatal("Writer lost the scenario")
+		}
+		for _, m := range view {
+			if strings.Contains(m.Content, "私有性格") || strings.Contains(m.Content, "私有节奏") {
+				t.Fatal("Story Teller leaked into Writer request")
+			}
+		}
+	}
+	for _, turn := range loadTranscript(t, sid, "director").Turns {
+		for _, m := range turn.Messages {
+			if strings.Contains(m.Content, "私有性格") || strings.Contains(m.Content, "私有节奏") {
+				t.Fatal("Story Teller should not be stored in transcript history")
+			}
+		}
+	}
+}
+
 // TestFloor_WriteNSFWIsIndependentPerCall 验证两条 write 的 NSFW 标记各自独立。
 func TestFloor_WriteNSFWIsIndependentPerCall(t *testing.T) {
 	const sid = 203

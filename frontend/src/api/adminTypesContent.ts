@@ -1,4 +1,5 @@
 import type { Scenario } from './scenarioTypes'
+import type { StorytellerOption } from './sessionTypes'
 import type { ShopItem } from './shopTypes'
 
 // NOTE: 后端统一分页信封（handlers/pagination.go）。旧前端还兼容过接口直接返回数组的情况，解析见 normalizePaged
@@ -112,6 +113,14 @@ export interface AnnouncementPayload extends Omit<AnnouncementForm, 'starts_at' 
   starts_at: string | null
   ends_at: string | null
 }
+
+export interface Storyteller extends StorytellerOption {
+  personality: string
+  pacing: string
+  is_active: boolean
+}
+
+export type StorytellerForm = Omit<Storyteller, 'id'>
 
 export interface SiteSettingRow {
   key: string
