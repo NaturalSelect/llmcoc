@@ -235,7 +235,6 @@ func visibleActionNeedsWriter(action ToolCallType) bool {
 		ToolRecordMonster,
 		ToolManageSpell,
 		ToolManageRelation,
-		ToolManageAsset,
 		ToolManageMadness,
 		ToolRealityCheck,
 		ToolAdvanceTime,
@@ -677,13 +676,6 @@ func buildCharacterDetail(characterName string, players []models.SessionPlayer) 
 				sb.WriteString(fmt.Sprintf(`<rel n=%q type=%q note=%q/>`, r.Name, r.Relationship, r.Note))
 			}
 			sb.WriteString("</rels>")
-		}
-		if len(card.Assets.Data) > 0 {
-			sb.WriteString("<assets>")
-			for _, a := range card.Assets.Data {
-				sb.WriteString(fmt.Sprintf(`<asset n=%q cat=%q note=%q/>`, a.Name, a.Category, a.Note))
-			}
-			sb.WriteString("</assets>")
 		}
 		if p.SessionMemory != "" {
 			sb.WriteString(fmt.Sprintf("<memory>%s</memory>", xmlEscape(p.SessionMemory)))
@@ -1180,47 +1172,6 @@ func manageSocialRelation(players []models.SessionPlayer, characterName, operate
 		return fmt.Sprintf("%s 本局关系已记录:%s(%s)(结算时决定是否写入人物卡)", card.Name, rel.Name, rel.Relationship)
 	}
 	return fmt.Sprintf("社会关系操作失败:未找到角色 %s", characterName)
-}
-
-func manageAsset(players []models.SessionPlayer, characterName, operate string, asset *models.Asset) string {
-	if characterName == "" || asset == nil || asset.Name == "" {
-		return "资产操作失败:缺少角色名或资产条目"
-	}
-	for i := range players {
-		card := &players[i].CharacterCard
-		if card.Name != characterName {
-			continue
-		}
-		list := card.Assets.Data
-		if operate == "remove" {
-			filtered := make([]models.Asset, 0, len(list))
-			for _, existing := range list {
-				if existing.Name == asset.Name {
-					continue
-				}
-				filtered = append(filtered, existing)
-			}
-			card.Assets.Data = filtered
-			models.DB.Save(card)
-			return fmt.Sprintf("%s 移除资产:%s", card.Name, asset.Name)
-		}
-
-		updated := false
-		for idx := range list {
-			if list[idx].Name == asset.Name {
-				list[idx] = *asset
-				updated = true
-				break
-			}
-		}
-		if !updated {
-			list = append(list, *asset)
-		}
-		card.Assets.Data = list
-		models.DB.Save(card)
-		return fmt.Sprintf("%s 更新资产:%s(%s)", card.Name, asset.Name, asset.Category)
-	}
-	return fmt.Sprintf("资产操作失败:未找到角色 %s", characterName)
 }
 
 func appendUniqueString(list []string, value string) []string {

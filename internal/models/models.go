@@ -130,12 +130,6 @@ type SessionRelation struct {
 	Removed bool `json:"removed,omitempty"` // 墓碑：本局内移除了该关系（可覆盖人物卡已有的同名条目）
 }
 
-type Asset struct {
-	Name     string `json:"name"`
-	Category string `json:"category"`
-	Note     string `json:"note"`
-}
-
 // NOTE: CharacterCard represents a player's investigator, containing all their stats, skills, inventory, and current state.
 type CharacterCard struct {
 	ID              uint                        `gorm:"primaryKey;autoIncrement" json:"id"`
@@ -154,7 +148,6 @@ type CharacterCard struct {
 	Traits          string                      `gorm:"type:text" json:"traits"`
 	Inventory       JSONField[[]Item]           `gorm:"type:text" json:"inventory"`
 	SocialRelations JSONField[[]SocialRelation] `gorm:"type:text" json:"social_relations"`
-	Assets          JSONField[[]Asset]          `gorm:"type:text" json:"assets"`
 	Spells          JSONField[[]string]         `gorm:"type:text" json:"spells"`
 	SeenMonsters    JSONField[[]string]         `gorm:"type:text" json:"seen_monsters"` // 已见过的神话存在(见过的不掉SAN)
 	IsActive        bool                        `gorm:"default:true" json:"is_active"`
@@ -662,7 +655,7 @@ type GameEvent struct {
 	From      *int   `json:"from,omitempty"`      // stat 变化前；用指针保留 0
 	To        *int   `json:"to,omitempty"`        // stat 变化后(钳制后的实际值)
 	State     string `json:"state,omitempty"`     // wound: none|major|dying|dead|unconscious|conscious；madness: temporary|indefinite|permanent|none
-	Category  string `json:"category,omitempty"`  // item: inventory|spell|asset|relation|monster
+	Category  string `json:"category,omitempty"`  // item: inventory|spell|relation|monster
 	Op        string `json:"op,omitempty"`        // item: add|remove|change|equip|unequip；combat/chase: start|end|round
 	Name      string `json:"name,omitempty"`      // item 条目
 	Detail    string `json:"detail,omitempty"`    // item: 补充说明，如数量变化；backstory: 改写后的个人经历；stat: 变化原因，如结算恢复；dice: 奖励骰/惩罚骰的掷骰过程

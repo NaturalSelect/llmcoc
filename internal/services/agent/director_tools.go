@@ -35,7 +35,6 @@ func directorTools(dramaturgEnabled bool) []scripterTool {
 		recordMonsterTool(),
 		manageSpellTool(),
 		manageRelationTool(),
-		manageAssetTool(),
 		endGameTool(),
 		manageMadnessTool(),
 		realityCheckTool(),
@@ -104,7 +103,7 @@ func consultDramaturgTool() scripterTool {
 			Description: `向剧构顾问(Dramaturg)汇报本回合剧情进度，获取节奏与走向指导。剧构顾问只看得到你写的progress_note和模组大纲/线索/结局等结构化资料，看不到玩家原始发言、角色数值和物品。
 【时机】必须在本回合第一批工具调用中调用且只能调用一次(与check_rule/query_*等查询工具同批)；本回合后续批次不得再调用，重复调用会被拒绝。
 ✓ progress_note应包含：当前场景/地点名称；上回合达成的进展(线索用[Idx]编号、场景/触发用名称、结局条件推进情况)；进展的达成方式(技能名+成败、说服/威胁了哪个NPC、时间推进了多久、战斗/追逐结果)；本回合调查员的意图(用"调查员"指代，多人用"调查员甲/乙"区分)。
-✗ progress_note中禁止出现：调查员/玩家的真实姓名；任何数值(属性、HP、SAN、骰点、金钱)；物品/法术/人际关系/资产清单；玩家的原始发言引用。
+✗ progress_note中禁止出现：调查员/玩家的真实姓名；任何数值(属性、HP、SAN、骰点、金钱)；物品/法术/人际关系清单；玩家的原始发言引用。
 ✗ 不能替你裁定规则、掷骰或决定NPC行为——规则靠check_rule/roll_dice，NPC怎么反应由你按[NPC]自己决定。
 ✗ 剧构顾问的回复只是节奏建议，不是事实或裁定：其中提及的结局须你自行对照<endings>的Trigger核实，scenario和工具结果里不存在的细节不得采用。
 ✗ 剧构顾问的回复是KP内部参考备注，不得向玩家转述或引用其内容。
@@ -314,33 +313,6 @@ func manageRelationTool() scripterTool {
 					}
 				},
 				"required": ["character_name", "operate", "relation"]
-			}`),
-		},
-	}
-}
-
-func manageAssetTool() scripterTool {
-	return scripterTool{
-		def: llm.ToolDefinition{
-			Name: string(ToolManageAsset),
-			Description: `增加或移除调查员的资产条目(房产、载具、公司股份等非随身物品的持有物)。asset.note 记录状态、来源、限制等信息。
-调用示例：{"character_name":"角色名","operate":"add","asset":{"name":"资产名","category":"类别","note":"状态、来源、限制等"}}`,
-			Parameters: jsonSchemaObject(`{
-				"type": "object",
-				"properties": {
-					"character_name": {"type": "string", "description": "角色名"},
-					"operate": {"type": "string", "enum": ["add", "remove"], "description": "增加或移除"},
-					"asset": {
-						"type": "object",
-						"properties": {
-							"name": {"type": "string", "description": "资产名"},
-							"category": {"type": "string", "description": "资产类别"},
-							"note": {"type": "string", "description": "状态、来源、限制等补充信息"}
-						},
-						"required": ["name", "category", "note"]
-					}
-				},
-				"required": ["character_name", "operate", "asset"]
 			}`),
 		},
 	}

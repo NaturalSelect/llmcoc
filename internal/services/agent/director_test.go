@@ -310,10 +310,8 @@ func TestKPTurnReminderStructure(t *testing.T) {
 	}
 }
 
-// TestDirectorHasNoImageTools 验证配图不再由 Director 触发：工具列表、write 说明、系统提示词和
-// 每轮清单里都不应再出现 generate_image / describe_characters。
-func TestDirectorHasNoImageTools(t *testing.T) {
-	removed := []string{"generate_image", "describe_characters"}
+func TestDirectorOmitsRetiredTools(t *testing.T) {
+	removed := []string{"generate_image", "describe_characters", "manage_asset"}
 	for _, dramaturg := range []bool{false, true} {
 		for _, tool := range directorTools(dramaturg) {
 			for _, name := range removed {

@@ -32,8 +32,6 @@ describe('characterApi 路径与请求体', () => {
     })
     await characterApi.removeSocialRelation(3, '约翰 & 玛丽')
     expect(lastCall().path).toBe('/api/characters/3/social-relations/%E7%BA%A6%E7%BF%B0%20%26%20%E7%8E%9B%E4%B8%BD')
-    await characterApi.removeAsset(3, '老宅')
-    expect(lastCall().path).toBe('/api/characters/3/assets/%E8%80%81%E5%AE%85')
     await characterApi.forgetSpell(3, '束缚术')
     expect(lastCall()).toMatchObject({ path: '/api/characters/3/spells/%E6%9D%9F%E7%BC%9A%E6%9C%AF', method: 'DELETE' })
     await characterApi.discard({ name: '绷带/旧', desc: 'a b' })

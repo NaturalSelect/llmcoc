@@ -30,12 +30,6 @@ export interface SocialRelation {
   note?: string
 }
 
-export interface CharacterAsset {
-  name?: string
-  category?: string
-  note?: string
-}
-
 export type InventoryItemType = 'equipment' | 'weapon' | 'accessory' | 'tome' | 'artifact' | 'misc' | 'story'
 
 // NOTE: desc 为空时后端整个字段省略；同名同描述的物品合并成一条，count >= 1；
@@ -63,7 +57,6 @@ export interface CharacterCardFull extends CharacterCard {
   traits?: string
   inventory?: InventoryItem[] | null
   social_relations?: SocialRelation[] | null
-  assets?: CharacterAsset[] | null
   spells?: string[] | null
   seen_monsters?: string[] | null
   is_active?: boolean

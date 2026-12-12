@@ -232,13 +232,6 @@ async function removeRelation(name: string | undefined): Promise<void> {
   await mutate(() => characterApi.removeSocialRelation(id, name), '已删除社会关系')
 }
 
-async function removeAsset(name: string | undefined): Promise<void> {
-  const id = current.value?.id
-  if (!id || !name) return
-  if (!(await guard.confirm(`确定要删除资产「${name}」吗？此操作不可撤销。`, { danger: true, confirmText: '删除' }))) return
-  await mutate(() => characterApi.removeAsset(id, name), '已删除资产')
-}
-
 async function visitSanatorium(): Promise<void> {
   const card = current.value
   const id = card?.id
@@ -282,14 +275,6 @@ function relationEntries(card: CharacterCardFull): Entry[] {
     title: r?.name || '未命名关系',
     lines: [`关系：${r?.relationship || '—'}`, ...(r?.note ? [r.note] : [])],
     key: r?.name,
-  }))
-}
-
-function assetEntries(card: CharacterCardFull): Entry[] {
-  return (card.assets ?? []).map((a) => ({
-    title: a?.name || '未命名资产',
-    lines: [`类别：${a?.category || '—'}`, ...(a?.note ? [a.note] : [])],
-    key: a?.name,
   }))
 }
 </script>
@@ -452,10 +437,6 @@ function assetEntries(card: CharacterCardFull): Entry[] {
 
       <CharacterSection title="社会关系">
         <EntryList :entries="relationEntries(current)" :busy="busy" @remove="removeRelation" />
-      </CharacterSection>
-
-      <CharacterSection title="资产">
-        <EntryList :entries="assetEntries(current)" :busy="busy" @remove="removeAsset" />
       </CharacterSection>
 
       <template v-for="spec in REGEN_SPECS" :key="spec.field">

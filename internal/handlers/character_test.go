@@ -21,7 +21,6 @@ func charRouter(userID uint) *gin.Engine {
 	r.GET("/characters/:id", auth, GetCharacter)
 	r.PUT("/characters/:id", auth, UpdateCharacter)
 	r.DELETE("/characters/:id", auth, DeleteCharacter)
-	r.DELETE("/characters/:id/assets/:name", auth, RemoveCharacterAsset)
 	r.DELETE("/characters/:id/spells/:name", auth, ForgetCharacterSpell)
 	return r
 }
@@ -181,12 +180,18 @@ func TestCreateCharacter_Success(t *testing.T) {
 	if w.Code != http.StatusCreated {
 		t.Fatalf("want 201, got %d: %s", w.Code, w.Body.String())
 	}
-	var resp models.CharacterCard
+	var resp map[string]any
 	if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
-	if len(resp.Assets.Data) != 1 || resp.Assets.Data[0].Name != "老宅" || resp.Assets.Data[0].Category != "不动产" {
-		t.Fatalf("assets not returned: %#v", resp.Assets.Data)
+	if resp["name"] != "Investigator" {
+		t.Fatalf("unexpected character: %v", resp)
+	}
+	if _, ok := resp["assets"]; ok {
+		t.Error("created character still exposes assets")
+	}
+	if models.DB.Migrator().HasColumn(&models.CharacterCard{}, "assets") {
+		t.Error("new character_cards table should not have an assets column")
 	}
 }
 
@@ -246,8 +251,7 @@ func TestUpdateCharacter_Success(t *testing.T) {
 	r := charRouter(uid)
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, jsonReq("PUT", fmt.Sprintf("/characters/%d", cid), map[string]any{
-		"name":   "New Name",
-		"assets": []map[string]any{{"name": "古董怀表", "category": "随身物", "note": "父亲遗物"}},
+		"name": "New Name",
 	}))
 
 	if w.Code != http.StatusOK {
@@ -258,8 +262,44 @@ func TestUpdateCharacter_Success(t *testing.T) {
 	if card.Name != "New Name" {
 		t.Errorf("name = %q, want 'New Name'", card.Name)
 	}
-	if len(card.Assets.Data) != 1 || card.Assets.Data[0].Name != "古董怀表" || card.Assets.Data[0].Note != "父亲遗物" {
-		t.Fatalf("assets not saved: %#v", card.Assets.Data)
+}
+
+func TestUpdateCharacter_IgnoresLegacyAssets(t *testing.T) {
+	initTestDB(t)
+	uid := seedUser(t, "alice", "user", 0, 3)
+	cid := seedCard(t, uid, "Old Name")
+	if err := models.DB.Exec("ALTER TABLE character_cards ADD COLUMN assets TEXT").Error; err != nil {
+		t.Fatal(err)
+	}
+	const legacy = `[{"name":"老宅"}]`
+	if err := models.DB.Exec("UPDATE character_cards SET assets = ? WHERE id = ?", legacy, cid).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := models.DB.AutoMigrate(&models.CharacterCard{}); err != nil {
+		t.Fatal(err)
+	}
+
+	w := httptest.NewRecorder()
+	charRouter(uid).ServeHTTP(w, jsonReq("PUT", fmt.Sprintf("/characters/%d", cid), map[string]any{
+		"name":   "New Name",
+		"assets": []string{},
+	}))
+	if w.Code != http.StatusOK {
+		t.Fatalf("want 200, got %d: %s", w.Code, w.Body.String())
+	}
+	var resp map[string]any
+	if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := resp["assets"]; ok || resp["name"] != "New Name" {
+		t.Fatalf("unexpected updated character: %v", resp)
+	}
+	var stored string
+	if err := models.DB.Raw("SELECT assets FROM character_cards WHERE id = ?", cid).Scan(&stored).Error; err != nil {
+		t.Fatal(err)
+	}
+	if stored != legacy {
+		t.Fatalf("legacy assets changed: %q", stored)
 	}
 }
 
@@ -312,73 +352,6 @@ func TestDeleteCharacter_Forbidden(t *testing.T) {
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, jsonReq("DELETE", fmt.Sprintf("/characters/%d", cid), nil))
 
-	if w.Code != http.StatusForbidden {
-		t.Errorf("want 403, got %d", w.Code)
-	}
-}
-
-// ── RemoveCharacterAsset ───────────────────────────────────────────────────────
-
-func TestRemoveCharacterAsset_Success(t *testing.T) {
-	initTestDB(t)
-	uid := seedUser(t, "alice", "user", 0, 3)
-	card := models.CharacterCard{
-		UserID:   uid,
-		Name:     "Investigator",
-		IsActive: true,
-		Stats:    models.JSONField[models.CharacterStats]{},
-		Skills:   models.JSONField[map[string]int]{Data: map[string]int{}},
-		Assets:   models.JSONField[[]models.Asset]{Data: []models.Asset{{Name: "老宅", Category: "不动产", Note: "祖宅"}, {Name: "汽车", Category: "载具", Note: "破旧"}}},
-	}
-	if err := models.DB.Create(&card).Error; err != nil {
-		t.Fatalf("seed card: %v", err)
-	}
-
-	r := charRouter(uid)
-	w := httptest.NewRecorder()
-	r.ServeHTTP(w, jsonReq("DELETE", fmt.Sprintf("/characters/%d/assets/%s", card.ID, url.PathEscape("老宅")), nil))
-
-	if w.Code != http.StatusOK {
-		t.Fatalf("want 200, got %d: %s", w.Code, w.Body.String())
-	}
-	var resp models.CharacterCard
-	if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
-	if len(resp.Assets.Data) != 1 || resp.Assets.Data[0].Name != "汽车" {
-		t.Fatalf("asset not removed: %#v", resp.Assets.Data)
-	}
-}
-
-func TestRemoveCharacterAsset_NotFound(t *testing.T) {
-	initTestDB(t)
-	uid := seedUser(t, "alice", "user", 0, 3)
-	r := charRouter(uid)
-	w := httptest.NewRecorder()
-	r.ServeHTTP(w, jsonReq("DELETE", "/characters/9999/assets/whatever", nil))
-	if w.Code != http.StatusNotFound {
-		t.Errorf("want 404, got %d", w.Code)
-	}
-}
-
-func TestRemoveCharacterAsset_OtherCard_Forbidden(t *testing.T) {
-	initTestDB(t)
-	uid1 := seedUser(t, "alice", "user", 0, 3)
-	uid2 := seedUser(t, "bob", "user", 0, 3)
-	card := models.CharacterCard{
-		UserID:   uid2,
-		Name:     "Bob's",
-		IsActive: true,
-		Stats:    models.JSONField[models.CharacterStats]{},
-		Skills:   models.JSONField[map[string]int]{Data: map[string]int{}},
-		Assets:   models.JSONField[[]models.Asset]{Data: []models.Asset{{Name: "老宅"}}},
-	}
-	if err := models.DB.Create(&card).Error; err != nil {
-		t.Fatalf("seed card: %v", err)
-	}
-	r := charRouter(uid1)
-	w := httptest.NewRecorder()
-	r.ServeHTTP(w, jsonReq("DELETE", fmt.Sprintf("/characters/%d/assets/%s", card.ID, url.PathEscape("老宅")), nil))
 	if w.Code != http.StatusForbidden {
 		t.Errorf("want 403, got %d", w.Code)
 	}

@@ -423,13 +423,6 @@ func renderCompanionCharacter(p models.SessionPlayer) string {
 		}
 		sb.WriteString("</relations>\n")
 	}
-	if len(card.Assets.Data) > 0 {
-		sb.WriteString("<assets>\n")
-		for _, a := range card.Assets.Data {
-			fmt.Fprintf(&sb, "<asset%s>%s</asset>\n", companionAttrs("name", a.Name, "category", a.Category), xmlEscape(a.Note))
-		}
-		sb.WriteString("</assets>\n")
-	}
 	if code := strings.TrimSpace(p.HandoutCode); code != "" {
 		fmt.Fprintf(&sb, "<handout%s/>\n", companionAttrs("code", code))
 	}

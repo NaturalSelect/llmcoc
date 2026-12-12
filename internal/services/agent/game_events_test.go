@@ -275,10 +275,6 @@ func TestInventoryAndOtherListEvents(t *testing.T) {
 	if len(evs) != 1 || evs[0].Category != "monster" || evs[0].Name != "深潜者" {
 		t.Errorf("monster events = %+v", evs)
 	}
-	evs = onlyResultEvents(t, manageAssetAction{}.Execute(ToolCall{CharacterName: "甲", Operate: "add", Asset: &models.Asset{Name: "旧宅", Category: "房产"}}, actx))
-	if len(evs) != 1 || evs[0].Category != "asset" || evs[0].Name != "旧宅(房产)" {
-		t.Errorf("asset events = %+v", evs)
-	}
 	evs = onlyResultEvents(t, manageRelationAction{}.Execute(ToolCall{CharacterName: "甲", Operate: "add", Relation: &models.SocialRelation{Name: "老约翰", Relationship: "线人"}}, actx))
 	if len(evs) != 1 || evs[0].Category != "relation" || evs[0].Name != "老约翰(线人)" {
 		t.Errorf("relation events = %+v", evs)

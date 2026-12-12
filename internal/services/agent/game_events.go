@@ -227,18 +227,6 @@ func stringEntries(list []string) []listEntry {
 	return out
 }
 
-func assetEntries(card models.CharacterCard) []listEntry {
-	out := make([]listEntry, 0, len(card.Assets.Data))
-	for _, a := range card.Assets.Data {
-		label := a.Name
-		if a.Category != "" {
-			label = fmt.Sprintf("%s(%s)", a.Name, a.Category)
-		}
-		out = append(out, listEntry{Key: a.Name, Label: label})
-	}
-	return out
-}
-
 func relationEntries(p models.SessionPlayer) []listEntry {
 	rels := effectiveRelations(p.CharacterCard.SocialRelations.Data, p.SessionRelations.Data)
 	out := make([]listEntry, 0, len(rels))

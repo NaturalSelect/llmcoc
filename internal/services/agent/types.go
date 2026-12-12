@@ -88,7 +88,6 @@ const (
 	ToolRecordMonster          ToolCallType = "record_monster"            // 记录已见神话存在
 	ToolManageSpell            ToolCallType = "manage_spell"              // 管理已掌握法术
 	ToolManageRelation         ToolCallType = "manage_relation"           // 管理社会关系
-	ToolManageAsset            ToolCallType = "manage_asset"              // 管理资产
 	ToolEndGame                ToolCallType = "end_game"                  // 结束游戏
 	ToolManageMadness          ToolCallType = "manage_madness"            // 管理疯狂状态
 	ToolRealityCheck           ToolCallType = "reality_check"             // NOTE: 对潜伏疯狂期调查员执行COC7现实检定
@@ -161,7 +160,6 @@ type ToolCall struct {
 	Monster         string                 `json:"monster"`          // record_monster: 神话存在名称
 	Spell           string                 `json:"spell"`            // manage_spell: 法术名称
 	Relation        *models.SocialRelation `json:"relation"`         // manage_relation: 社会关系条目
-	Asset           *models.Asset          `json:"asset"`            // manage_asset: 资产条目
 	IsBystander     bool                   `json:"is_bystander"`     // manage_madness trigger: 是否有旁观者在场(仅决定症状表,不代表疯狂类型)
 	MadnessType     string                 `json:"madness_type"`     // manage_madness trigger: 疯狂类型 temporary/indefinite/permanent,由Director按规则判定
 	Direction       string                 `json:"direction"`        // write: 叙事方向(供Writer参考)

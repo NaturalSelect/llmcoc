@@ -80,7 +80,6 @@ var narrateCompatibleActions = map[ToolCallType]bool{
 	ToolRecordMonster:          true,
 	ToolManageSpell:            true,
 	ToolManageRelation:         true,
-	ToolManageAsset:            true,
 	ToolUpdateNPCCard:          true,
 	ToolManageMadness:          true,
 	ToolAdvanceTime:            true,
@@ -104,7 +103,6 @@ var actionRegistry = map[ToolCallType]Action{
 	ToolRecordMonster:          recordMonsterAction{},
 	ToolManageSpell:            manageSpellAction{},
 	ToolManageRelation:         manageRelationAction{},
-	ToolManageAsset:            manageAssetAction{},
 	ToolEndGame:                endGameAction{},
 	ToolManageMadness:          manageMadnessAction{},
 	ToolRealityCheck:           realityCheckAction{},
@@ -352,17 +350,6 @@ func (manageRelationAction) Execute(call ToolCall, actx ActionContext) []ToolRes
 	events := listChangeEvents(players, call.CharacterName, "relation", relationEntries,
 		func() { result = manageSocialRelation(players, call.CharacterName, call.Operate, call.Relation) })
 	return []ToolResult{{Action: ToolManageRelation, Result: result, Events: events}}
-}
-
-type manageAssetAction struct{}
-
-func (manageAssetAction) Execute(call ToolCall, actx ActionContext) []ToolResult {
-	var result string
-	players := actx.GCtx.Session.Players
-	events := listChangeEvents(players, call.CharacterName, "asset",
-		func(p models.SessionPlayer) []listEntry { return assetEntries(p.CharacterCard) },
-		func() { result = manageAsset(players, call.CharacterName, call.Operate, call.Asset) })
-	return []ToolResult{{Action: ToolManageAsset, Result: result, Events: events}}
 }
 
 type updateSessionMemoryAction struct{}

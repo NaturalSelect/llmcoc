@@ -106,8 +106,7 @@ export function warehouseOptionLabel(c: CharacterCardFull): string {
   return (c.name ?? '') + (c.occupation ? `（${c.occupation}）` : '')
 }
 
-// NOTE: 背包/法术/社会关系/资产/仓库接口返回的整张卡里 in_session 是未计算的默认 false（运行时字段，只有列表接口会算），
-// 直接替换会让「在房间中」的卡被误判为可存取仓库，所以沿用旧值
+// NOTE: 只有列表接口会计算 in_session，沿用旧值以免误判游戏中的卡可存取仓库。
 export function mergeUpdatedCard(prev: CharacterCardFull | null | undefined, updated: CharacterCardFull): CharacterCardFull {
   if (prev?.in_session === undefined) return updated
   return { ...updated, in_session: prev.in_session }

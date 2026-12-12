@@ -31,7 +31,7 @@ function itemQuery(it: ItemRef, count?: number): string {
 
 const itemBody = (it: ItemRef) => ({ name: it.name, desc: it.desc ?? '' })
 
-// NOTE: 路径里的名称（物品/法术/社会关系/资产）可能含中文、斜杠和空格，必须 encodeURIComponent，与旧前端一致
+// NOTE: 路径里的名称（物品/法术/社会关系）可能含中文、斜杠和空格，必须 encodeURIComponent，与旧前端一致
 export const characterApi = {
   skillDefaults: () => api<SkillDefaultsResponse>('GET', '/api/characters/skill-defaults'),
   roll: (age: number) => api<RollDraft>('POST', '/api/characters/roll', { age }),
@@ -55,7 +55,6 @@ export const characterApi = {
     api<CharacterCardFull>('PUT', `${cardPath(id)}/inventory/equip`, { item: itemBody(it), equipped }),
   removeSocialRelation: (id: number, name: string) =>
     api<CharacterCardFull>('DELETE', `${cardPath(id)}/social-relations/${enc(name)}`),
-  removeAsset: (id: number, name: string) => api<CharacterCardFull>('DELETE', `${cardPath(id)}/assets/${enc(name)}`),
   forgetSpell: (id: number, spell: string) => api<CharacterCardFull>('DELETE', `${cardPath(id)}/spells/${enc(spell)}`),
 
   warehouse: () => api<WarehouseResponse>('GET', '/api/warehouse'),

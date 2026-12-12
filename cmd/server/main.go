@@ -242,7 +242,6 @@ func main() {
 		chars.PUT("/:id/inventory/equip", handlers.SetCharacterItemEquipped)
 		chars.DELETE("/:id/inventory/*item", handlers.RemoveCharacterInventoryItem)
 		chars.DELETE("/:id/social-relations/:name", handlers.RemoveCharacterSocialRelation)
-		chars.DELETE("/:id/assets/:name", handlers.RemoveCharacterAsset)
 		chars.DELETE("/:id/spells/:name", handlers.ForgetCharacterSpell)
 	}
 
