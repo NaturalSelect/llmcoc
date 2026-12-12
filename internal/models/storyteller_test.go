@@ -1,6 +1,9 @@
 package models
 
-import "testing"
+import (
+	"testing"
+	"unicode/utf8"
+)
 
 func TestSeedStorytellerPresets(t *testing.T) {
 	db := openSeedTestDB(t)
@@ -18,6 +21,9 @@ func TestSeedStorytellerPresets(t *testing.T) {
 		p := presets[i]
 		if p.Name != name || p.NSFW != (name == "午夜场") || !p.IsActive || p.SeedKey == nil || p.Description == "" || p.Personality == "" || p.Pacing == "" {
 			t.Fatalf("invalid preset: %+v", p)
+		}
+		if utf8.RuneCountInString(p.Name) > 40 || utf8.RuneCountInString(p.Description) > 200 || utf8.RuneCountInString(p.Personality) > 2000 || utf8.RuneCountInString(p.Pacing) > 1000 {
+			t.Fatalf("preset %q exceeds field limits", p.Name)
 		}
 	}
 	p := presets[0]
