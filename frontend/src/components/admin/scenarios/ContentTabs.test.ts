@@ -58,6 +58,7 @@ describe('SettingsTab', () => {
     'GET /api/admin/invite-codes': page([]),
     'PUT /api/admin/config/settings/require_invite_code': {},
     'PUT /api/admin/config/settings/initial_coins': {},
+    'PUT /api/admin/config/settings/max_consecutive_empty_rounds': {},
     'PUT /api/admin/config/settings/lawyer_cache_min_similarity': {},
     'PUT /api/admin/config/settings/input_guard_block_threshold': {},
     'PUT /api/admin/config/settings/nsfw_route_threshold': {},
@@ -97,6 +98,24 @@ describe('SettingsTab', () => {
     await wrapper.findAll('button').filter((b) => b.text() === '保存')[0].trigger('click')
     await flushPromises()
     expect(calls.at(-1)).toMatchObject({ method: 'PUT', url: '/api/admin/config/settings/initial_coins', body: { value: '300' } })
+  })
+
+  test('连续未调用工具的轮数上限：拒绝零和小数，允许保存正整数', async () => {
+    const calls = stubApi(routes)
+    const wrapper = mount(SettingsTab)
+    await flushPromises()
+    const before = calls.length
+    const input = wrapper.get('#cost-max_consecutive_empty_rounds')
+    const save = input.element.closest('div.flex')!.querySelector('button')!
+    for (const value of ['0', '1.5']) {
+      await input.setValue(value)
+      save.click()
+      expect(calls.length).toBe(before)
+    }
+    await input.setValue('5')
+    save.click()
+    await flushPromises()
+    expect(calls.at(-1)).toMatchObject({ method: 'PUT', url: '/api/admin/config/settings/max_consecutive_empty_rounds', body: { value: '5' } })
   })
 
   test('Lawyer 缓存相似度阈值：缺省回填 0.3；越界在前端拦下，合法值 PUT 字符串', async () => {

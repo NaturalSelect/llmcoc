@@ -27,6 +27,7 @@ export const COST_FIELDS = [
   { key: 'max_character_drafts', label: '角色草稿最大数量', min: 1 },
   { key: 'end_session_cost', label: '结束游戏费用（每人）', min: 0 },
   { key: 'session_retention_days', label: '已结束房间保留天数（0 为不自动清理）', min: 0 },
+  { key: 'max_consecutive_empty_rounds', label: 'Agent 连续未调用工具的轮数上限（达到即停止）', min: 1 },
 ] as const
 
 export type CostKey = (typeof COST_FIELDS)[number]['key']
@@ -45,6 +46,7 @@ export const DEFAULT_SITE_SETTINGS: SiteSettings = {
   max_character_drafts: 3,
   end_session_cost: 200,
   session_retention_days: 30,
+  max_consecutive_empty_rounds: 3,
   balance_rules: '',
   lawyer_cache_min_similarity: LAWYER_SIMILARITY_DEFAULT,
   input_guard_block_threshold: INPUT_GUARD_THRESHOLD_DEFAULT,
@@ -70,6 +72,11 @@ function thresholdOr(raw: string | undefined, fallback: number): number {
   return Number.isFinite(n) && n > 0 && n <= INPUT_GUARD_THRESHOLD_MAX ? n : fallback
 }
 
+export function positiveInteger(raw: unknown): number | null {
+  const n = Number(raw)
+  return Number.isSafeInteger(n) && n > 0 ? n : null
+}
+
 export function parseSiteSettings(rows: SiteSettingRow[] | null | undefined): SiteSettings {
   const map: Record<string, string> = {}
   for (const r of rows || []) map[r.key] = r.value
@@ -89,6 +96,7 @@ export function parseSiteSettings(rows: SiteSettingRow[] | null | undefined): Si
     max_character_drafts: intOr(map.max_character_drafts, d.max_character_drafts),
     end_session_cost: intOr(map.end_session_cost, d.end_session_cost),
     session_retention_days: intOr(map.session_retention_days, d.session_retention_days),
+    max_consecutive_empty_rounds: positiveInteger(map.max_consecutive_empty_rounds) ?? d.max_consecutive_empty_rounds,
     balance_rules: map.balance_rules !== undefined ? map.balance_rules : '',
     lawyer_cache_min_similarity: similarityOr(map.lawyer_cache_min_similarity, d.lawyer_cache_min_similarity),
     input_guard_block_threshold: thresholdOr(map.input_guard_block_threshold, d.input_guard_block_threshold),

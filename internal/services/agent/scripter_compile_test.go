@@ -384,6 +384,7 @@ func TestCompileAndFinalize_LogicFixContinuesSameConversation(t *testing.T) {
 
 // TestCompileSessionFixFailureRestoresDraft 验证逻辑修复失败（模型不再返回工具调用）时草稿回到修复前的状态。
 func TestCompileSessionFixFailureRestoresDraft(t *testing.T) {
+	initSiteSettingTestDB(t)
 	fake := &sequentialFakeProvider{
 		callerName: "compiler",
 		toolResponses: append(compileToolResponses(compileFixtureDraft, compileFixtureConcept),

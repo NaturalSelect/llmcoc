@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/llmcoc/server/internal/models"
 	"github.com/llmcoc/server/internal/services/llm"
 )
 
@@ -58,9 +59,12 @@ type toolBatchPolicy func(calls []llm.ToolCall) string
 // 长度必须等于入参长度，否则驱动器会为缺失位置补一条统一拒绝回执。
 type toolBatchDispatch func(ctx context.Context, calls []llm.ToolCall) []toolOutcome
 
-// maxConsecutiveEmptyRounds 是连续多少轮模型未返回任何工具调用后判定端点不支持/
-// 不配合 function calling 并快速失败；避免在不兼容端点上跑满 maxRounds 才报错。
-const maxConsecutiveEmptyRounds = 3
+func maxConsecutiveEmptyRounds() int {
+	if n := siteSettingInt("max_consecutive_empty_rounds", 0); n > 0 {
+		return n
+	}
+	return models.DefaultMaxConsecutiveEmptyRounds
+}
 
 // toolLoopOptions 是 runToolLoop 的完整参数集合。runScripterToolLoop 是它面向
 // Scripter 现有调用点的兼容包装，只暴露下面几个必填字段；后四个可选字段零值时
@@ -244,7 +248,7 @@ func runToolLoop(ctx context.Context, opts toolLoopOptions) ([]llm.ChatMessage, 
 		return err
 	}
 
-	emptyRounds := 0
+	emptyRounds, emptyRoundLimit := 0, 0
 	// NOTE: maxRounds<=0 表示不限轮数，由调用方的 afterDispatch / ctx 负责终止。
 	for round := 1; opts.maxRounds <= 0 || round <= opts.maxRounds; round++ {
 		if ctx.Err() != nil {
@@ -305,8 +309,12 @@ func runToolLoop(ctx context.Context, opts toolLoopOptions) ([]llm.ChatMessage, 
 				msgs = append(msgs, llm.ChatMessage{Role: "user", Content: retryMsg})
 				continue
 			}
+			// NOTE: 每段连续空轮只在首轮读一次配置，正常工具调用不查库。
+			if emptyRounds == 0 {
+				emptyRoundLimit = maxConsecutiveEmptyRounds()
+			}
 			emptyRounds++
-			if emptyRounds >= maxConsecutiveEmptyRounds {
+			if emptyRounds >= emptyRoundLimit {
 				modelName := "?"
 				if handle.config != nil && strings.TrimSpace(handle.config.ModelName) != "" {
 					modelName = handle.config.ModelName

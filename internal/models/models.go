@@ -987,6 +987,8 @@ const DefaultInputGuardBlockThreshold = "0.8"
 // 合法范围 (0, 1]：阈值作用在两项性内容概率之和上，0 以下会让所有周期都走 director_nsfw，1 以上永远不切换。0.5 没有数据依据，上线后看 debug 日志调。
 const DefaultNSFWRouteThreshold = "0.5"
 
+const DefaultMaxConsecutiveEmptyRounds = 3
+
 // SiteSetting is a simple key/value store for site-wide configuration.
 type SiteSetting struct {
 	Key   string `gorm:"primaryKey;size:100" json:"key"`

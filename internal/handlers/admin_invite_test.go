@@ -19,6 +19,31 @@ func adminSettingsRouter() *gin.Engine {
 	return r
 }
 
+func TestAdminUpdateSiteSetting_MaxConsecutiveEmptyRounds(t *testing.T) {
+	initTestDB(t)
+	r := adminSettingsRouter()
+	const key = "max_consecutive_empty_rounds"
+	for _, tc := range []struct {
+		value string
+		code  int
+	}{
+		{" 1 ", http.StatusOK},
+		{"0", http.StatusBadRequest},
+		{"-1", http.StatusBadRequest},
+		{"1.5", http.StatusBadRequest},
+		{"abc", http.StatusBadRequest},
+	} {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, jsonReq("PUT", "/admin/config/settings/"+key, map[string]any{"value": tc.value}))
+		if w.Code != tc.code {
+			t.Errorf("value %q: got %d, want %d", tc.value, w.Code, tc.code)
+		}
+		if got := models.GetSiteSetting(key, ""); got != "1" {
+			t.Fatalf("after value %q: stored %q, want 1", tc.value, got)
+		}
+	}
+}
+
 func adminInviteRouter() *gin.Engine {
 	r := gin.New()
 	adm := r.Group("/admin", withAuth(1, "admin", "admin"))

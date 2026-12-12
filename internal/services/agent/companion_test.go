@@ -549,8 +549,8 @@ func TestCompanionFallbackWhenModelNeverCallsTools(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RunCompanion: %v", err)
 	}
-	if len(prov.recordedMessages) != maxConsecutiveEmptyRounds {
-		t.Errorf("LLM 调用 %d 次, 想要 %d 次", len(prov.recordedMessages), maxConsecutiveEmptyRounds)
+	if len(prov.recordedMessages) != models.DefaultMaxConsecutiveEmptyRounds {
+		t.Errorf("LLM 调用 %d 次, 想要 %d 次", len(prov.recordedMessages), models.DefaultMaxConsecutiveEmptyRounds)
 	}
 	assertSubmits(t, env, companionFallbackAction("林默"))
 }

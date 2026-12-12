@@ -130,6 +130,7 @@ func TestExtractAnchorFromDocument_RejectsUnverifiedSubmit(t *testing.T) {
 // TestExtractAnchorFromDocument_Failure 验证 architect 始终不提交 submit_extraction
 // （工具循环轮数耗尽）时，extractAnchorFromDocument 返回错误。
 func TestExtractAnchorFromDocument_Failure(t *testing.T) {
+	initSiteSettingTestDB(t)
 	architectFake := &sequentialFakeProvider{callerName: "architect"} // 无预设响应，ChatWithTools恒返回空tool_calls，触发连续空轮快速失败，永不submit_extraction
 	room := &scripterRoom{
 		sessionID: "test-session-extract-2",

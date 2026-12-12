@@ -44,6 +44,15 @@ describe('parseSiteSettings', () => {
     expect(parse('abc')).toBe(30)
   })
 
+  test('连续未调用工具的轮数上限只接受正整数，默认 3', () => {
+    const key = 'max_consecutive_empty_rounds'
+    expect(parseSiteSettings([])[key]).toBe(3)
+    expect(parseSiteSettings([{ key, value: '5' }])[key]).toBe(5)
+    for (const value of ['0', '-1', '1.5', 'abc']) {
+      expect(parseSiteSettings([{ key, value }])[key]).toBe(3)
+    }
+  })
+
   test('balance_rules 缺失为空串，存在则原样保留', () => {
     expect(parseSiteSettings([]).balance_rules).toBe('')
     expect(parseSiteSettings([{ key: 'balance_rules', value: '规则一\n规则二' }]).balance_rules).toBe('规则一\n规则二')
@@ -186,7 +195,7 @@ describe('balanceRulesLength', () => {
 })
 
 describe('COST_FIELDS', () => {
-  test('十一个数值项，键与后端站点设置一致', () => {
+  test('数值项的键与后端站点设置一致', () => {
     expect(COST_FIELDS.map((f) => f.key)).toStrictEqual([
       'initial_coins',
       'initial_card_slots',
@@ -199,6 +208,7 @@ describe('COST_FIELDS', () => {
       'max_character_drafts',
       'end_session_cost',
       'session_retention_days',
+      'max_consecutive_empty_rounds',
     ])
   })
 })

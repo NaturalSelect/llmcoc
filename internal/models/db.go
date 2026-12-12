@@ -5,6 +5,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strconv"
 	"time"
 
 	"github.com/llmcoc/server/internal/config"
@@ -141,6 +142,7 @@ func seedDefaultSiteSettings() {
 		"sanatorium_cost":            "50",
 		// NOTE: dramaturg_history_max_tokens 专用于剧构顾问自己的进度对话历史。
 		"dramaturg_history_max_tokens": "100000",
+		"max_consecutive_empty_rounds": strconv.Itoa(DefaultMaxConsecutiveEmptyRounds),
 		"max_character_drafts":         "3",
 		// NOTE: 全局 NSFW 总开关（区别于房间级 enable_nsfw）；默认允许，保持升级前后行为一致。
 		"allow_nsfw": "true",

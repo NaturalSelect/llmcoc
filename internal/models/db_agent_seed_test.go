@@ -289,6 +289,25 @@ func TestSeedDefaultSiteSettings_SeedsLawyerSimilarityWithoutOverwriting(t *test
 	}
 }
 
+func TestSeedDefaultSiteSettings_MaxConsecutiveEmptyRounds(t *testing.T) {
+	db := openSeedTestDB(t)
+	if err := db.AutoMigrate(&SiteSetting{}); err != nil {
+		t.Fatal(err)
+	}
+	const key = "max_consecutive_empty_rounds"
+	seedDefaultSiteSettings()
+	if got := GetSiteSetting(key, ""); got != "3" {
+		t.Fatalf("seeded %s = %q, want 3", key, got)
+	}
+	if err := SetSiteSetting(key, "5"); err != nil {
+		t.Fatal(err)
+	}
+	seedDefaultSiteSettings()
+	if got := GetSiteSetting(key, ""); got != "5" {
+		t.Errorf("re-seeding changed %s to %q", key, got)
+	}
+}
+
 func TestSeedDefaultSiteSettings_SeedsSessionRetentionWithoutOverwriting(t *testing.T) {
 	db := openSeedTestDB(t)
 	if err := db.AutoMigrate(&SiteSetting{}); err != nil {

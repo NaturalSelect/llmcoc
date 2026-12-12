@@ -78,6 +78,14 @@ func AdminUpdateSiteSetting(c *gin.Context) {
 		}
 		body.Value = strings.TrimSpace(body.Value)
 	}
+	if key == "max_consecutive_empty_rounds" {
+		v, err := strconv.Atoi(strings.TrimSpace(body.Value))
+		if err != nil || v <= 0 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "连续未调用工具的轮数上限必须是正整数"})
+			return
+		}
+		body.Value = strconv.Itoa(v)
+	}
 	if key == "session_retention_days" {
 		// NOTE: 非法值会被运行时静默回落默认值，这里提前拒绝；0 表示关闭自动回收。
 		v, err := strconv.Atoi(strings.TrimSpace(body.Value))

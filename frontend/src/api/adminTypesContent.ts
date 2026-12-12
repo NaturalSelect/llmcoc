@@ -141,6 +141,7 @@ export interface SiteSettings {
   max_character_drafts: number
   end_session_cost: number
   session_retention_days: number
+  max_consecutive_empty_rounds: number
   balance_rules: string
   lawyer_cache_min_similarity: number
   input_guard_block_threshold: number

@@ -371,15 +371,25 @@ func TestRunLawyerSearchCacheShowsTagRelevance(t *testing.T) {
 func TestRunLawyerConsecutiveEmptyRoundsFastFail(t *testing.T) {
 	initSiteSettingTestDB(t)
 
-	prov := &sequentialFakeProvider{} // 无预设响应，ChatWithTools恒返回空tool_calls
-
-	results := runLawyer(context.Background(), newLawyerTestHandle(prov), "某规则问题")
-
-	if results != nil {
-		t.Fatalf("expected nil result on fast-fail, got %+v", results)
-	}
-	if len(prov.recordedKeys) > maxConsecutiveEmptyRounds {
-		t.Fatalf("should fast-fail within %d rounds, got %d calls", maxConsecutiveEmptyRounds, len(prov.recordedKeys))
+	for _, tc := range []struct {
+		setting string
+		want    int
+	}{
+		{"", 3}, {"1", 1}, {"5", 5}, {"0", 3}, {"-1", 3}, {"bad", 3},
+	} {
+		if tc.setting != "" {
+			if err := models.SetSiteSetting("max_consecutive_empty_rounds", tc.setting); err != nil {
+				t.Fatal(err)
+			}
+		}
+		prov := &sequentialFakeProvider{}
+		results := runLawyer(context.Background(), newLawyerTestHandle(prov), "某规则问题")
+		if results != nil {
+			t.Fatalf("expected nil result on fast-fail, got %+v", results)
+		}
+		if got := len(prov.recordedKeys); got != tc.want {
+			t.Errorf("setting %q: got %d calls, want %d", tc.setting, got, tc.want)
+		}
 	}
 }
 
