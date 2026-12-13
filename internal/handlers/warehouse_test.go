@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -552,5 +553,87 @@ func TestListCharacters_InSessionFlag(t *testing.T) {
 	}
 	if !flags[lockedCard] {
 		t.Errorf("locked card should have in_session=true")
+	}
+}
+
+// NOTE: 仓库的存入、取出、丢弃都要在事务里锁行重读并只写 warehouse 列，并发的物品转移和金币变动不能互相覆盖。
+func TestPG_Warehouse_ConcurrentTransfersKeepEveryItemAndCoin(t *testing.T) {
+	initPGTestDB(t)
+	uid := seedUser(t, "keeper", "user", 777, 3)
+	cardA := seedCard(t, uid, "甲")
+	cardB := seedCard(t, uid, "乙")
+	r := warehouseRouter(uid)
+	serve := func(method, path string, body any) int {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, jsonReq(method, path, body))
+		return w.Code
+	}
+
+	setUserWarehouse(t, uid, []models.Item{stack("手电", "", 10)})
+	codes := make([]int, 5)
+	runConcurrently(len(codes), func(i int) {
+		codes[i] = serve("POST", "/warehouse/withdraw", map[string]any{
+			"character_card_id": cardA, "item": map[string]any{"name": "手电"}, "count": 2,
+		})
+	})
+	for i, code := range codes {
+		if code != http.StatusOK {
+			t.Fatalf("withdraw %d got %d, want 200 (codes %v)", i, code, codes)
+		}
+	}
+	if got := fmt.Sprint(sortedItemLabels(cardInventory(t, cardA))); got != "[手电 x10]" {
+		t.Errorf("card inventory = %s, want [手电 x10]", got)
+	}
+	if wh := userWarehouse(t, uid); len(wh) != 0 {
+		t.Errorf("warehouse should be empty, got %+v", wh)
+	}
+
+	// NOTE: 交错更新金币可以暴露仓库写回旧账户快照的问题。
+	setCardInventory(t, cardA, []models.Item{stack("绷带", "", 4)})
+	setCardInventory(t, cardB, []models.Item{stack("地图", "", 1)})
+	setUserWarehouse(t, uid, []models.Item{stack("废纸", "", 1)})
+
+	const coinBumps = 20
+	codes = make([]int, 3)
+	bumpErrs := make([]error, coinBumps)
+	runConcurrently(len(codes)+coinBumps, func(i int) {
+		switch i {
+		case 0:
+			codes[0] = serve("POST", "/warehouse/deposit", map[string]any{
+				"character_card_id": cardA, "item": map[string]any{"name": "绷带"},
+			})
+		case 1:
+			codes[1] = serve("POST", "/warehouse/deposit", map[string]any{
+				"character_card_id": cardB, "item": map[string]any{"name": "地图"},
+			})
+		case 2:
+			codes[2] = serve("DELETE", "/warehouse/items/废纸", nil)
+		default:
+			bumpErrs[i-len(codes)] = models.DB.Exec("UPDATE users SET coins = coins + 1 WHERE id = ?", uid).Error
+		}
+	})
+	for i, code := range codes {
+		if code != http.StatusOK {
+			t.Fatalf("request %d got %d, want 200 (codes %v)", i, code, codes)
+		}
+	}
+	for i, err := range bumpErrs {
+		if err != nil {
+			t.Fatalf("coin bump %d: %v", i, err)
+		}
+	}
+
+	want := sortedItemLabels([]models.Item{{Name: "绷带", Count: 4}, {Name: "地图", Count: 1}})
+	if got := sortedItemLabels(userWarehouse(t, uid)); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("warehouse = %v, want %v", got, want)
+	}
+	if inv := cardInventory(t, cardA); len(inv) != 0 {
+		t.Errorf("card A inventory = %+v, want empty", inv)
+	}
+	if inv := cardInventory(t, cardB); len(inv) != 0 {
+		t.Errorf("card B inventory = %+v, want empty", inv)
+	}
+	if got := userCoins(t, uid); got != 777+coinBumps {
+		t.Errorf("coins = %d, want %d: a whole-row save overwrote a concurrent coin update", got, 777+coinBumps)
 	}
 }

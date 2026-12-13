@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -174,4 +175,53 @@ func TestPurgeOnce_KeepsScenarioWhileFavoritedSessionRemains(t *testing.T) {
 	if !sessionExists(t, old) || !scenarioExists(t, f.scenarioID) {
 		t.Error("a favorited session keeps both itself and its scenario")
 	}
+}
+
+// NOTE: 回收模组和用它开房间同时压上来：要么模组和生成记录一起删掉（建房因外键失败），要么整体回滚且房间建成，不能出现引用已删模组的房间。
+func TestPG_DeleteUnusedScenario_ConcurrentSessionCreationNeverOrphans(t *testing.T) {
+	initPGTestDB(t)
+	f := seedPurgeFixture(t)
+
+	const rounds = 15
+	purged, kept := 0, 0
+	for round := 0; round < rounds; round++ {
+		sid := seedScenario(t, fmt.Sprintf("待删%d", round))
+		seedGenerationLog(t, sid)
+		softDeleteScenario(t, sid)
+
+		var purgeErr, createErr error
+		runConcurrently(2, func(i int) {
+			if i == 0 {
+				purgeErr = models.DB.Transaction(func(tx *gorm.DB) error {
+					return deleteUnusedScenario(tx, sid)
+				})
+				return
+			}
+			createErr = models.DB.Create(&models.GameSession{
+				Name: "新房间", ScenarioID: sid, Status: models.SessionStatusLobby, CreatedBy: f.userID,
+			}).Error
+		})
+
+		switch {
+		case purgeErr == nil:
+			purged++
+			if scenarioExists(t, sid) || generationLogCount(t, sid) != 0 {
+				t.Fatalf("round %d: purge committed but the scenario or its logs are left behind", round)
+			}
+			if createErr == nil {
+				t.Fatalf("round %d: a session was created on a scenario that got deleted", round)
+			}
+		case errors.Is(purgeErr, errScenarioPurgeSkipped):
+			kept++
+			if !scenarioExists(t, sid) || generationLogCount(t, sid) != 1 {
+				t.Fatalf("round %d: purge skipped but the scenario or its logs were damaged", round)
+			}
+			if createErr != nil {
+				t.Fatalf("round %d: purge skipped for the new session but creating it failed: %v", round, createErr)
+			}
+		default:
+			t.Fatalf("round %d: unexpected purge error: %v", round, purgeErr)
+		}
+	}
+	t.Logf("purged %d rounds, kept %d rounds", purged, kept)
 }

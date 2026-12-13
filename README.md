@@ -1,6 +1,6 @@
 # LLM-COC
 
-一个基于 Go + Gin + SQLite 的克苏鲁（COC7）多人跑团服务端，内置前端页面与多 Agent 管线，可用于房间制在线跑团、剧本管理、人物卡管理与 AI 主持（KP）对话。
+一个基于 Go + Gin + PostgreSQL 的克苏鲁（COC7）多人跑团服务端，内置前端页面与多 Agent 管线，可用于房间制在线跑团、剧本管理、人物卡管理与 AI 主持（KP）对话。
 
 ## 功能概览
 
@@ -20,9 +20,9 @@
 
 ## 技术栈
 
-- Go 1.26
+- Go 1.27.4
 - Gin
-- GORM + SQLite
+- GORM + PostgreSQL 17
 - JWT（`github.com/golang-jwt/jwt/v5`）
 - LLM SDK（`charm.land/fantasy`，统一封装 OpenAI 兼容（chat completions）、OpenAI Responses 与 Anthropic 的对话接口，以及图片生成与嵌入向量）
 - 规则缓存向量检索（`github.com/philippgille/chromem-go`，见下方第三方许可证）
@@ -32,9 +32,11 @@
 
 ### 1. 准备环境
 
-- Go 1.26+
+- Go 1.27.4+
 - Node.js 20.19+ 或 22.12+（构建前端用；只跑 `go test` 或用 `--no-web` 复用已有产物时不需要）
-- 可选：Docker / Docker Compose
+- PostgreSQL 17。使用 Docker Compose 时自带数据库，不必另装。只有运行 SQLite 导入工具和离线测试需要 CGO 和 C 编译器。
+
+**从旧站升级请先看下方「旧站迁移」。不要先启动新站，也不要删除旧数据卷。**
 
 ### 2. 配置
 
@@ -46,22 +48,25 @@ server:
   port: 8080
 
 database:
+  dsn: ""
   path: "data/llmcoc.db"
 
 jwt:
   secret: "change-me-to-a-long-random-secret-in-production"
   expire_hours: 168
-
-shop:
-  initial_coins: 600
-  initial_card_slots: 3
 ```
 
-可通过环境变量覆盖部分配置（见下文“环境变量”）。
+服务端只使用 PostgreSQL，不会回落 SQLite。`database.path` 指向要导入的旧库，也用于定位图片和立绘，不要填入 PostgreSQL 连接串。初始金币和卡槽由后台站点设置管理。
 
 ### 3. 本地启动
 
-使用脚本（推荐）：
+先创建专用数据库和有建表权限的账号。设置 `DATABASE_URL` 或 `database.dsn`，可用 PostgreSQL URL 或 pgx 键值连接串。以下示例仅用于本机，远程连接应启用证书校验。密码通过 `PGPASSWORD` 或 `.pgpass` 提供，不要提交到仓库。
+
+```bash
+export DATABASE_URL='host=127.0.0.1 port=5432 dbname=llmcoc user=llmcoc sslmode=disable'
+```
+
+全新安装使用脚本启动：
 
 ```bash
 ./start.sh
@@ -87,18 +92,49 @@ shop:
 
 ### 4. Docker 启动
 
-在项目根目录创建 `.env`（至少设置 `JWT_SECRET`），然后拉取 CI 构建的镜像并启动：
+全新安装在项目根目录的 `.env` 设置 `JWT_SECRET` 和 `POSTGRES_PASSWORD`，分别使用独立的随机值。Compose 只暴露应用端口，PostgreSQL 数据在 `postgres_data`，图片、立绘与缓存仍在 `coc_data`。数据库密码仅在首次初始化卷时生效，之后修改 `.env` 不会改变库中密码。
 
 ```bash
 docker compose up -d
 ```
 
-镜像地址为 `ghcr.io/naturalselect/llmcoc:latest`，每次推送 `main` 分支会自动重新构建。需要本地构建时使用 `docker compose up -d --build`。
+应用和导入工具共用 `ghcr.io/naturalselect/llmcoc:latest` 镜像。需要本地构建时使用 `docker compose build llmcoc`。常规启动不会运行导入工具。
+
+### 旧站迁移：SQLite 到 PostgreSQL 17
+
+1. 确认沿用旧 Compose 项目名和 `coc_data` 卷。记录旧镜像 ID、保存旧版 Compose 配置和原 `JWT_SECRET`。停止入口流量、旧服务及其他写入者，确保停机期间也不会自动重启。
+
+   ```bash
+   docker compose stop llmcoc
+   docker inspect llmcoc --format '{{.Image}} {{range .Mounts}}{{.Name}}:{{.Destination}} {{end}}'
+   ```
+
+2. **停服后备份整个旧卷**，包括 `llmcoc.db`、存在的 `-wal`、`-shm`、配图、立绘和缓存。确认备份可恢复。不要只复制主库，最新提交可能仍在 WAL 中。临时目录要能容纳主库、WAL 和升级副本的额外空间。另给 PostgreSQL 准备独立、可靠的可持久化存储。
+3. 切到新配置，在 `.env` 增加 `POSTGRES_PASSWORD`，不要更换 JWT 密钥。先构建包含迁移工具的镜像，或拉取已确认包含该工具的发布版本。只启动数据库和导入工具，不要提前启动应用。
+
+   ```bash
+   docker compose build llmcoc
+   docker compose run --rm migrate
+   ```
+
+   工具只读挂载旧卷，在私有副本检查完整性、补齐旧版表结构和检查外键。只导入当前模型列，废弃列仍保留在旧库。建表、分批复制、逐表核对行数与主键、恢复自增序列在同一 PostgreSQL 事务中进行。已有业务表时拒绝导入。导入中途失败会回滚，检查报错表和批次，在备份副本上修复后重试。不要清空目标库。若提交时连接中断，先核实目标库状态。
+4. 确认命令成功退出且末尾显示「全部表已核验，PostgreSQL 事务已提交」。在首次启动前核对表计数，启动后会照常恢复任务、补种默认数据并回收过期房间。
+
+   ```bash
+   docker compose exec postgres psql -U llmcoc -d llmcoc -c 'SELECT (SELECT count(*) FROM users) AS users, (SELECT count(*) FROM game_sessions) AS rooms, (SELECT count(*) FROM messages) AS messages;'
+   docker compose up -d
+   ```
+
+5. 放量前检查旧账号登录、余额与仓库、历史消息、继续对局、立绘和后台配置，验证新记录能写入。需要回退时先停新服务，恢复旧镜像、旧配置与整个旧卷备份。**切换后没有双写**，新站接收写入后直接切回旧库会丢失新增数据。不要执行 `docker compose down -v`。
+
+非 Compose 部署同样需要停服和备份。显式导出 `CONFIG_PATH`、`DATABASE_URL` 和相关凭据后，在仓库根目录先执行 `go run ./cmd/migrate`，成功后再启动服务。迁移命令不会自动加载 `.env`。
 
 ## 环境变量
 
 启动脚本会自动加载项目根目录 `.env`（若存在）。
 
+- `DATABASE_URL`：优先于 `database.dsn`，Compose 内已指向自带的 PostgreSQL 服务。
+- `POSTGRES_PASSWORD`：Compose 初始化数据库的密码，应用与导入工具通过 `PGPASSWORD` 使用它。
 - `CONFIG_PATH`：配置文件路径（默认 `./config.yaml`）
 - `LOG_LEVEL`：日志级别，可选 `debug` / `info` / `warn` / `error`（默认 `debug`，`start.sh --debug` 也会强制为 `debug`）
 - `JWT_SECRET`：覆盖 `config.yaml` 中的 JWT 密钥
@@ -119,12 +155,12 @@ docker compose up -d
 项目不会自动创建管理员。首次使用可按以下方式之一获取管理员权限：
 
 1. 先正常注册一个账号。
-2. 用 SQLite 把该用户角色改为 `admin`。
+2. 用 PostgreSQL 把该用户角色改为 `admin`，然后重新登录。
 
 示例（请替换用户名）：
 
 ```bash
-sqlite3 data/llmcoc.db "update users set role='admin' where username='your_username';"
+docker compose exec postgres psql -U llmcoc -d llmcoc -c "UPDATE users SET role='admin' WHERE username='your_username';"
 ```
 
 ## 主要 API 路由（概览）
@@ -210,10 +246,10 @@ sqlite3 data/llmcoc.db "update users set role='admin' where username='your_usern
 
 ## 开发与测试
 
-运行全部测试：
+默认运行离线测试。完整测试需设置 `TEST_DATABASE_URL` 指向独立、可创建 schema 的 PostgreSQL 17 测试库，库名以 `_test` 结尾，禁止使用运行库。每个集成用例创建并清理独立 schema。CI 自动提供测试库。
 
 ```bash
-go test ./...
+go test -race -count=1 ./...
 ```
 
 构建服务（需先构建前端）：
@@ -232,6 +268,7 @@ cd frontend && npm run typecheck && npm test
 ## 项目结构
 
 ```text
+cmd/migrate           # 停服后只读导入 SQLite 旧站
 cmd/server            # 程序入口与嵌入前端（dist/app 为前端构建产物，不入库）
 frontend              # Vue 前端源码与测试
 internal/config       # 配置加载
@@ -240,7 +277,7 @@ internal/handlers     # HTTP 处理器
 internal/middleware   # 鉴权/权限中间件
 internal/services     # LLM、Agent、规则与游戏逻辑
 scenarios             # 剧本 JSON
-data                  # SQLite 数据目录
+data                  # 图片、立绘、缓存和保留的 SQLite 旧库
 ```
 
 ## 生产建议
@@ -248,7 +285,7 @@ data                  # SQLite 数据目录
 - 务必更换 `jwt.secret` 或 `JWT_SECRET`。
 - 使用强 API Key，并限制管理接口访问来源。
 - 结合反向代理（Nginx/Caddy）做 HTTPS 与限流。
-- 对 `data/` 目录做持久化与备份。
+- 定期备份 PostgreSQL 和 `data/`，验证恢复。可用 `docker compose exec -T postgres pg_dump -U llmcoc -d llmcoc -Fc > llmcoc.dump` 保存数据库，备份包含账号和密钥，需限制访问。
 
 ## 第三方许可证
 

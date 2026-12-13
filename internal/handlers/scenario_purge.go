@@ -2,7 +2,6 @@ package handlers
 
 // NOTE: 模组物理回收。管理员删除模组只是软删除（is_active=false），正文和生成记录（含故事全文）一直占着库空间。
 // 软删除的模组一旦没有任何房间引用就连同生成记录物理删除。没有保留期：除内置调试模组每次启动会被恢复外，软删除后没有任何入口能恢复模组。
-// SQLite 删除后空间留在库文件内部复用，文件本身不会变小。
 
 import (
 	"errors"
@@ -42,10 +41,19 @@ func purgeUnusedScenarios() (int, error) {
 	return purged, nil
 }
 
-// NOTE: 新增用 scenario_id 引用模组的表必须在这里处理，开着外键时漏掉会挡住删除。
-// 先清依赖再做带条件的 DELETE：第一条写语句拿到写锁后，最后的条件判断就是提交时的真实状态，
-// 期间有人用这个模组开了房间则整个事务回滚。线上模组的记录保留，只清掉指向已删模组的引用，之后可以重新编译。
+// NOTE: 新增用 scenario_id 引用模组的表必须在这里处理，开着外键时漏掉会挡住删除；线上模组的记录保留，只清掉指向已删模组的引用，之后可以重新编译。
 func deleteUnusedScenario(tx *gorm.DB, id uint) error {
+	// NOTE: 行锁阻止新房间的外键写入，最终条件删除还要检查等锁期间已提交的房间。
+	var locked models.Scenario
+	err := forUpdate(tx).Select("id").Where("id = ?", id).
+		Where(unusedScenarioCond, false).
+		First(&locked).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return errScenarioPurgeSkipped
+	}
+	if err != nil {
+		return err
+	}
 	if err := tx.Where("scenario_id = ?", id).Delete(&models.ScenarioGenerationLog{}).Error; err != nil {
 		return err
 	}

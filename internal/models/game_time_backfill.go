@@ -8,16 +8,16 @@ import (
 	"time"
 
 	"github.com/llmcoc/server/internal/logging"
+	"gorm.io/gorm"
 )
 
 const legacyRoundMinutes = 30
 
-func backfillGameTime() {
+func backfillGameTime(db *gorm.DB) error {
 	log := logging.For("models")
 	var sessions []GameSession
-	if err := DB.Preload("Scenario").Where("status = ?", SessionStatusPlaying).Find(&sessions).Error; err != nil {
-		log.Warn("backfill game time query failed", "error", err)
-		return
+	if err := db.Preload("Scenario").Where("status = ?", SessionStatusPlaying).Find(&sessions).Error; err != nil {
+		return err
 	}
 	updated := 0
 	for _, s := range sessions {
@@ -27,7 +27,7 @@ func backfillGameTime() {
 		}
 		base, err := ParseGameTime(start)
 		if err != nil {
-			log.Warn("backfill game time: bad scenario start time", "session", s.ID, "start", start, "error", err)
+			log.Warn("backfill game time: bad scenario start time", "session", s.ID)
 			continue
 		}
 		round := s.TurnRound
@@ -35,15 +35,15 @@ func backfillGameTime() {
 			round = 1
 		}
 		now := base.Add(time.Duration(round-1) * legacyRoundMinutes * time.Minute).Format(GameTimeLayout)
-		err = DB.Model(&GameSession{}).Where("id = ?", s.ID).
+		err = db.Model(&GameSession{}).Where("id = ?", s.ID).
 			UpdateColumns(map[string]any{"game_start_time": start, "game_time": now}).Error
 		if err != nil {
-			log.Warn("backfill game time failed", "session", s.ID, "error", err)
-			continue
+			return err
 		}
 		updated++
 	}
 	if updated > 0 {
 		log.Info("game time backfilled", "sessions", updated)
 	}
+	return nil
 }

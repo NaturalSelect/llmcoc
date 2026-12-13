@@ -274,3 +274,82 @@ func TestGetMyTransactions_PaginatesSecondPage(t *testing.T) {
 		t.Errorf("total=%d totalPages=%d, want 25/2", resp.Total, resp.TotalPages)
 	}
 }
+
+func purchaseCode(r *gin.Engine, itemID uint) int {
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, jsonReq("POST", "/shop/purchase", map[string]any{"item_id": itemID}))
+	return w.Code
+}
+
+func transactionCount(t *testing.T, userID uint) int64 {
+	t.Helper()
+	var n int64
+	if err := models.DB.Model(&models.Transaction{}).Where("user_id = ?", userID).Count(&n).Error; err != nil {
+		t.Fatalf("count transactions: %v", err)
+	}
+	return n
+}
+
+// NOTE: 余额只够买一次时，并发下单必须恰好成交一次，不能因为各自读到旧余额而都扣款成功。
+func TestPG_PurchaseItem_ConcurrentPurchasesNeverOverdraw(t *testing.T) {
+	initPGTestDB(t)
+	slot := seedShopItem(t, "卡槽扩充", 60, models.ItemTypeCardSlot, 1)
+	uid := seedUser(t, "buyer", "user", 100, 3)
+	r := shopRouter(uid)
+
+	codes := make([]int, 5)
+	runConcurrently(len(codes), func(i int) { codes[i] = purchaseCode(r, slot) })
+
+	ok, poor := 0, 0
+	for _, code := range codes {
+		switch code {
+		case http.StatusOK:
+			ok++
+		case http.StatusPaymentRequired:
+			poor++
+		}
+	}
+	if ok != 1 || poor != len(codes)-1 {
+		t.Fatalf("want 1 success and %d 402, got codes %v", len(codes)-1, codes)
+	}
+	var u models.User
+	if err := models.DB.First(&u, uid).Error; err != nil {
+		t.Fatalf("load user: %v", err)
+	}
+	if u.Coins != 40 || u.CardSlots != 4 {
+		t.Errorf("coins=%d card_slots=%d, want 40 and 4", u.Coins, u.CardSlots)
+	}
+	if n := transactionCount(t, uid); n != 1 {
+		t.Errorf("transactions = %d, want 1", n)
+	}
+}
+
+// NOTE: 买卡槽和买金币包混着并发，金币和卡槽数都用表达式增减，不能互相覆盖对方的结果。
+func TestPG_PurchaseItem_MixedConcurrentPurchasesKeepBalance(t *testing.T) {
+	initPGTestDB(t)
+	slot := seedShopItem(t, "卡槽扩充", 100, models.ItemTypeCardSlot, 1)
+	pack := seedShopItem(t, "金币包", 50, models.ItemTypeCoins, 80)
+	uid := seedUser(t, "buyer", "user", 1000, 3)
+	r := shopRouter(uid)
+
+	items := []uint{slot, slot, slot, pack, pack}
+	codes := make([]int, len(items))
+	runConcurrently(len(items), func(i int) { codes[i] = purchaseCode(r, items[i]) })
+	for i, code := range codes {
+		if code != http.StatusOK {
+			t.Fatalf("purchase %d got %d, want 200 (codes %v)", i, code, codes)
+		}
+	}
+
+	var u models.User
+	if err := models.DB.First(&u, uid).Error; err != nil {
+		t.Fatalf("load user: %v", err)
+	}
+	// NOTE: 期望余额 = 1000 - 3*100 - 2*50 + 2*80，卡槽 = 3 + 3。
+	if u.Coins != 760 || u.CardSlots != 6 {
+		t.Errorf("coins=%d card_slots=%d, want 760 and 6", u.Coins, u.CardSlots)
+	}
+	if n := transactionCount(t, uid); n != int64(len(items)) {
+		t.Errorf("transactions = %d, want %d", n, len(items))
+	}
+}

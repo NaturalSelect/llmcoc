@@ -1,6 +1,6 @@
 # LLM-COC
 
-Go + Gin + GORM/SQLite 的 COC7 多人跑团服务端，内置前端与多 Agent LLM 管线。业务细节以代码、`README.md`、`docs/business-flow.md`（账号/人物卡/模组/房间/商城/后台流程）为准；本文件只记录读代码前值得先知道的事。
+Go + Gin + GORM/PostgreSQL 17 的 COC7 多人跑团服务端，内置前端与多 Agent LLM 管线。业务细节以代码、`README.md`、`docs/business-flow.md`（账号/人物卡/模组/房间/商城/后台流程）为准；本文件只记录读代码前值得先知道的事。
 
 ## 命令
 
@@ -24,26 +24,26 @@ npm run build              # 产物输出到 ../cmd/server/dist/app
 ```
 
 - CI 只有 `.github/workflows/test.yml`：前端 install/typecheck/test/build，然后 Go vet + test，最后 `go build` 确认带真实产物也能编译（Go 版本取自 `go.mod`）。无 Makefile、无 lint 配置。
-- 测试不依赖网络、真实 LLM 或外部服务。
-- 项目目录里可能已有服务进程在跑（占用 8080、持有 `data/llmcoc.db`）：测试/启动前先确认端口，改代码前先 `git status`。
+- 默认测试使用内存 SQLite，不需要真实 LLM。CI 提供 PostgreSQL 17，`TEST_DATABASE_URL` 只可指向独立的 `_test` 库；`internal/pgtest.Open` 为每个用例分配单独 schema。未设置时跳过 PG 集成用例。
+- 项目目录里可能已有服务进程在跑（占用 8080）：测试/启动前先确认端口，改代码前先 `git status`。
 - 服务端不在本机部署。运行环境不在本地：本机没有线上的 `data/` 和日志，排查线上问题只能读代码推断，或向用户索取日志。
-- `data/`、`bin/`、`tmp/`、`.env`、`config.local.yaml`、`frontend/node_modules/`、`cmd/server/dist/app/` 被 gitignore。`data/` 含 SQLite 库、`lawyer_cache.json`、`images/`、`portraits/`。
+- `data/`、`bin/`、`tmp/`、`.env`、`config.local.yaml`、`frontend/node_modules/`、`cmd/server/dist/app/` 被 gitignore。`data/` 可能保留迁移前的 SQLite 库、`lawyer_cache.json`、`images/`、`portraits/`。
 - 本机 `~/.npm` 缓存目录若属主是 root，npm 会报权限错误：给 npm 命令加 `NPM_CONFIG_CACHE=/tmp/llmcoc-npm-cache`。
 
 ## 配置与初始化
 
-- `config.yaml` 只含 `server` / `database` / `jwt` 三段（`internal/config/config.go`）。README 里出现的 `shop:` 段并不存在于结构体；初始金币、卡槽等是数据库里的 `SiteSetting`（`models/db.go` 的 `seedDefaultSiteSettings`，后台可改）。
-- 实际读取的环境变量：`CONFIG_PATH`、`JWT_SECRET`、`LOG_LEVEL`（默认 debug，日志级别的唯一开关；Gin 固定 release 模式）、`RULEBOOK_PATH` / `SPELLBOOK_PATH` / `MONSTERBOOK_PATH`、`LAWYER_CACHE_PATH`、`LLMCOC_IMAGE_DIR`、`LLMCOC_IMAGE_QUALITY`、`LLMCOC_PORTRAIT_DIR`、`MINERU_TOKEN`（可选，见线上模组一条）。
-- 文档里提到但代码未读取：`DB_PATH`（start.sh 注释）。不要依赖它们。
+- `config.yaml` 只含 `server` / `database` / `jwt` 三段（`internal/config/config.go`）。初始金币、卡槽等是数据库里的 `SiteSetting`（`models/db.go` 的 `seedDefaultSiteSettings`，后台可改）。
+- 实际读取的环境变量：`DATABASE_URL`、`PGPASSWORD`、`CONFIG_PATH`、`JWT_SECRET`、`LOG_LEVEL`（默认 debug，日志级别的唯一开关；Gin 固定 release 模式）、`RULEBOOK_PATH` / `SPELLBOOK_PATH` / `MONSTERBOOK_PATH`、`LAWYER_CACHE_PATH`、`LLMCOC_IMAGE_DIR`、`LLMCOC_IMAGE_QUALITY`、`LLMCOC_PORTRAIT_DIR`、`MINERU_TOKEN`（可选，见线上模组一条）。
+- 生产服务只连接 PostgreSQL，`DATABASE_URL` 优先于 `database.dsn`。`database.path` 只是旧库导入路径与图片目录依据。Compose 内数据库独立用 `postgres_data`，密码从 `POSTGRES_PASSWORD` 传入，保留 `coc_data`、原 JWT 密钥。
 - 不再从环境变量播种 LLM Provider：库里没有 Provider 时各 Agent 的 Provider 为空，需在后台手动添加并绑定；Agent 默认模型固定为 `gpt-4o`。
 - 所有播种都是「缺失才创建」：改 `seedDefaultAgentConfigs` / `seedDefaultSiteSettings` 里的默认值不会影响已有数据库。下线 Agent 角色必须把旧角色名加进 `seedDefaultAgentConfigs` 里的 `DELETE ... WHERE role IN` 清理列表，否则老库会残留。`npc` / `npc_nsfw` 下线时还有不在 `agent_configs` 里的死数据：`InitDB` 里的 `purgeRetiredAgentData`（每次启动执行，可重复）删掉它们在 `llm_latency_stats` 里的统计行和 `agent_transcripts`、`agent_transcript_turns` 里 `npc:` 开头的会话记录，否则后台「按角色」统计和会话上下文页会一直显示；删除不可恢复，回滚到旧二进制时 npc 是必需角色，需要在后台重新配置。
-- 只有 `AutoMigrate`，没有迁移文件。新增列需要回填旧数据时，参照 `with_jailbreak`：迁移前用 `Migrator().HasColumn` 记下列是否存在，迁移后回填。新增模型要加进 `InitDB` 的 AutoMigrate 列表。
-- SQLite 连接参数是 `models/db.go` 的 `sqliteParams`：WAL、外键、`_txlock=immediate`、`_busy_timeout=30000`。`immediate` 是治 `database is locked` 的关键：默认的 deferred 事务先读后写时，只要期间别的连接提交过，升级写锁会立刻失败且不走忙等待（`TestFileDB_ConcurrentReadThenWriteTransactions` 守着，旧参数下 320 个事务失败 254 个）。连接池不限连接数，所以事务回调里不要用全局 `models.DB` 写库：它是另一条连接，会等事务的写锁直到超时。
-- WAL 回绕靠 `models/db_checkpoint.go` 的 `StartWALCheckpoint`（`main.go` 启动，启动时和之后每 5 分钟一次）：先 PASSIVE 把积压写回主库（不挡写入），再 TRUNCATE 让日志从头复用并把 `-wal` 截断到 0。SQLite 的自动检查点只做 PASSIVE，写入不断或读者重叠时日志永远不回绕，线上曾涨到 14.8 GiB（约 387 万帧，已全部写回主库，只是文件没缩）。TRUNCATE 期间会挡住写入，被读者挡住时只记 warn 日志（`wal checkpoint blocked by readers`），下一轮再试；反复出现说明有连接长时间占着读事务。数据库在 JuiceFS 上，SQLite 官方不支持网络文件系统上的 WAL，检查点的 fsync 也慢，这条没有在线上验证过。`go-sqlite3` 的 DSN 没有 `wal_autocheckpoint` 和 `journal_size_limit` 参数，我没有给连接加这两个 PRAGMA。
-- 写库要克制，WAL 里每次提交都会追加页：LLM 延迟统计和 Lawyer 命中统计每 30 秒落库一次，只写相对上次有变化的行（LLM 统计的变化行在同一个事务里提交），空闲时不写。Agent 的对话记录（Director、Writer、陪玩等）分两张表存：`agent_transcripts` 是小头部（`NextSeq`、`NextFloor`、水位、统计，`Data` 里不再带历史），每个历史单元一行存 `agent_transcript_turns`（按 `(session_id, agent_key, seq)` 唯一，seq 定顺序）。读写只经 `models.LoadTranscript` 和 `ContextManager.save`，不要直接碰这两张表：`save` 对比加载时记下的各行编码（`persistedTurns`），只写新增、被改写、被总结掉的行，头部和行在 `models.SaveTranscript` 的同一个事务里提交（水位要和包含提醒的单元同时生效，行写失败头部也回滚，下一次 `save` 把落下的补上）。追加一个单元只写一行新数据，和历史长度无关；用 gorm 按 seq 查行时不要用结构体条件，它会丢掉零值，seq 为 0 的单元会匹配到别的行。旧格式（整份历史塞在 `data` 里）由 `InitDB` 里的 `backfillTranscriptTurns` 在启动时拆成行，可重复执行，按 seq 合并而不覆盖已有行，seq 不递增时按数组顺序重编；线上约 8 条记录、几 MB，没有在线上跑过，回填前先备份数据库。回填后旧二进制读到的 turns 为空，回滚会让进行中的房间里 Director 和陪玩忘掉历史，只能恢复库备份；不要提升 `contextTranscriptVersion`（会清空所有会话的记忆）。新增用 `session_id` 引用房间的表照旧要加进 `sessionChildTables`，这张表已在里面。每次 `save` 仍会把全部单元编码一遍来求差异，CPU 开销和以前整体编码相同，I/O 才是省下的部分；Director 的 `context_window` 填 0 表示永不总结，历史会无限增长，每个周期加载、编码和发给 LLM 的量随之增长，写入量不再平方级上升但仍要按模型实际窗口填写。
+- 只有 `AutoMigrate`，没有迁移文件。新增列需要回填旧数据时，参照 `with_jailbreak`：迁移前用 `Migrator().HasColumn` 记下列是否存在，迁移后回填。新增模型加进 `models.SchemaModels`，按外键父表优先排序。`PrepareSchema` 供服务启动和导入共用，不要在其中播种。
+- PostgreSQL 不会自动串行化读改写。在事务中按 ID 升序锁账户，再锁卡；用 `clause.Locking{Strength:"UPDATE"}` 重读并只更新目标列。事务内部只用 `tx`。
+- SQLite 旧站必须停服，备份整个卷和旧镜像，先 `docker compose run --rm migrate`，核验提交后再 `docker compose up -d`。只读复制主库及 WAL，在副本补齐列，单事务导入空库并恢复序列。步骤见 README。无双写，放量后不可直接回切。
+- 写库要克制：LLM 延迟统计和 Lawyer 命中统计每 30 秒落库一次，只写相对上次有变化的行（LLM 统计的变化行在同一个事务里提交），空闲时不写。Agent 的对话记录（Director、Writer、陪玩等）分两张表存：`agent_transcripts` 是小头部（`NextSeq`、`NextFloor`、水位、统计，`Data` 里不再带历史），每个历史单元一行存 `agent_transcript_turns`（按 `(session_id, agent_key, seq)` 唯一，seq 定顺序）。读写只经 `models.LoadTranscript` 和 `ContextManager.save`，不要直接碰这两张表：`save` 对比加载时记下的各行编码（`persistedTurns`），只写新增、被改写、被总结掉的行，头部和行在 `models.SaveTranscript` 的同一个事务里提交（水位要和包含提醒的单元同时生效，行写失败头部也回滚，下一次 `save` 把落下的补上）。追加一个单元只写一行新数据，和历史长度无关；用 gorm 按 seq 查行时不要用结构体条件，它会丢掉零值，seq 为 0 的单元会匹配到别的行。旧格式（整份历史塞在 `data` 里）由 `InitDB` 里的 `backfillTranscriptTurns` 在启动时拆成行，可重复执行，按 seq 合并而不覆盖已有行，seq 不递增时按数组顺序重编；线上约 8 条记录、几 MB，没有在线上跑过，回填前先备份数据库。回填后旧二进制读到的 turns 为空，回滚会让进行中的房间里 Director 和陪玩忘掉历史，只能恢复库备份；不要提升 `contextTranscriptVersion`（会清空所有会话的记忆）。新增用 `session_id` 引用房间的表照旧要加进 `sessionChildTables`，这张表已在里面。每次 `save` 仍会把全部单元编码一遍来求差异，CPU 开销和以前整体编码相同，I/O 才是省下的部分；Director 的 `context_window` 填 0 表示永不总结，历史会无限增长，每个周期加载、编码和发给 LLM 的量随之增长，写入量不再平方级上升但仍要按模型实际窗口填写。
 - 人物卡 `Inventory` 和账号 `Warehouse` 存的是 `[]models.Item`（名称、描述、数量、类型）。库里历史上存的是 `"绷带(x3)"` 这样的字符串：`Item.UnmarshalJSON` 同时接受字符串和对象，`InitDB` 里的 `backfillLegacyItems` 把旧行改写成对象数组（可重复执行）。写入一律走 `models.AddItem` / `TakeItem`，堆叠键是名称加描述。回填后旧二进制读不了这两列，回滚只能恢复库备份。
-- 管理员不会自动创建：注册后用 `sqlite3 data/llmcoc.db "update users set role='admin' where username='...'"`。
-- 拍卖行（`handlers/auction.go`、`models/auction.go`）是一口价挂单，物品只来自账号 `Warehouse`：上架时物品从仓库移出，由 `AuctionListing` 行托管，成交进买家仓库，下架退回卖家仓库。购买事务里第一条写语句必须是对挂单的条件 UPDATE（`status='active'` 才命中），它保证同一张挂单只成交一次，也让 SQLite 先拿写锁，后面对仓库 JSON 的读改写不会读到过期值；金币只用 `coins = coins ± ?` 的条件 UPDATE，不要像商城 `PurchaseItem` 那样先读余额再写绝对值。仓库列只用 `Update("warehouse", …)` 写，不要在这里 `Save` 整个 `User`。没有手续费、数量上限和过期时间，要加时在站点设置里新增 key。
+- 管理员不会自动创建：注册后用 `docker compose exec postgres psql -U llmcoc -d llmcoc -c "UPDATE users SET role='admin' WHERE username='...'"`。
+- 拍卖行（`handlers/auction.go`、`models/auction.go`）是一口价挂单，物品只来自账号 `Warehouse`：上架时物品从仓库移出，由 `AuctionListing` 行托管，成交进买家仓库，下架退回卖家仓库。购买事务里第一条写语句必须是对挂单的条件 UPDATE（`status='active'` 才命中），它保证同一张挂单只成交一次，之后按用户 ID 升序锁双方账户；金币只用 `coins = coins ± ?` 的条件 UPDATE。仓库列只用 `Update("warehouse", …)` 写，不要在这里 `Save` 整个 `User`。没有手续费、数量上限和过期时间，要加时在站点设置里新增 key。
 - `scenarios/` 目录不在仓库中。`handlers.SeedScenarios("scenarios")` 在目录缺失或库里已有模组时静默返回。
 
 ## 架构
@@ -51,7 +51,7 @@ npm run build              # 产物输出到 ../cmd/server/dist/app
 ### 入口与前端
 - `cmd/server/main.go` 完成：加载配置 → `models.InitDB` → 播种 → 加载三本规则资料并算哈希 → 启动统计持久化/图片清理/已结束房间回收 → 注册路由 → 优雅退出时保存 Lawyer 缓存。
 - 已结束房间回收（`handlers/session_purge.go`）启动时跑一次、之后每 24 小时一次：删除 `status=ended`、`updated_at`（结束后没有代码再改它，即结束时刻）早于站点设置 `session_retention_days`（默认 30，0 为关闭，后台可改）的房间，被任意用户收藏的房间永不删除。每个房间一个事务，先删子表再删房间（正式库开着外键），最后一条带条件的 DELETE 没命中（期间被复活或被收藏）就整体回滚；有运行中周期或排队 Writer 的房间跳过。硬删除不可恢复；配图文件在同一轮回收的最后一步按引用清理（`handlers/image_purge.go`）：删除不被任何现存消息引用（writer 消息 `meta.illustrations[].hash`，或旧消息正文里的 `<image_ref>`，后者早期会追加到任意 kind 的消息上，所以不只扫 image 消息）且修改时间早于 1 小时的文件，所以被回收房间独占的图同一轮就会删掉，进行中和被收藏房间的图永久保留，`session_retention_days=0` 时只清孤儿。引用扫描出错时整轮跳过、不删任何文件（拿空集合去删会清空整个目录）。新增在消息里引用配图文件的方式必须加进 `referencedImageHashes`，否则会被当成孤儿删掉；`SaveDataURL` 复用已有文件时会刷新修改时间，宽限期才对复用的旧文件有效。新增用 `session_id` 引用房间的表必须加进 `sessionChildTables`。
-- 模组物理回收（`handlers/scenario_purge.go`）搭在上面同一个每日循环里（`purgeOnce`，先房间后模组，所以房间被回收后同一轮就能释放模组）：`is_active=false` 且没有任何房间引用的模组，连同 `scenario_generation_logs`（含故事全文，是占空间的大头）物理删除，没有保留期，不可恢复。房间没有软删除状态，所以「无房间引用」就等于「关联房间都已删除」；被收藏的已结束房间会一直留着，它的模组也就留着。每个模组一个事务，先清依赖再做带条件的 DELETE，期间有人用它开了房间就整体回滚。线上模组记录保留，只把指向已删模组的 `scenario_id` 置空（不刷新 `updated_at`），提取的正文还在，可以重新编译。新增用 `scenario_id` 引用模组的表必须在 `deleteUnusedScenario` 里处理，否则开着外键会挡住删除。SQLite 删行后空间留在库文件内部复用，文件本身不会变小。
+- 模组物理回收（`handlers/scenario_purge.go`）搭在上面同一个每日循环里（`purgeOnce`，先房间后模组，所以房间被回收后同一轮就能释放模组）：`is_active=false` 且没有任何房间引用的模组，连同 `scenario_generation_logs`（含故事全文，是占空间的大头）物理删除，没有保留期，不可恢复。房间没有软删除状态，所以「无房间引用」就等于「关联房间都已删除」；被收藏的已结束房间会一直留着，它的模组也就留着。每个模组一个事务，先清依赖再做带条件的 DELETE，期间有人用它开了房间就整体回滚。线上模组记录保留，只把指向已删模组的 `scenario_id` 置空（不刷新 `updated_at`），提取的正文还在，可以重新编译。新增用 `scenario_id` 引用模组的表必须在 `deleteUnusedScenario` 里处理，否则开着外键会挡住删除。PostgreSQL 的常规 VACUUM 会回收死元组空间供复用。
 - 前端是仓库根目录 `frontend/` 下的 Vue 3 + TypeScript + Vite + Tailwind v4 + Pinia + Vue Router 工程。`npm run build` 把产物输出到 `cmd/server/dist/app/`（不入库，`dist/.gitkeep` 保证目录存在），`main.go` 用 `//go:embed all:dist` 嵌入，`frontend.go` 的 `frontendHandler` 挂在 `NoRoute` 上：真实文件按路径返回（`assets/*` 带内容哈希，缓存一年），目录和不存在的路径回落到 `index.html`（`no-cache`），没有 `index.html`（没构建前端）时返回 503 和构建提示。改前端后需要重新 build 并重启（或用 `npm run dev` 热更新）。
 - 前端用 history 路由，地址即页面：`/login`、`/`、`/sessions`、`/sessions/:id`（游戏页）、`/shop`、`/admin/:tab?`。路由守卫在 `src/router.ts`，token 仍存 `localStorage['coc_token']`；任何带 token 的请求返回 401 都由 `main.ts` 里注册的处理函数统一登出并跳回登录页。
 - gzip 中间件按路径正则排除了流式接口：房间 WebSocket `/api/sessions/:id/ws`，管理员的线上模组进度 WebSocket `/api/admin/online-modules/ws`，模组生成和上传故事编译的 WebSocket `/api/scenarios/generate/ws`、`/api/scenarios/compile-story/ws`。项目里已经没有 SSE 接口：`/chat`、`/kp-turn`、`/kp-stop` 和线上模组的 `/compile` 都是立即返回 202 的普通 JSON 接口，不在排除列表里。新增流式接口必须同步加进 `main.go` 的排除列表。HTTP `WriteTimeout` 为 30 分钟，是为了长时间 AI 生成。模组生成和故事编译的 WebSocket（`handlers/scenario_ws.go`，前端 `src/api/jobSocket.ts`）是管理员专用的请求-响应流：升级前由 `AdminRequired` 鉴权，连接后客户端发的第一个文本帧就是请求体（故事文档放不进 URL），之后服务端只推 `{type, data}` 帧，type 沿用原 SSE 事件名（`progress` / `batch_progress` / `done` / `error` / `batch_done`），请求校验失败推 `rejected` 帧后关闭；任务结束服务端正常关闭连接。客户端中途断开不影响任务：`emit` 在连接断开后变成空操作，流水线照常跑完并入库。流水线本体在 `scenario.go` 的 `runScenarioGeneration` / `compileStoryToScenario`，与传输无关：WebSocket 经 `runCompileStory` 包装成事件，线上模组编译直接调用它（测试通过替换 `compileStoryPipeline` 避免真实调用 LLM）。这两个 WebSocket 任务不进 `onlineRunner`，关机时 `Shutdown` 不会等它们。
@@ -164,5 +164,5 @@ Painter 默认走 OpenAI 兼容图片接口；开启 `diffusion_mode` 时先由 
 ## 已知陷阱
 
 - `go.mod` 里 `replace charm.land/fantasy => github.com/NaturalSelect/fantasy <伪版本>` 指向 fork，固定在某个提交上；升级 fork 要改这一行并 `go mod tidy`。fork 的 OpenAI SDK 是 `github.com/charmbracelet/openai-go`，不是 `github.com/openai/openai-go/v3`：传给 `fantasyopenai.WithSDKOptions` 的 `option` 必须来自前者（`fantasy_provider.go`、`fantasy_media.go`），项目里已经没有 `openai/openai-go/v3` 依赖。fork 要求 Go 1.27.4，`go.mod` 的 `go` 行随之升到 1.27.4；CI 用 `go-version-file: go.mod`，runner 上要有这个版本，我没有验证。
-- `Dockerfile` 的构建阶段用 `golang:1.27-alpine3.24`，必须不低于 `go.mod` 的 `go` 行（现为 1.27.4，fork 的 fantasy 带来的）：镜像里的 Go 更低时 `go mod download` 直接失败，`GOTOOLCHAIN=local` 不会自动下载工具链；升级 `go.mod` 的 Go 版本时要同步改这一行。`COPY scenarios/` 指向仓库里不存在的目录，`docker-compose.yml` 也挂载 `./scenarios`。这些我没有实际构建验证（本机的 docker 是 podman，运行时权限报错，镜像也只核对了 Docker Hub 上的标签），改 Docker 相关内容前先确认。镜像以 `CGO_ENABLED=1` 构建（SQLite）。
+- `Dockerfile` 的构建阶段用 `golang:1.27-alpine3.24`，必须不低于 `go.mod` 的 `go` 行（现为 1.27.4，fork 的 fantasy 带来的）：镜像里的 Go 更低时 `go mod download` 直接失败，`GOTOOLCHAIN=local` 不会自动下载工具链；升级 `go.mod` 的 Go 版本时要同步改这一行。同一镜像内 `/app/llmcoc` 以 `CGO_ENABLED=0` 构建，只有 `/app/migrate` 需要 `CGO_ENABLED=1` 读取 SQLite。
 - 修复问题要从根因处理；不确定产品语义时先确认；遇到未预期的改动或他人改动先看差异，无法判断时问用户。

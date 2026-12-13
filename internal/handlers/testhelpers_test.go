@@ -4,14 +4,40 @@ import (
 	"bytes"
 	"encoding/json"
 	"net/http"
+	"sync"
 	"testing"
 
 	"github.com/gin-gonic/gin"
 	"github.com/llmcoc/server/internal/models"
+	"github.com/llmcoc/server/internal/pgtest"
 )
 
 func init() {
 	gin.SetMode(gin.TestMode)
+}
+
+func initPGTestDB(t *testing.T) {
+	t.Helper()
+	db := pgtest.Open(t)
+	if err := models.PrepareSchema(db); err != nil {
+		t.Fatalf("prepare schema: %v", err)
+	}
+	prev := models.DB
+	models.DB = db
+	t.Cleanup(func() { models.DB = prev })
+}
+
+func runConcurrently(n int, fn func(i int)) {
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Go(func() {
+			<-start
+			fn(i)
+		})
+	}
+	close(start)
+	wg.Wait()
 }
 
 // jsonReq creates an HTTP request with a JSON body.

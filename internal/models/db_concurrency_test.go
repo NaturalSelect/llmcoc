@@ -1,28 +1,15 @@
 package models
 
 import (
-	"path/filepath"
 	"sync"
 	"testing"
 
-	"gorm.io/driver/sqlite"
+	"github.com/llmcoc/server/internal/pgtest"
 	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
 )
 
-// NOTE: 用与正式库相同的连接参数开文件库；内存库是单连接，测不出多连接下的写锁冲突。
-func TestFileDB_ConcurrentReadThenWriteTransactions(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "lock.db")+sqliteParams), &gorm.Config{
-		Logger: logger.Default.LogMode(logger.Silent),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	sqlDB, err := db.DB()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { sqlDB.Close() })
+func TestPostgresConcurrentReadThenWriteTransactions(t *testing.T) {
+	db := pgtest.Open(t)
 
 	if err := db.Exec("CREATE TABLE counters (id INTEGER PRIMARY KEY, n INTEGER NOT NULL)").Error; err != nil {
 		t.Fatal(err)
@@ -42,7 +29,7 @@ func TestFileDB_ConcurrentReadThenWriteTransactions(t *testing.T) {
 				// NOTE: 先读后写再存绝对值，和仓库、商城等处理器的写法一致。
 				errs <- db.Transaction(func(tx *gorm.DB) error {
 					var n int
-					if err := tx.Raw("SELECT n FROM counters WHERE id = 1").Scan(&n).Error; err != nil {
+					if err := tx.Raw("SELECT n FROM counters WHERE id = 1 FOR UPDATE").Scan(&n).Error; err != nil {
 						return err
 					}
 					return tx.Exec("UPDATE counters SET n = ? WHERE id = 1", n+1).Error

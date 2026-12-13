@@ -38,11 +38,7 @@ var log = logging.For("main")
 
 func main() {
 	// Load config
-	cfgPath := os.Getenv("CONFIG_PATH")
-	if cfgPath == "" {
-		cfgPath = "config.yaml"
-	}
-	if err := config.Load(cfgPath); err != nil {
+	if err := config.Load(); err != nil {
 		log.Error("failed to load config", "err", err)
 		os.Exit(1)
 	}
@@ -161,7 +157,6 @@ func main() {
 	cleanupCtx, stopPurge := context.WithCancel(context.Background())
 	defer stopPurge()
 	handlers.StartSessionPurge(cleanupCtx, 24*time.Hour)
-	models.StartWALCheckpoint(cleanupCtx, 5*time.Minute)
 
 	// Create Gin engine
 	gin.SetMode(gin.ReleaseMode)

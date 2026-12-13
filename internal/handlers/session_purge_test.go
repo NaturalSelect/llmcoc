@@ -25,6 +25,11 @@ func newPurgeFixture(t *testing.T) purgeFixture {
 	if err := models.DB.Exec("PRAGMA foreign_keys = ON").Error; err != nil {
 		t.Fatalf("enable foreign keys: %v", err)
 	}
+	return seedPurgeFixture(t)
+}
+
+func seedPurgeFixture(t *testing.T) purgeFixture {
+	t.Helper()
 	userID := seedUser(t, "purge_user", models.RoleUser, 0, 3)
 	return purgeFixture{
 		userID:     userID,
@@ -220,4 +225,50 @@ func TestDeleteExpiredSession_RollsBackWhenFavoritedMeanwhile(t *testing.T) {
 	if got := childRowCount(t, id); got != before {
 		t.Errorf("child rows = %d, want %d: skipped purge must roll back child deletes", got, before)
 	}
+}
+
+// NOTE: 回收和收藏同时压到一个已过期房间上：要么房间连同子表一起删掉（收藏因外键失败），要么整体回滚且收藏保留，不能留下指向已删房间的收藏或半删的子表。
+func TestPG_DeleteExpiredSession_ConcurrentFavoriteLeavesNoDanglingRows(t *testing.T) {
+	initPGTestDB(t)
+	f := seedPurgeFixture(t)
+	cutoff := time.Now().Add(-30 * 24 * time.Hour)
+
+	const rounds = 15
+	purged, kept := 0, 0
+	for round := 0; round < rounds; round++ {
+		id := f.seedPurgeSession(t, models.SessionStatusEnded, 40*24*time.Hour)
+		before := childRowCount(t, id)
+
+		var purgeErr, favoriteErr error
+		runConcurrently(2, func(i int) {
+			if i == 0 {
+				purgeErr = models.DB.Transaction(func(tx *gorm.DB) error {
+					return deleteExpiredSession(tx, id, cutoff)
+				})
+				return
+			}
+			favoriteErr = models.DB.Create(&models.SessionFavorite{UserID: f.userID, SessionID: id}).Error
+		})
+
+		switch {
+		case purgeErr == nil:
+			purged++
+			if favoriteErr == nil {
+				t.Fatalf("round %d: favorited session was deleted", round)
+			}
+			if sessionExists(t, id) || childRowCount(t, id) != 0 {
+				t.Fatalf("round %d: purge committed but rows are left behind (session exists=%v, child rows=%d)",
+					round, sessionExists(t, id), childRowCount(t, id))
+			}
+		case errors.Is(purgeErr, errPurgeSkipped):
+			kept++
+			if !sessionExists(t, id) || childRowCount(t, id) != before+1 {
+				t.Fatalf("round %d: purge skipped but the session was damaged (exists=%v, child rows=%d, want %d)",
+					round, sessionExists(t, id), childRowCount(t, id), before+1)
+			}
+		default:
+			t.Fatalf("round %d: unexpected purge error: %v", round, purgeErr)
+		}
+	}
+	t.Logf("purged %d rounds, kept %d rounds", purged, kept)
 }

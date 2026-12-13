@@ -96,7 +96,6 @@ func purgeExpiredSessions(now time.Time) (int, error) {
 	if days <= 0 {
 		return 0, nil
 	}
-	// NOTE: cutoff 必须保持本地时间，GORM 写 updated_at 用的是本地时间，SQLite 按字符串比较，转 UTC 会错位。
 	cutoff := now.Add(-time.Duration(days) * 24 * time.Hour)
 
 	var ids []uint
@@ -129,9 +128,18 @@ func purgeExpiredSessions(now time.Time) (int, error) {
 
 const expiredSessionCond = "status = ? AND updated_at < ? AND NOT EXISTS (SELECT 1 FROM session_favorites f WHERE f.session_id = game_sessions.id)"
 
-// NOTE: 先删子表再删房间，开着外键时顺序反了会被挡住。第一条 DELETE 拿到写锁之后，房间不会再被别的连接修改，
-// 所以最后带条件的 DELETE 判断的就是提交时的真实状态；期间被复活或被收藏则整个事务回滚。
 func deleteExpiredSession(tx *gorm.DB, id uint, cutoff time.Time) error {
+	// NOTE: 行锁阻止新收藏的外键写入，最终条件删除还要检查等锁期间已提交的收藏。
+	var locked models.GameSession
+	err := forUpdate(tx).Select("id").Where("id = ?", id).
+		Where(expiredSessionCond, models.SessionStatusEnded, cutoff).
+		First(&locked).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return errPurgeSkipped
+	}
+	if err != nil {
+		return err
+	}
 	for _, table := range sessionChildTables {
 		if err := tx.Where("session_id = ?", id).Delete(table).Error; err != nil {
 			return err

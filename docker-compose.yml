@@ -1,15 +1,51 @@
+x-app-image: &app-image ghcr.io/naturalselect/llmcoc:latest
+x-database: &database
+  DATABASE_URL: "host=postgres port=5432 user=llmcoc dbname=llmcoc sslmode=disable"
+  PGPASSWORD: ${POSTGRES_PASSWORD:?请在 .env 中设置 POSTGRES_PASSWORD}
+
 services:
+  postgres:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: llmcoc
+      POSTGRES_USER: llmcoc
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?请在 .env 中设置 POSTGRES_PASSWORD}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U llmcoc -d llmcoc"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
   llmcoc:
-    image: ghcr.io/naturalselect/llmcoc:latest
+    image: *app-image
     build: .
     container_name: llmcoc
     restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
     ports:
       - "8080:8080"
     volumes:
       - coc_data:/app/data
     environment:
+      <<: *database
       JWT_SECRET: ${JWT_SECRET:?请在 .env 中设置 JWT_SECRET}
+
+  migrate:
+    profiles: [tools]
+    image: *app-image
+    command: ["/app/migrate"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment: *database
+    volumes:
+      - coc_data:/app/data:ro
 
 volumes:
   coc_data:
+  postgres_data:

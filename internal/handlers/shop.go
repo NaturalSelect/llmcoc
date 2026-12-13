@@ -7,6 +7,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/llmcoc/server/internal/logging"
 	"github.com/llmcoc/server/internal/models"
+	"gorm.io/gorm"
 )
 
 var shopLog = logging.For("shop")
@@ -85,17 +86,6 @@ func PurchaseItem(c *gin.Context) {
 		return
 	}
 
-	var user models.User
-	models.DB.First(&user, userID)
-	if user.Coins < item.Price {
-		c.JSON(http.StatusPaymentRequired, gin.H{
-			"error":   "金币不足",
-			"need":    item.Price,
-			"current": user.Coins,
-		})
-		return
-	}
-
 	// Deduct coins and apply item effect in a transaction
 	tx := models.DB.Begin()
 	defer func() {
@@ -104,28 +94,45 @@ func PurchaseItem(c *gin.Context) {
 		}
 	}()
 
-	newCoins := user.Coins - item.Price
-	newCardSlots := user.CardSlots
+	var user models.User
+	if err := forUpdate(tx).First(&user, userID).Error; err != nil {
+		tx.Rollback()
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "查询用户失败"})
+		return
+	}
+
 	var updatedCard *models.CharacterCard
 
-	if err := tx.Model(&user).Update("coins", newCoins).Error; err != nil {
+	debit := tx.Model(&models.User{}).
+		Where("id = ? AND coins >= ?", userID, item.Price).
+		Update("coins", gorm.Expr("coins - ?", item.Price))
+	if debit.Error != nil {
 		tx.Rollback()
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "扣除金币失败"})
+		return
+	}
+	if debit.RowsAffected == 0 {
+		tx.Rollback()
+		c.JSON(http.StatusPaymentRequired, gin.H{
+			"error":   "金币不足",
+			"need":    item.Price,
+			"current": user.Coins,
+		})
 		return
 	}
 
 	switch item.ItemType {
 	case models.ItemTypeCardSlot:
-		newCardSlots = user.CardSlots + item.Value
-		if err := tx.Model(&user).Update("card_slots", newCardSlots).Error; err != nil {
+		if err := tx.Model(&models.User{}).Where("id = ?", userID).
+			Update("card_slots", gorm.Expr("card_slots + ?", item.Value)).Error; err != nil {
 			tx.Rollback()
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "增加槽位失败"})
 			return
 		}
 
 	case models.ItemTypeCoins:
-		newCoins += item.Value
-		if err := tx.Model(&user).Update("coins", newCoins).Error; err != nil {
+		if err := tx.Model(&models.User{}).Where("id = ?", userID).
+			Update("coins", gorm.Expr("coins + ?", item.Value)).Error; err != nil {
 			tx.Rollback()
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "增加金币失败"})
 			return
@@ -138,8 +145,9 @@ func PurchaseItem(c *gin.Context) {
 			return
 		}
 
+		// NOTE: 与仓库存取保持相同锁序，先账户后人物卡。
 		var card models.CharacterCard
-		if err := tx.Where("id = ? AND user_id = ? AND is_active = ?", *req.CharacterCardID, userID, true).First(&card).Error; err != nil {
+		if err := forUpdate(tx).Where("id = ? AND user_id = ? AND is_active = ?", *req.CharacterCardID, userID, true).First(&card).Error; err != nil {
 			tx.Rollback()
 			c.JSON(http.StatusBadRequest, gin.H{"error": "人物卡不存在或无权使用"})
 			return

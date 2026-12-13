@@ -331,3 +331,54 @@ func TestGetCharacterSkillDefaults(t *testing.T) {
 		t.Fatalf("missing skill defaults: %s", w.Body.String())
 	}
 }
+
+// NOTE: 只剩一个空槽位时，同一账户并发提交两张草稿只能建出一张卡，槽位检查必须在锁住账户行之后再做。
+func TestPG_FinalizeCharacterDraft_ConcurrentSubmitsRespectSlotLimit(t *testing.T) {
+	initPGTestDB(t)
+	previous := config.Global.JWT.Secret
+	t.Cleanup(func() { config.Global.JWT.Secret = previous })
+	config.Global.JWT.Secret = "test-secret"
+	uid := seedUser(t, "alice", models.RoleUser, 0, 1)
+	r := draftRouter(uid)
+	rolls := []rollDraftResp{rollDraftForTest(t, r, 30), rollDraftForTest(t, r, 31)}
+	stubGenerateCharacterNarrative(t, func(ctx context.Context, req agent.GenerateCharacterReq) (*agent.GeneratedCharacter, error) {
+		return &agent.GeneratedCharacter{Backstory: "AI背景", Appearance: "AI外貌", Traits: "AI性格"}, nil
+	})
+
+	codes := make([]int, len(rolls))
+	runConcurrently(len(rolls), func(i int) {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, jsonReq("POST", "/characters/finalize", map[string]any{
+			"draft_id":      rolls[i].DraftID,
+			"token":         rolls[i].Token,
+			"name":          fmt.Sprintf("调查员%d", i),
+			"gender":        "男",
+			"occupation":    "记者",
+			"birthplace":    "上海",
+			"residence":     "伦敦",
+			"creation_hint": "没落家族，语气冷峻",
+			"skills":        map[string]any{"侦查": rolls[i].SkillDefaults["侦查"] + 10, "母语": 1, "闪避": 1},
+		}))
+		codes[i] = w.Code
+	})
+
+	created, full := 0, 0
+	for _, code := range codes {
+		switch code {
+		case http.StatusCreated:
+			created++
+		case http.StatusForbidden:
+			full++
+		}
+	}
+	if created != 1 || full != 1 {
+		t.Fatalf("want one 201 and one 403, got codes %v", codes)
+	}
+	var cards int64
+	if err := models.DB.Model(&models.CharacterCard{}).Where("user_id = ? AND is_active = ?", uid, true).Count(&cards).Error; err != nil {
+		t.Fatalf("count cards: %v", err)
+	}
+	if cards != 1 {
+		t.Errorf("active cards = %d, want 1 (slot limit exceeded)", cards)
+	}
+}

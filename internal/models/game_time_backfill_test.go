@@ -39,7 +39,9 @@ func TestBackfillGameTime(t *testing.T) {
 	lobby := newSession("大厅", dated, SessionStatusLobby, 1)
 	ended := newSession("已结束", dated, SessionStatusEnded, 9)
 
-	backfillGameTime()
+	if err := backfillGameTime(db); err != nil {
+		t.Fatal(err)
+	}
 
 	type times struct{ start, now string }
 	read := func(id uint) times {

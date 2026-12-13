@@ -2,56 +2,94 @@
 package models
 
 import (
+	"errors"
 	"log"
 	"os"
-	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/llmcoc/server/internal/config"
 	"github.com/llmcoc/server/internal/logging"
-	"gorm.io/driver/sqlite"
+	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 )
 
 var DB *gorm.DB
 
-// NOTE: txlock=immediate 让事务一开始就拿写锁，先读后写的事务不会在升级时被立即拒绝；busy_timeout 让冲突时排队等待。
-const sqliteParams = "?_journal_mode=WAL&_foreign_keys=on&_txlock=immediate&_busy_timeout=30000"
+func OpenPostgres(dsn string) (*gorm.DB, error) {
+	if strings.TrimSpace(dsn) == "" {
+		return nil, errors.New("请设置 DATABASE_URL 或 database.dsn 指向 PostgreSQL")
+	}
+	// NOTE: 驱动的解析错误可能包含原始连接串，连接阶段和离线导入都不打印 SQL 或参数。
+	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: logger.Discard})
+	if err != nil {
+		return nil, errors.New("无法连接 PostgreSQL，请检查数据库地址、凭据和服务状态")
+	}
+	return db, nil
+}
 
-// NOTE: InitDB connects to the SQLite database, configures it with WAL mode,
-// runs auto-migrations for all known models, and seeds default data.
-func InitDB() error {
-	dbPath := config.Global.Database.Path
-	if err := os.MkdirAll(filepath.Dir(dbPath), 0755); err != nil {
+func LockSchema(tx *gorm.DB) error {
+	var locked bool
+	if err := tx.Raw("SELECT pg_try_advisory_xact_lock(hashtext('llmcoc.schema'), hashtext(current_schema()))").Row().Scan(&locked); err != nil {
 		return err
 	}
+	if !locked {
+		return errors.New("另一个进程正在初始化或迁移数据库")
+	}
+	return nil
+}
 
-	var err error
-	DB, err = gorm.Open(sqlite.Open(dbPath+sqliteParams), &gorm.Config{
-		// NOTE: 关闭 record not found 的日志噪音，轮询类接口（如 GetChatStatus）
-		// 用 First() 查询"是否已提交"是正常业务分支，不是需要告警的错误。
+func InitDB() error {
+	db, err := OpenPostgres(config.Global.Database.DSN)
+	if err != nil {
+		return err
+	}
+	if err := initSchema(db, config.Global.Database.Path); err != nil {
+		pool, _ := db.DB()
+		_ = pool.Close()
+		return err
+	}
+	DB = db.Session(&gorm.Session{
 		Logger: logger.New(log.New(os.Stdout, "\r\n", log.LstdFlags), logger.Config{
 			SlowThreshold:             200 * time.Millisecond,
 			LogLevel:                  logger.Warn,
 			IgnoreRecordNotFoundError: true,
-			Colorful:                  true,
+			ParameterizedQueries:      true,
 		}),
 	})
-	if err != nil {
-		return err
-	}
+	backfillLegacyItems()
+	purgeRetiredAgentData()
+	backfillTranscriptTurns()
+	seedDefaultData()
+	logging.For("models").Info("PostgreSQL initialized")
+	return nil
+}
 
-	// NOTE: with_jailbreak 字段新增前，Director 一直硬编码开启越狱提示词；
-	// 记录该列此前是否已存在，若是老库升级，则迁移后把 Director 的既有记录回填为 true，避免行为静默改变。
-	needsJailbreakBackfill := !DB.Migrator().HasColumn(&AgentConfig{}, "WithJailbreak")
-	// NOTE: 剧中时间改为 RFC 3339 字符串前由 TurnRound 推算；老库升级时把进行中的房间折算成 game_time，
-	// 只在列首次出现时回填一次，之后 game_time 由 advance_time 维护，不能再被覆盖。
-	needsGameTimeBackfill := !DB.Migrator().HasColumn(&GameSession{}, "GameTime")
+func initSchema(db *gorm.DB, legacyPath string) error {
+	return db.Transaction(func(tx *gorm.DB) error {
+		if err := LockSchema(tx); err != nil {
+			return err
+		}
+		if !tx.Migrator().HasTable(&User{}) {
+			for _, path := range []string{legacyPath, legacyPath + "-wal"} {
+				info, err := os.Stat(path)
+				if err != nil && !errors.Is(err, os.ErrNotExist) {
+					return err
+				}
+				if err == nil && info.Size() > 0 {
+					return errors.New("检测到旧 SQLite 库，请先停服并执行 docker compose run --rm migrate")
+				}
+			}
+		}
+		return PrepareSchema(tx)
+	})
+}
 
-	// Auto-migrate all tables
-	if err := DB.AutoMigrate(
+// NOTE: 导入也按此顺序写入，外键引用的父表必须排在子表之前。
+func SchemaModels() []any {
+	return []any{
 		&User{},
 		&CharacterCard{},
 		&CharacterDraft{},
@@ -85,25 +123,27 @@ func InitDB() error {
 		&ClassifierLog{},
 		&OnlineModule{},
 		&OnlineModuleDocument{},
-	); err != nil {
+	}
+}
+
+func PrepareSchema(db *gorm.DB) error {
+	// NOTE: 列存在后不能再回填，否则会覆盖后台配置和对局中已推进的时间。
+	needsJailbreakBackfill := !db.Migrator().HasColumn(&AgentConfig{}, "WithJailbreak")
+	needsGameTimeBackfill := !db.Migrator().HasColumn(&GameSession{}, "GameTime")
+	if err := db.AutoMigrate(SchemaModels()...); err != nil {
 		return err
 	}
 
 	if needsJailbreakBackfill {
-		DB.Model(&AgentConfig{}).
-			Where("role = ?", string(AgentRoleDirector)).
-			Update("with_jailbreak", true)
+		if err := db.Model(&AgentConfig{}).Where("role = ?", AgentRoleDirector).
+			UpdateColumn("with_jailbreak", true).Error; err != nil {
+			return err
+		}
 	}
 
 	if needsGameTimeBackfill {
-		backfillGameTime()
+		return backfillGameTime(db)
 	}
-
-	backfillLegacyItems()
-	purgeRetiredAgentData()
-	backfillTranscriptTurns()
-	seedDefaultData()
-	logging.For("models").Info("database initialized", "path", dbPath)
 	return nil
 }
 

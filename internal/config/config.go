@@ -19,6 +19,7 @@ type ServerConfig struct {
 }
 
 type DatabaseConfig struct {
+	DSN  string `yaml:"dsn"`
 	Path string `yaml:"path"`
 }
 
@@ -29,7 +30,11 @@ type JWTConfig struct {
 
 var Global Config
 
-func Load(path string) error {
+func Load() error {
+	path := os.Getenv("CONFIG_PATH")
+	if path == "" {
+		path = "config.yaml"
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return err
@@ -43,6 +48,9 @@ func Load(path string) error {
 }
 
 func applyEnvOverrides() {
+	if v := os.Getenv("DATABASE_URL"); v != "" {
+		Global.Database.DSN = v
+	}
 	if v := os.Getenv("JWT_SECRET"); v != "" {
 		Global.JWT.Secret = v
 	}

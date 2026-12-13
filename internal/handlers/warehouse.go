@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -36,7 +37,7 @@ func itemQuery(c *gin.Context) (desc string, count int, ok bool) {
 // 校验失败时直接写出 HTTP 响应，调用方应在 ok=false 时直接返回（并自行 rollback 所在事务）。
 func loadOwnedUnlockedCard(c *gin.Context, tx *gorm.DB, userID, cardID uint) (models.CharacterCard, bool) {
 	var card models.CharacterCard
-	if err := tx.Where("id = ? AND user_id = ? AND is_active = ?", cardID, userID, true).First(&card).Error; err != nil {
+	if err := forUpdate(tx).Where("id = ? AND user_id = ? AND is_active = ?", cardID, userID, true).First(&card).Error; err != nil {
 		c.JSON(http.StatusForbidden, gin.H{"error": "人物卡不存在或无权使用"})
 		return card, false
 	}
@@ -87,16 +88,16 @@ func DepositToWarehouse(c *gin.Context) {
 		}
 	}()
 
-	card, ok := loadOwnedUnlockedCard(c, tx, userID, req.CharacterCardID)
-	if !ok {
+	var user models.User
+	if err := forUpdate(tx).First(&user, userID).Error; err != nil {
 		tx.Rollback()
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "查询用户失败"})
 		return
 	}
 
-	var user models.User
-	if err := tx.First(&user, userID).Error; err != nil {
+	card, ok := loadOwnedUnlockedCard(c, tx, userID, req.CharacterCardID)
+	if !ok {
 		tx.Rollback()
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "查询用户失败"})
 		return
 	}
 
@@ -120,7 +121,7 @@ func DepositToWarehouse(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "更新人物卡物品栏失败"})
 		return
 	}
-	if err := tx.Save(&user).Error; err != nil {
+	if err := saveWarehouse(tx, userID, user.Warehouse.Data); err != nil {
 		tx.Rollback()
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "更新仓库失败"})
 		return
@@ -163,16 +164,16 @@ func WithdrawFromWarehouse(c *gin.Context) {
 		}
 	}()
 
-	card, ok := loadOwnedUnlockedCard(c, tx, userID, req.CharacterCardID)
-	if !ok {
+	var user models.User
+	if err := forUpdate(tx).First(&user, userID).Error; err != nil {
 		tx.Rollback()
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "查询用户失败"})
 		return
 	}
 
-	var user models.User
-	if err := tx.First(&user, userID).Error; err != nil {
+	card, ok := loadOwnedUnlockedCard(c, tx, userID, req.CharacterCardID)
+	if !ok {
 		tx.Rollback()
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "查询用户失败"})
 		return
 	}
 
@@ -190,7 +191,7 @@ func WithdrawFromWarehouse(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "更新人物卡物品栏失败"})
 		return
 	}
-	if err := tx.Save(&user).Error; err != nil {
+	if err := saveWarehouse(tx, userID, user.Warehouse.Data); err != nil {
 		tx.Rollback()
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "更新仓库失败"})
 		return
@@ -222,20 +223,25 @@ func DiscardWarehouseItem(c *gin.Context) {
 		return
 	}
 
-	var user models.User
-	if err := models.DB.First(&user, userID).Error; err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "查询用户失败"})
+	missing := errors.New("该物品不在仓库中")
+	var newWarehouse []models.Item
+	err := models.DB.Transaction(func(tx *gorm.DB) error {
+		var user models.User
+		if err := forUpdate(tx).First(&user, userID).Error; err != nil {
+			return err
+		}
+		var hit bool
+		newWarehouse, _, hit = models.TakeItem(user.Warehouse.Data, name, desc, count)
+		if !hit {
+			return missing
+		}
+		return saveWarehouse(tx, userID, newWarehouse)
+	})
+	if errors.Is(err, missing) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": missing.Error()})
 		return
 	}
-
-	newWarehouse, _, hit := models.TakeItem(user.Warehouse.Data, name, desc, count)
-	if !hit {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "该物品不在仓库中"})
-		return
-	}
-	user.Warehouse = models.JSONField[[]models.Item]{Data: newWarehouse}
-
-	if err := models.DB.Save(&user).Error; err != nil {
+	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "更新仓库失败"})
 		return
 	}

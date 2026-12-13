@@ -13,7 +13,7 @@
 # Environment variables (can also be set in .env):
 #   CONFIG_PATH   — Path to config.yaml (default: ./config.yaml)
 #   LOG_LEVEL     — "debug"|"info"|"warn"|"error" 日志级别 (default: debug；--debug/--dev 强制 debug)
-#   DB_PATH       — SQLite database path (overrides config.yaml database.path)
+#   DATABASE_URL  — PostgreSQL 连接串，优先于 config.yaml 的 database.dsn
 
 set -euo pipefail
 trap '' PIPE

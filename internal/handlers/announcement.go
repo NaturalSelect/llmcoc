@@ -39,7 +39,6 @@ func (r announcementRequest) validate() error {
 }
 
 // normalized 返回填充好默认值、时间统一转为 UTC 的请求副本。
-// SQLite 按字符串比较时间,写入和查询必须用同一时区,否则跨时区部署会出现边界误判。
 func (r announcementRequest) normalized() announcementRequest {
 	if r.Level == "" {
 		r.Level = models.AnnouncementLevelNormal

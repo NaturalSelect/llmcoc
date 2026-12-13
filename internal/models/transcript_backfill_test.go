@@ -9,8 +9,8 @@ import (
 	"gorm.io/gorm/logger"
 )
 
-// NOTE: 内存库是单连接，测不出多连接下回填和落库会不会自己锁住自己；这里用正式连接参数开文件库。
-func TestBackfillAndSave_OnFileDBWithProductionParams(t *testing.T) {
+func TestBackfillAndSave_LegacySQLite(t *testing.T) {
+	const sqliteParams = "?_journal_mode=WAL&_foreign_keys=on&_txlock=immediate&_busy_timeout=30000"
 	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "transcript.db")+sqliteParams), &gorm.Config{
 		Logger: logger.Default.LogMode(logger.Silent),
 	})

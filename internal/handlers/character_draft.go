@@ -173,6 +173,10 @@ func FinalizeCharacterDraft(c *gin.Context) {
 
 	var created models.CharacterCard
 	err = models.DB.Transaction(func(tx *gorm.DB) error {
+		// NOTE: 不同草稿也可能争用同一账户的最后一个卡槽。
+		if err := forUpdate(tx).Select("id").First(&models.User{}, userID).Error; err != nil {
+			return err
+		}
 		txPrepared, err := prepareCharacterDraftFinalize(tx, userID, req)
 		if err != nil {
 			return err

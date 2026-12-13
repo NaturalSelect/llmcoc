@@ -97,7 +97,6 @@ func AdminListClassifierLogs(c *gin.Context) {
 }
 
 // purgeExpiredClassifierLogs 删除保留期之前的记录，返回删除条数。
-// NOTE: 时间保持本地时间，与 GORM 写 created_at 的格式一致，SQLite 按字符串比较。
 func purgeExpiredClassifierLogs(now time.Time) (int, error) {
 	res := models.DB.Where("created_at < ?", now.Add(-classifierLogRetention)).Delete(&models.ClassifierLog{})
 	return int(res.RowsAffected), res.Error

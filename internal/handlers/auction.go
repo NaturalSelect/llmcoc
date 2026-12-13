@@ -11,6 +11,7 @@ import (
 	"github.com/llmcoc/server/internal/logging"
 	"github.com/llmcoc/server/internal/models"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 var auctionLog = logging.For("auction")
@@ -72,6 +73,26 @@ func saveWarehouse(tx *gorm.DB, userID uint, items []models.Item) error {
 		Update("warehouse", models.JSONField[[]models.Item]{Data: items}).Error
 }
 
+func forUpdate(tx *gorm.DB) *gorm.DB {
+	return tx.Clauses(clause.Locking{Strength: "UPDATE"})
+}
+
+// NOTE: 交叉成交必须按相同顺序锁住双方账户，否则互相购买时会死锁。
+func lockAuctionAccounts(tx *gorm.DB, buyerID, sellerID uint) (models.User, error) {
+	var users []models.User
+	if err := forUpdate(tx).Select("id", "coins", "warehouse").Order("id ASC").
+		Find(&users, []uint{buyerID, sellerID}).Error; err != nil {
+		return models.User{}, err
+	}
+	if len(users) != 2 {
+		return models.User{}, gorm.ErrRecordNotFound
+	}
+	if users[0].ID == buyerID {
+		return users[0], nil
+	}
+	return users[1], nil
+}
+
 func nonNilItems(items []models.Item) []models.Item {
 	if items == nil {
 		return []models.Item{}
@@ -115,7 +136,7 @@ func ListAuctionListings(c *gin.Context) {
 
 	base := models.DB.Model(&models.AuctionListing{}).Where("status = ?", models.AuctionStatusActive)
 	if q := strings.TrimSpace(c.Query("q")); q != "" {
-		base = base.Where(`item_name LIKE ? ESCAPE '\'`, likeContains(q))
+		base = base.Where(`LOWER(item_name) LIKE LOWER(?) ESCAPE '\'`, likeContains(q))
 	}
 	if t := c.Query("type"); t != "" {
 		if !models.IsInventoryItemType(models.ItemType(t)) {
@@ -189,7 +210,7 @@ func CreateAuctionListing(c *gin.Context) {
 	var warehouse []models.Item
 	err := models.DB.Transaction(func(tx *gorm.DB) error {
 		var user models.User
-		if err := tx.First(&user, userID).Error; err != nil {
+		if err := forUpdate(tx).First(&user, userID).Error; err != nil {
 			return err
 		}
 		rest, taken, hit := models.TakeItem(user.Warehouse.Data, name, req.Item.Desc, req.Count)
@@ -243,8 +264,7 @@ func BuyAuctionListing(c *gin.Context) {
 	var buyer models.User
 	var warehouse []models.Item
 	err := models.DB.Transaction(func(tx *gorm.DB) error {
-		// NOTE: 先用条件 UPDATE 抢占挂单，同一张挂单只会成交一次；它也是事务里的第一条写语句，
-		// SQLite 因此先拿到写锁，后面对仓库的读改写不会读到过期数据。
+		// NOTE: 先用条件 UPDATE 抢占挂单，同一张挂单只会成交一次；它必须是事务里的第一条写，之后才按固定顺序锁账户。
 		claim := tx.Model(&models.AuctionListing{}).
 			Where("id = ? AND status = ? AND seller_id <> ?", id, models.AuctionStatusActive, userID).
 			Updates(map[string]any{"status": models.AuctionStatusSold, "buyer_id": userID, "closed_at": time.Now()})
@@ -268,6 +288,12 @@ func BuyAuctionListing(c *gin.Context) {
 			return err
 		}
 
+		var err error
+		buyer, err = lockAuctionAccounts(tx, userID, listing.SellerID)
+		if err != nil {
+			return err
+		}
+
 		debit := tx.Model(&models.User{}).
 			Where("id = ? AND coins >= ?", userID, listing.Price).
 			Update("coins", gorm.Expr("coins - ?", listing.Price))
@@ -275,20 +301,18 @@ func BuyAuctionListing(c *gin.Context) {
 			return debit.Error
 		}
 		if debit.RowsAffected == 0 {
-			var cur models.User
-			if err := tx.Select("coins").First(&cur, userID).Error; err != nil {
-				return err
-			}
-			return &auctionFail{status: http.StatusPaymentRequired, body: gin.H{"error": "金币不足", "need": listing.Price, "current": cur.Coins}}
+			return &auctionFail{status: http.StatusPaymentRequired, body: gin.H{"error": "金币不足", "need": listing.Price, "current": buyer.Coins}}
 		}
-		if err := tx.Model(&models.User{}).Where("id = ?", listing.SellerID).
-			Update("coins", gorm.Expr("coins + ?", listing.Price)).Error; err != nil {
-			return err
+		credit := tx.Model(&models.User{}).Where("id = ?", listing.SellerID).
+			Update("coins", gorm.Expr("coins + ?", listing.Price))
+		if credit.Error != nil {
+			return credit.Error
 		}
+		if credit.RowsAffected == 0 {
+			return gorm.ErrRecordNotFound
+		}
+		buyer.Coins -= listing.Price
 
-		if err := tx.First(&buyer, userID).Error; err != nil {
-			return err
-		}
 		warehouse = models.AddItem(buyer.Warehouse.Data, listing.Item())
 		return saveWarehouse(tx, userID, warehouse)
 	})
@@ -338,7 +362,7 @@ func CancelAuctionListing(c *gin.Context) {
 		}
 
 		var seller models.User
-		if err := tx.First(&seller, userID).Error; err != nil {
+		if err := forUpdate(tx).First(&seller, userID).Error; err != nil {
 			return err
 		}
 		warehouse = models.AddItem(seller.Warehouse.Data, listing.Item())

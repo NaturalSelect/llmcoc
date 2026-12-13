@@ -3,7 +3,8 @@ server:
   port: 8080
 
 database:
-  path: "data/llmcoc.db"
+  dsn: ""  # PostgreSQL，优先使用环境变量 DATABASE_URL
+  path: "data/llmcoc.db"  # 旧库导入路径，所在目录也是图片与立绘的默认根目录
 
 jwt:
   secret: "change-me-to-a-long-random-secret-in-production"
