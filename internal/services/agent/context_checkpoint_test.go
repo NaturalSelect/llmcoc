@@ -321,7 +321,7 @@ func TestCompactHistory_ReplacesPrefixRows(t *testing.T) {
 	cm.save()
 	writes := countTranscriptWrites(t)
 
-	if !cm.MaybeCompact(context.Background(), func(context.Context, string) (string, error) { return "摘要", nil }) {
+	if !cm.MaybeCompact(context.Background(), func(context.Context, []llm.ChatMessage) (string, error) { return "摘要", nil }) {
 		t.Fatal("应改写历史")
 	}
 
@@ -448,8 +448,8 @@ func TestCompactInFloor_SummarizesEarlierFloorsAndKeepsCurrentFloor(t *testing.T
 	bigTail := strings.Repeat("卡", 2_000)
 	msgs = append(msgs, ckAssistant(ckCall("z", "query_character", `{}`)), ckTool("z", bigTail))
 
-	var gotInput string
-	out, stillFull := cm.CompactInFloor(context.Background(), func(_ context.Context, in string) (string, error) {
+	var gotInput []llm.ChatMessage
+	out, stillFull := cm.CompactInFloor(context.Background(), func(_ context.Context, in []llm.ChatMessage) (string, error) {
 		gotInput = in
 		return "前两个周期的摘要", nil
 	}, msgs, llm.Usage{})
@@ -468,13 +468,9 @@ func TestCompactInFloor_SummarizesEarlierFloorsAndKeepsCurrentFloor(t *testing.T
 	if len(cm.data.Turns) != 3 {
 		t.Fatalf("应为 1 个总结 + 本周期 2 个单元, got %d", len(cm.data.Turns))
 	}
-	if strings.Contains(gotInput, "r3") || strings.Contains(gotInput, "行动3") {
-		t.Errorf("本周期的内容不能进入总结输入:\n%s", gotInput)
-	}
-	for _, want := range []string{"行动1", "[KP回复] r1", "[结算 update_characters] HP变化2"} {
-		if !strings.Contains(gotInput, want) {
-			t.Errorf("总结输入缺少 %q:\n%s", want, gotInput)
-		}
+	wantPrefix := msgs[:len(cm.head)+len(flattenTranscriptTurns(prev.data.Turns))]
+	if len(gotInput) != len(wantPrefix)+1 || !msgsEqualIgnoringBreakpoint(gotInput[:len(wantPrefix)], wantPrefix) {
+		t.Error("总结输入必须原样保留之前的周期，不含本周期的检查点和尾巴")
 	}
 
 	if out[len(out)-1].Content != bigTail {
@@ -523,7 +519,7 @@ func TestCompactInFloor_NothingToSummarizeReportsFull(t *testing.T) {
 	msgs := cm.Build(llm.ChatMessage{Role: "user", Content: "<player_turn floor=1>x</player_turn>"})
 	msgs = ckBeat(cm, msgs, "1")
 
-	out, stillFull := cm.CompactInFloor(context.Background(), func(context.Context, string) (string, error) {
+	out, stillFull := cm.CompactInFloor(context.Background(), func(context.Context, []llm.ChatMessage) (string, error) {
 		t.Fatal("本周期之前没有历史时不应调用总结")
 		return "", nil
 	}, msgs, llm.Usage{PromptTokens: 5_000})
@@ -545,7 +541,7 @@ func TestCompactInFloor_SummaryFailureReportsFullAndKeepsHistory(t *testing.T) {
 	msgs := cm.Build(llm.ChatMessage{Role: "user", Content: "<player_turn floor=2>b</player_turn>"})
 	before := len(cm.data.Turns)
 
-	out, stillFull := cm.CompactInFloor(context.Background(), func(context.Context, string) (string, error) {
+	out, stillFull := cm.CompactInFloor(context.Background(), func(context.Context, []llm.ChatMessage) (string, error) {
 		return "", errors.New("gateway down")
 	}, msgs, llm.Usage{PromptTokens: 5_000})
 	if !stillFull || len(out) != len(msgs) || len(cm.data.Turns) != before {

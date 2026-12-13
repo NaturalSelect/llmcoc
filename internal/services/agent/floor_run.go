@@ -334,7 +334,9 @@ func run(ctx context.Context, gctx GameContext) (RunOutput, error) {
 	// NOTE: 新周期开始前先看历史是否逼近窗口，逼近就用 Director 自己的模型把较早的拍总结掉。
 	// 旧会话的正文回填和水位初始化只做一次，要在总结之前：Build 和总结看到的都是补齐后的历史。
 	cm.initProseHistory()
-	summarize := directorSummarizer(director, sid)
+	tools := directorTools(handles[models.AgentRoleDramaturg].isEnabled())
+	cacheKey := director.cacheKey(fmt.Sprint(sid))
+	summarize := newSummarizer(director, cacheKey, tools)
 	cm.MaybeCompact(ctx, summarize)
 
 	balanceRules := strings.TrimSpace(models.GetSiteSetting("balance_rules", models.DefaultBalanceRules))
@@ -368,7 +370,8 @@ func run(ctx context.Context, gctx GameContext) (RunOutput, error) {
 		handle:           director,
 		stage:            "director",
 		msgs:             kpMsgs,
-		tools:            directorTools(handles[models.AgentRoleDramaturg].isEnabled()),
+		tools:            tools,
+		cacheKeyOverride: cacheKey,
 		maxRounds:        0,
 		batchPolicy:      directorBatchPolicy(&fr.dramaturgDone, &fr.combat, &fr.chase, &fr.roundClosed, gctx.PendingActions, emitProgress),
 		batchDispatch:    fr.guard.wrapDispatch(directorBatchDispatch(st)),

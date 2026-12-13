@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/llmcoc/server/internal/models"
+	"github.com/llmcoc/server/internal/services/llm"
 )
 
 const companionSummaryPrompt = `你是跑团（COC7）里一名玩家的记录员。下面是这名玩家扮演的调查员此前几次被点名时经历的事：玩家在网页上能看到的消息（KP 叙事、其他玩家的发言、公开的骰子结果）、KP 的提问、这名调查员自己做出的回应、写下的笔记和发过的桌边消息。
@@ -26,7 +27,12 @@ const companionSummaryPrompt = `你是跑团（COC7）里一名玩家的记录�
 
 var companionSummaryFormat = &summaryFormat{
 	boundary: func([]models.TranscriptTurn, int) bool { return true },
-	render:   renderCompanionTurnsForSummary,
+	messages: func(_ *ContextManager, turns []models.TranscriptTurn) []llm.ChatMessage {
+		return []llm.ChatMessage{
+			{Role: "system", Content: companionSummaryPrompt},
+			{Role: "user", Content: renderCompanionTurnsForSummary(turns)},
+		}
+	},
 	wrap: func(_ []models.TranscriptTurn, text string) string {
 		return "<story_so_far>\n" + text + "\n</story_so_far>"
 	},
@@ -34,7 +40,7 @@ var companionSummaryFormat = &summaryFormat{
 
 // companionSummarizer 返回用陪玩自己的 provider 做总结的实现。
 func companionSummarizer(h agentHandle, sessionID uint) summarizeFunc {
-	return newSummarizer(h, sessionID, companionSummaryPrompt, "companion")
+	return newSummarizer(h, h.cacheKey(fmt.Sprint(sessionID))+":summary", nil)
 }
 
 var companionStatusPattern = regexp.MustCompile(`(?s)<status>.*?</status>\n?`)

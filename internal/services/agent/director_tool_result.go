@@ -149,17 +149,3 @@ func attachWriterOutput(content, prose string) (string, bool) {
 	}
 	return content + block, true
 }
-
-// writerOutputOf 取回 tool 结果里附带的 Writer 正文；没有时 ok 为 false。
-func writerOutputOf(content string) (string, bool) {
-	start := strings.Index(content, writerOutputOpen)
-	if start < 0 {
-		return "", false
-	}
-	rest := content[start+len(writerOutputOpen):]
-	end := strings.Index(rest, writerOutputClose)
-	if end < 0 {
-		return "", false
-	}
-	return rest[:end], true
-}

@@ -350,25 +350,33 @@ func (c *ContextManager) IsEmpty() bool {
 func (c *ContextManager) Build(opening ...llm.ChatMessage) []llm.ChatMessage {
 	c.headLen = len(c.head)
 	c.historyTurns = len(c.data.Turns)
-	historyMsgs := c.flattenHistory(c.data.Turns)
-	c.historyLen = len(historyMsgs)
-
-	msgs := make([]llm.ChatMessage, 0, c.headLen+c.historyLen+len(opening))
-	msgs = append(msgs, c.head...)
-	if c.headLen > 0 {
-		msgs[c.headLen-1].CacheBreakpoint = true
-	}
-	msgs = append(msgs, historyMsgs...)
-	if c.historyLen > 0 {
-		msgs[len(msgs)-1].CacheBreakpoint = true
-	}
-
-	c.turnStart = len(msgs)
 	c.lastUsage = llm.Usage{}
 	c.stat = models.TurnCacheStat{}
 	c.floor = c.NextFloor()
 	c.unit = 0
-	return append(msgs, opening...)
+	return c.buildTurn(opening)
+}
+
+func (c *ContextManager) buildTurn(tail []llm.ChatMessage) []llm.ChatMessage {
+	msgs := c.messagesWithHistory(c.data.Turns[:c.historyTurns], tail...)
+	c.turnStart = len(msgs) - len(tail)
+	c.historyLen = c.turnStart - c.headLen
+	return msgs
+}
+
+// NOTE: 总结也要复用同一段缓存前缀，但不能改动正在进行的周期的落库偏移。
+func (c *ContextManager) messagesWithHistory(turns []models.TranscriptTurn, tail ...llm.ChatMessage) []llm.ChatMessage {
+	history := c.flattenHistory(turns)
+	msgs := make([]llm.ChatMessage, 0, len(c.head)+len(history)+len(tail))
+	msgs = append(msgs, c.head...)
+	if len(msgs) > 0 {
+		msgs[len(msgs)-1].CacheBreakpoint = true
+	}
+	msgs = append(msgs, history...)
+	if len(history) > 0 {
+		msgs[len(msgs)-1].CacheBreakpoint = true
+	}
+	return append(msgs, tail...)
 }
 
 // thresholdParams 返回这次判断用的窗口与已用量：Window>0 时用 usage 换算 token 数与
@@ -408,17 +416,7 @@ func (c *ContextManager) trimIfNeeded(msgs []llm.ChatMessage, usage llm.Usage) (
 // historyLen/turnStart。丢弃整轮和总结替换前缀之后轮内消息数都会变，只有整段重建才能保证
 // 正确性，不能像"减去消息数"那样在原 msgs 上做局部拼接。
 func (c *ContextManager) rebuild(msgs []llm.ChatMessage) []llm.ChatMessage {
-	hist := c.flattenHistory(c.data.Turns[:c.historyTurns])
-	out := make([]llm.ChatMessage, 0, c.headLen+len(hist)+(len(msgs)-c.turnStart))
-	out = append(out, msgs[:c.headLen]...)
-	out = append(out, hist...)
-	out = append(out, msgs[c.turnStart:]...)
-	if len(hist) > 0 {
-		out[c.headLen+len(hist)-1].CacheBreakpoint = true
-	}
-	c.historyLen = len(hist)
-	c.turnStart = c.headLen + len(hist)
-	return out
+	return c.buildTurn(msgs[c.turnStart:])
 }
 
 // currentFloorStart 返回 c.data.Turns 里本周期(c.floor)第一个非总结单元的下标，没有时返回 len。

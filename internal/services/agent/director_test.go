@@ -1478,8 +1478,7 @@ func TestDirectorPromptCarriesMechanicSweepRule(t *testing.T) {
 	}
 }
 
-// TestDirectorPlayerAnswerCarriesTailReminder 验证玩家回答那条消息的末尾带着最短的红线提醒：
-// 在 </player_turn> 之后而不在玩家输入里面，回指两条规则，并且不会混进总结抽取的玩家输入块。
+// NOTE: 红线提醒不能混进玩家输入块。
 func TestDirectorPlayerAnswerCarriesTailReminder(t *testing.T) {
 	gctx := GameContext{
 		Session:   models.GameSession{ID: 1, TurnRound: 1},
@@ -1497,8 +1496,8 @@ func TestDirectorPlayerAnswerCarriesTailReminder(t *testing.T) {
 	if strings.Index(answer, kpAnswerReminder) < strings.Index(answer, "</player_turn>") {
 		t.Error("尾部提醒应在</player_turn>之后，不能混进玩家输入块")
 	}
-	if block := playerTurnPattern.FindString(answer); strings.Contains(block, "answer_reminder") {
-		t.Errorf("总结抽取的玩家输入块不应带提醒: %q", block)
+	if block, _, ok := strings.Cut(answer, "</player_turn>"); !ok || strings.Contains(block, "answer_reminder") {
+		t.Errorf("玩家输入块不应带提醒: %q", block)
 	}
 	for _, want := range []string{"保持对文字的敏感性是最重要的事项", "先check_rule询问规则书", "[TEXT-SENSITIVITY]", "没有漏掉的机制结算和检定", "[MECHANIC-SWEEP]"} {
 		if !strings.Contains(kpAnswerReminder, want) {

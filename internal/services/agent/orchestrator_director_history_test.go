@@ -25,24 +25,18 @@ import (
 // 返回一个终止性的ask_players工具调用(question/tool_call_id里嵌入调用序号,便于断言
 // 区分是哪一轮产生的),并附带用例配置好的usage/reasoning,用于驱动阈值判断与
 // reasoning透传断言。failFirstCall非nil时下一次调用直接返回该error,不产生任何
-// assistant消息,用于模拟round<=1硬失败。summaryReply非空时Chat(总结调用)返回它,
-// 并记录收到的总结输入。
+// assistant消息,用于模拟round<=1硬失败。
 type directorHistoryFakeProvider struct {
 	mu              sync.Mutex
 	calls           [][]llm.ChatMessage
-	summaryCalls    [][]llm.ChatMessage
-	summaryReply    string
 	usage           llm.Usage
 	reasoningBlocks []llm.ReasoningBlock
 	reasoning       string
 	failFirstCall   error
 }
 
-func (p *directorHistoryFakeProvider) Chat(_ context.Context, _ string, msgs []llm.ChatMessage) (string, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.summaryCalls = append(p.summaryCalls, append([]llm.ChatMessage(nil), msgs...))
-	return p.summaryReply, nil
+func (p *directorHistoryFakeProvider) Chat(context.Context, string, []llm.ChatMessage) (string, error) {
+	return "", errors.New("directorHistoryFakeProvider: Chat not supported")
 }
 
 func (p *directorHistoryFakeProvider) ChatStream(context.Context, string, []llm.ChatMessage, []llm.ToolDefinition) (<-chan string, <-chan error, error) {
@@ -203,6 +197,28 @@ func TestRun_DirectorContextPrefixStableAcrossTurns(t *testing.T) {
 	}
 }
 
+func assertDirectorSummaryPrefix(t *testing.T, prov *sequentialFakeProvider, idx int, want []llm.ChatMessage) {
+	t.Helper()
+	if prov.recordedKeys[idx] != prov.recordedKeys[idx-1] || strings.HasSuffix(prov.recordedKeys[idx], ":summary") {
+		t.Errorf("总结与主持的缓存键不一致: %v", prov.recordedKeys)
+	}
+	if len(prov.recordedTools[idx]) == 0 || !reflect.DeepEqual(prov.recordedTools[idx], prov.recordedTools[idx-1]) {
+		t.Error("总结必须沿用主持时的工具声明和顺序")
+	}
+	msgs := prov.recordedMessages[idx]
+	if len(msgs) != len(want)+1 || !msgsEqualIgnoringBreakpoint(msgs[:len(want)], want) {
+		t.Fatalf("总结必须原样复用截至切点的消息，只在末尾追加指令: got %d 条, want %d 条", len(msgs), len(want)+1)
+	}
+	for i, m := range msgs {
+		if m.CacheBreakpoint != (i == 2 || i == len(want)-1) {
+			t.Errorf("总结消息 %d 的缓存断点错误", i)
+		}
+	}
+	if last := msgs[len(want)]; last.Role != "user" || last.Content != directorSummaryPrompt {
+		t.Error("总结指令应单独放在末尾")
+	}
+}
+
 // TestRun_DirectorSummarizesOldBeatsWhenOverThreshold 验证③:超过Window阈值时，下一个周期开始前
 // 较早的单元被LLM总结成一个<story_so_far>单元放在最前面，而不是被确定性剥离或整轮丢弃。
 // 保留下来的单元原样不变，周期里发给模型的第1次调用以head+总结+保留单元为前缀。
@@ -212,25 +228,35 @@ func TestRun_DirectorSummarizesOldBeatsWhenOverThreshold(t *testing.T) {
 	if err := models.DB.Create(&models.GameSession{ID: sessionID}).Error; err != nil {
 		t.Fatalf("create session: %v", err)
 	}
-	// window很小、usage人为设很高,每个周期开始前都必然越过阈值。
-	prov := &directorHistoryFakeProvider{usage: llm.Usage{PromptTokens: 900}, summaryReply: "<summary>前两个周期发生了很多事</summary>"}
+	responses := &directorHistoryFakeProvider{
+		usage:           llm.Usage{PromptTokens: 100},
+		reasoningBlocks: []llm.ReasoningBlock{{Type: "thinking", Text: "推理", Signature: "sig"}},
+	}
+	second := responses.resultFor(2)
+	second.Usage.PromptTokens = 900
+	prov := &sequentialFakeProvider{toolResponses: []llm.ToolChatResult{
+		responses.resultFor(1), second, {Content: "<summary>前两个周期发生了很多事</summary>"}, responses.resultFor(3),
+	}}
 	setDirectorFakeHandle(t, sessionID, prov, 1000)
 
 	for round := 1; round <= 2; round++ {
-		if _, err := run(context.Background(), newDirectorRunGctx(sessionID, round, fmt.Sprintf("第%d轮输入", round))); err != nil {
+		if _, err := Run(context.Background(), newDirectorRunGctx(sessionID, round, fmt.Sprintf("第%d轮输入", round))); err != nil {
 			t.Fatalf("run() turn%d: %v", round, err)
 		}
 	}
-	// NOTE: 周期开始前才检查是否需要总结，所以第2个周期开始前历史只有1个单元，这时可以总结但不会少于1个单元；
-	// 无论总结发生在第2个还是第3个周期之前，下面的断言只看第3个周期结束后的最终形态。
-	if _, err := run(context.Background(), newDirectorRunGctx(sessionID, 3, "第三轮输入")); err != nil {
+	before := loadTranscript(t, sessionID, "director").Turns
+	if _, err := Run(context.Background(), newDirectorRunGctx(sessionID, 3, "第三轮输入")); err != nil {
 		t.Fatalf("run() turn3: %v", err)
 	}
 
 	turns := loadTranscript(t, sessionID, "director").Turns
-	if len(prov.summaryCalls) == 0 {
-		t.Fatalf("超阈值时应调用总结")
+	if len(prov.recordedMessages) != 4 {
+		t.Fatalf("应有三次主持调用和一次总结，实际缓存键: %v", prov.recordedKeys)
 	}
+	const headLen = 3
+	prefix := append([]llm.ChatMessage(nil), prov.recordedMessages[1]...)
+	prefix = append(prefix, flattenTranscriptTurns(before[1:])[2:]...)
+	assertDirectorSummaryPrefix(t, prov, 2, prefix)
 	if turns[0].Kind != "summary" || !strings.Contains(turns[0].Messages[0].Content, "前两个周期发生了很多事") {
 		t.Fatalf("历史最前面应是总结单元, got %+v", turns[0])
 	}
@@ -255,15 +281,10 @@ func TestRun_DirectorSummarizesOldBeatsWhenOverThreshold(t *testing.T) {
 		}
 	}
 
-	// 总结输入只含玩家输入块和KP产出,不含opening的第二条提醒。
-	in := prov.summaryCalls[0][1].Content
-	if !strings.Contains(in, "第1轮输入") || strings.Contains(in, "<system-reminder>") {
-		t.Errorf("总结输入应含玩家输入且不含system-reminder:\n%s", in)
+	sent := prov.recordedMessages[3]
+	if !reflect.DeepEqual(sent[:headLen], prefix[:headLen]) {
+		t.Error("总结后的首次主持调用必须保持 head 不变")
 	}
-
-	// 第3个周期第1次调用收到的msgs以head+当时的历史为前缀。
-	sent := prov.msgsAt(prov.callCount() - 1)
-	const headLen = 3
 	if len(sent) <= headLen || !strings.HasPrefix(sent[headLen].Content, "<story_so_far") {
 		t.Fatalf("head之后应紧跟总结: %+v", sent[:min(len(sent), headLen+1)])
 	}

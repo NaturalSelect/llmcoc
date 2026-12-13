@@ -283,9 +283,6 @@ func TestAttachWriterOutput_EnvelopeAndLegacyFormats(t *testing.T) {
 	if isToolRejected(got) || toolResultBody(got) != "已发布。\n<writer_output>\n门开了\n</writer_output>" {
 		t.Errorf("attaching prose must not change how the envelope is parsed: rejected=%v body=%q", isToolRejected(got), toolResultBody(got))
 	}
-	if text, ok := writerOutputOf(got); !ok || text != "门开了" {
-		t.Errorf("writerOutputOf = %q, %v", text, ok)
-	}
 
 	legacy, ok := attachWriterOutput("已发布", "门开了")
 	if !ok || legacy != "已发布\n<writer_output>\n门开了\n</writer_output>" {
@@ -314,7 +311,7 @@ func TestAttachWriterOutput_SkipsRejectedDuplicateAndEmpty(t *testing.T) {
 	}
 }
 
-func TestSummary_NewFormatRejectedCallsAreSkippedAndBodyUnwrapped(t *testing.T) {
+func TestTurnClosesBeat_RespectsToolResultStatus(t *testing.T) {
 	wrap := func(name, result string) string {
 		return renderDirectorToolResult(fakeToolCall("x", name, ""), toolOutcome{result: result})
 	}
@@ -326,13 +323,6 @@ func TestSummary_NewFormatRejectedCallsAreSkippedAndBodyUnwrapped(t *testing.T) 
 		{Role: "tool", ToolCallID: "a", Content: wrap("narrate", "SYSTEM REJECT: options")},
 		{Role: "tool", ToolCallID: "b", Content: wrap("roll_dice", "掷出57")},
 	}}
-	out := renderUnitOutputs(unit.Messages)
-	if strings.Contains(out, "被拒绝的回复") {
-		t.Errorf("rejected narrate must be skipped:\n%s", out)
-	}
-	if !strings.Contains(out, "[掷骰] 掷出57") || strings.Contains(out, "tool_result") {
-		t.Errorf("dice body should be unwrapped:\n%s", out)
-	}
 	if turnClosesBeat(unit) {
 		t.Error("a rejected narrate must not close the beat")
 	}

@@ -111,10 +111,8 @@ const (
 	ToolWhisper                ToolCallType = "whisper"                   // NOTE: 向单个调查员发送仅其可见的私密密讯,不交出发言权
 	// NOTE: ToolLegacyResponse 是 narrate 的旧名，只用于读懂老会话已归档的 Director 历史，不在工具列表里。
 	ToolLegacyResponse ToolCallType = "response"
-	// NOTE: ToolLegacyActNPC 是已删除的 act_npc，只用于渲染老会话归档历史的总结，不注册、不暴露。
-	ToolLegacyActNPC ToolCallType = "act_npc"
-	ToolAskPlayers   ToolCallType = "ask_players" // 点名调查员并交出发言权,结束本周期
-	ToolReport       ToolCallType = "report"      // 向管理系统自首
+	ToolAskPlayers     ToolCallType = "ask_players" // 点名调查员并交出发言权,结束本周期
+	ToolReport         ToolCallType = "report"      // 向管理系统自首
 
 	ToolStartCombat ToolCallType = "start_combat" // 开始一场战斗,建立DEX行动顺序
 	ToolCombatAct   ToolCallType = "combat_act"   // 结算战斗轮中一名参战者的行动

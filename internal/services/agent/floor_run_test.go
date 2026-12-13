@@ -17,20 +17,14 @@ import (
 )
 
 // scriptedDirectorProvider 按轮次调用 script 生成响应，并记录每次调用收到的 msgs。
-// summaryReply 非空时 Chat（总结调用）返回它并记录输入；为空时返回空串，总结会因缺少 <summary> 块而失败。
 type scriptedDirectorProvider struct {
-	mu           sync.Mutex
-	calls        [][]llm.ChatMessage
-	summaryCalls [][]llm.ChatMessage
-	summaryReply string
-	script       func(n int, msgs []llm.ChatMessage) (llm.ToolChatResult, error)
+	mu     sync.Mutex
+	calls  [][]llm.ChatMessage
+	script func(n int, msgs []llm.ChatMessage) (llm.ToolChatResult, error)
 }
 
-func (p *scriptedDirectorProvider) Chat(_ context.Context, _ string, msgs []llm.ChatMessage) (string, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.summaryCalls = append(p.summaryCalls, append([]llm.ChatMessage(nil), msgs...))
-	return p.summaryReply, nil
+func (p *scriptedDirectorProvider) Chat(context.Context, string, []llm.ChatMessage) (string, error) {
+	return "", errors.New("scriptedDirectorProvider: Chat not supported")
 }
 
 func (p *scriptedDirectorProvider) ChatStream(context.Context, string, []llm.ChatMessage, []llm.ToolDefinition) (<-chan string, <-chan error, error) {
@@ -597,29 +591,16 @@ func TestFloor_MidFloorCompactContinuesSameFloor(t *testing.T) {
 	newFloorSession(t, sid)
 	seedFloorHistory(sid, 3)
 
-	prov := &scriptedDirectorProvider{summaryReply: "<summary>旧周期的摘要</summary>"}
-	prov.script = func(n int, _ []llm.ChatMessage) (llm.ToolChatResult, error) {
-		switch n {
-		case 1: // 第一次调用就报告上下文已满，且这一轮没有玩家可见消息
-			return llm.ToolChatResult{
-				ToolCalls: []llm.ToolCall{floorCall("h1", "hint", map[string]any{"hint": "备注1"})},
-				Usage:     llm.Usage{PromptTokens: 5_000},
-			}, nil
-		case 2:
-			return llm.ToolChatResult{
-				ToolCalls: []llm.ToolCall{floorCall("r1", "narrate", map[string]any{"reply": "总结之后的回复。"})},
-				Usage:     llm.Usage{PromptTokens: 100},
-			}, nil
-		default:
-			return llm.ToolChatResult{
-				ToolCalls: []llm.ToolCall{floorCall("a1", "ask_players", map[string]any{"targets": []string{"甲"}, "question": "你怎么做？"})},
-				Usage:     llm.Usage{PromptTokens: 100},
-			}, nil
-		}
-	}
+	// NOTE: 开局按字符估算低于阈值，第一次工具调用才恰好达到阈值，确保走周期中压缩。
+	prov := &sequentialFakeProvider{toolResponses: []llm.ToolChatResult{
+		{ToolCalls: []llm.ToolCall{floorCall("h1", "hint", map[string]any{"hint": "备注1"})}, Usage: llm.Usage{PromptTokens: 80_000}},
+		{Content: "<summary>旧周期的摘要</summary>"},
+		{ToolCalls: []llm.ToolCall{floorCall("r1", "narrate", map[string]any{"reply": "总结之后的回复。"})}, Usage: llm.Usage{PromptTokens: 100}},
+		toolRound(floorCall("a1", "ask_players", map[string]any{"targets": []string{"甲"}, "question": "你怎么做？"})),
+	}}
 	sessionAgents.Store(uint(sid), map[models.AgentRole]agentHandle{
-		models.AgentRoleDirector:  {provider: prov, config: &models.AgentConfig{Role: models.AgentRoleDirector, IsActive: true, ContextWindow: 20_000}, enabled: true},
-		models.AgentRoleDramaturg: {enabled: false},
+		models.AgentRoleDirector:  {provider: prov, config: &models.AgentConfig{Role: models.AgentRoleDirector, IsActive: true, ContextWindow: 100_000}, enabled: true},
+		models.AgentRoleDramaturg: {provider: prov, enabled: true},
 	})
 	t.Cleanup(func() { deleteCachedAgents(sid) })
 
@@ -631,22 +612,18 @@ func TestFloor_MidFloorCompactContinuesSameFloor(t *testing.T) {
 	if out.Stop != StopNone || out.Ask == nil {
 		t.Fatalf("周期应以 ask 自然结束, got Stop=%q Ask=%+v", out.Stop, out.Ask)
 	}
-	if got := prov.callCount(); got != 3 {
-		t.Fatalf("provider 调用次数 = %d, want 3(总结之后继续同一个周期)", got)
+	if got := len(prov.recordedMessages); got != 4 {
+		t.Fatalf("provider 调用次数 = %d, want 4(含一次总结)", got)
 	}
-	if len(prov.summaryCalls) != 1 {
-		t.Fatalf("总结应只调用一次, got %d", len(prov.summaryCalls))
-	}
-	if in := prov.summaryCalls[0][1].Content; !strings.Contains(in, "旧回复1") || strings.Contains(in, "备注1") {
-		t.Errorf("总结输入应含旧周期、不含本周期:\n%s", in)
-	}
+	first := prov.recordedMessages[0]
+	assertDirectorSummaryPrefix(t, prov, 1, first[:len(first)-2])
 	if out.Messages != 2 {
 		t.Errorf("Messages = %d, want 2(narrate + ask)", out.Messages)
 	}
 
 	// 总结发生在第 1 轮之后：第 2、3 次调用收到的 msgs 以 head + 总结开头，且仍含本周期的 opening 和备注轮。
-	for _, idx := range []int{1, 2} {
-		sent := prov.calls[idx]
+	for _, idx := range []int{2, 3} {
+		sent := prov.recordedMessages[idx]
 		const headLen = 3
 		if len(sent) <= headLen || !strings.HasPrefix(sent[headLen].Content, "<story_so_far") {
 			t.Fatalf("第 %d 次调用 head 之后应紧跟总结: %+v", idx+1, sent[:min(len(sent), headLen+1)])

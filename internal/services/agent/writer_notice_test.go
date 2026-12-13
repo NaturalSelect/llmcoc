@@ -1,5 +1,5 @@
 // NOTE: writer_notice_test.go 覆盖 write 不阻塞 Director 之后的正文投递：提醒的渲染与解析、水位随单元落库、
-// 旧会话的一次性回填、周期中与周期之间的投递、Writer 的缺口提醒，以及总结里的 [正文]。
+// 旧会话的一次性回填、周期中与周期之间的投递、Writer 的缺口提醒，以及总结里的正文。
 package agent
 
 import (
@@ -369,8 +369,7 @@ func TestRunWriterStream_AddsGapReminderForEarlierFinishedWriters(t *testing.T) 
 	}
 }
 
-// NOTE: 总结按提醒里的正文输出 [正文]，失败的输出 [正文失败]；旧会话回填进 tool 结果的正文仍然走原来的分支。
-func TestRenderFloorsForSummary_IncludesWriterNotices(t *testing.T) {
+func TestDirectorSummary_KeepsWriterNotices(t *testing.T) {
 	notice := renderWriterNotice([]writerNotice{
 		{MessageID: 5, CallID: "c1", Status: models.MessageStatusDone, Text: "他推开了门。"},
 		{MessageID: 6, CallID: "c2", Status: models.MessageStatusFailed, Text: writerFailedNote},
@@ -386,14 +385,9 @@ func TestRenderFloorsForSummary_IncludesWriterNotices(t *testing.T) {
 			{Role: "tool", ToolCallID: "c3", Content: "已发布"},
 		},
 	}}
-	got := renderFloorsForSummary(turns)
-	for _, want := range []string{"[正文] 他推开了门。", "[正文失败] " + writerFailedNote, "[叙事方向] - 推门", "[KP回复] 门开了"} {
-		if !strings.Contains(got, want) {
-			t.Errorf("summary input missing %q:\n%s", want, got)
-		}
-	}
-	if strings.Contains(got, "system-reminder") {
-		t.Errorf("the raw reminder markup must not leak into the summary input:\n%s", got)
+	got := directorSummaryFormat.messages(&ContextManager{}, turns)
+	if len(got) != len(turns[0].Messages)+1 || !msgsEqualIgnoringBreakpoint(got[:len(got)-1], flattenTranscriptTurns(turns)) {
+		t.Error("总结前缀应原样保留成功和失败的 Writer 提醒及其前后的工具调用")
 	}
 	if !turnClosesBeat(turns[0]) {
 		t.Error("a reminder inside the unit must not change where a beat closes")
