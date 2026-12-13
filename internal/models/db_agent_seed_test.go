@@ -305,6 +305,37 @@ func TestSeedDefaultSiteSettings_SeedsLawyerSimilarityWithoutOverwriting(t *test
 	}
 }
 
+func TestSeedDefaultSiteSettings_RelationJournalLimits(t *testing.T) {
+	db := openSeedTestDB(t)
+	if err := db.AutoMigrate(&SiteSetting{}); err != nil {
+		t.Fatal(err)
+	}
+	defaults := DefaultRelationJournalLimits()
+	if got := LoadRelationJournalLimits(); got != defaults {
+		t.Fatalf("缺失设置时未沿用默认阈值：%+v", got)
+	}
+	seedDefaultSiteSettings()
+	if got := GetSiteSetting(RelationJournalLimitsKey, ""); got != defaults.SettingValue() {
+		t.Fatalf("未播种关系历史设置：%s", got)
+	}
+	custom := defaults
+	custom.EntryLimit = 12
+	if err := SetSiteSetting(RelationJournalLimitsKey, custom.SettingValue()); err != nil {
+		t.Fatal(err)
+	}
+	seedDefaultSiteSettings()
+	if got := LoadRelationJournalLimits(); got != custom {
+		t.Fatalf("重新播种覆盖了自定义阈值：%+v", got)
+	}
+	custom.KeepRecent = 13
+	if err := SetSiteSetting(RelationJournalLimitsKey, custom.SettingValue()); err != nil {
+		t.Fatal(err)
+	}
+	if got := LoadRelationJournalLimits(); got != defaults {
+		t.Fatalf("非法配置应整体回落：%+v", got)
+	}
+}
+
 func TestSeedDefaultSiteSettings_MaxConsecutiveEmptyRounds(t *testing.T) {
 	db := openSeedTestDB(t)
 	if err := db.AutoMigrate(&SiteSetting{}); err != nil {

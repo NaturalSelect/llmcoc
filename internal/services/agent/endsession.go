@@ -205,7 +205,7 @@ func settleSession(ctx context.Context, session *models.GameSession, messages []
 			evolved = evolveBackstories(ctx, archive, session, companionID)
 		}()
 	}
-	relationUpdates := (relationWriter{archive, session}).prepareUpdates(ctx, subjects)
+	relationUpdates := prepareRelationUpdates(ctx, archive, session, subjects)
 	wg.Wait()
 
 	settlementByChar := make(map[string]PlayerSettlement, len(settlement))

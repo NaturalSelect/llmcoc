@@ -120,7 +120,7 @@ func TestRelationUpdatesPrivateFailureKeepsPublicAndPreviousDiary(t *testing.T) 
 	card.NPCDiaries.Data = map[string]models.RelationJournal{"海伦": {Summary: "旧日记"}}
 	session := makeTestSession(5, 1, card)
 	fake := archiveFake(`{"records":[{"id":1,"entry":"共同经历"}]}`, `invalid`)
-	updates := (relationWriter{testArchive(fake), session}).prepareUpdates(t.Context(), relationSubjects(session, 0))
+	updates := prepareRelationUpdates(t.Context(), testArchive(fake), session, relationSubjects(session, 0))
 	applyRelationUpdates(&session.Players[0], updates[card.ID])
 	got := session.Players[0].CharacterCard
 	r := got.SocialRelations.Data[0]
@@ -129,11 +129,60 @@ func TestRelationUpdatesPrivateFailureKeepsPublicAndPreviousDiary(t *testing.T) 
 	}
 }
 
+func TestRelationJournalUsesSiteLimits(t *testing.T) {
+	initSiteSettingTestDB(t)
+	if err := models.DB.AutoMigrate(&models.SessionNPC{}); err != nil {
+		t.Fatal(err)
+	}
+	limits := models.RelationJournalLimits{
+		EntryLimit: 2, KeepRecent: 1,
+		Note:    models.JournalTextLimit{Target: 1, Max: 2},
+		Entry:   models.JournalTextLimit{Target: 3, Max: 4},
+		Summary: models.JournalTextLimit{Target: 5, Max: 6},
+		Draft:   models.JournalTextLimit{Target: 7, Max: 8},
+	}
+	card := models.CharacterCard{ID: 7, Name: "甲"}
+	card.Stats.Data.HP = 5
+	old := models.RelationJournal{Entries: []models.RelationEntry{{SessionID: 1, Text: "早期"}, {SessionID: 2, Text: "后来"}}}
+	card.SocialRelations.Data = []models.SocialRelation{{Name: "海伦", Journal: &old}, {Name: "乙"}}
+	card.NPCDiaries.Data = map[string]models.RelationJournal{"海伦": old}
+	session := makeTestSession(3, 1, card)
+	fake := archiveFake(
+		`{"records":[{"card_id":7,"npc_name":"海伦","entry":"一二三四五六七八"},{"card_id":7,"npc_name":"乙","entry":"一二三四五六七八九"}]}`,
+		`{"records":[{"id":1,"note":"超长了","entry":"新的经历"},{"id":2,"entry":"这条过长了"}]}`,
+		`{"records":[{"id":1,"entry":"新的私记"}]}`,
+		`{"summary":"一二三四五六"}`, `{"summary":"一二三四五六七"}`,
+	)
+	a := testArchive(fake)
+	a.players = session.Players
+	if err := models.SetSiteSetting(models.RelationJournalLimitsKey, limits.SettingValue()); err != nil {
+		t.Fatal(err)
+	}
+	a.extractDiaries(t.Context(), a.prefix)
+	if drafts := a.drafts[7]; len(drafts) != 1 || drafts["海伦"] != "一二三四五六七八" {
+		t.Fatalf("草稿未使用配置的字符上限：%v", drafts)
+	}
+	updates := prepareRelationUpdates(t.Context(), a, session, relationSubjects(session, 0))[7]
+	u := updates["海伦"]
+	if len(updates) != 1 || u.Note != "" || u.Journal == nil || u.Journal.Summary != "一二三四五六" || len(u.Journal.Entries) != 1 || u.Journal.Entries[0].Text != "新的经历" {
+		t.Fatalf("公开关系未按阈值过滤或压缩：%+v", updates)
+	}
+	if u.Diary == nil || u.Diary.Summary != "" || len(u.Diary.Entries) != 3 || u.Diary.Entries[2].Text != "新的私记" {
+		t.Fatalf("私记摘要超长应保留全部原文：%+v", u.Diary)
+	}
+	for i, prompt := range []string{fmt.Sprintf(extractDiaryPrompt, 7), fmt.Sprintf(relationJournalPrompt, 1, 3), fmt.Sprintf(npcDiaryPrompt, 3), fmt.Sprintf(journalCompactPrompt, 5), fmt.Sprintf(journalCompactPrompt, 5)} {
+		assertArchivePrefix(t, fake, i, a.prefix)
+		if !strings.Contains(fake.recordedMessages[i][len(a.prefix)].Content, prompt) {
+			t.Fatalf("请求 %d 的末尾指令没有使用目标字数", i)
+		}
+	}
+}
+
 func TestRelationJournalCompaction(t *testing.T) {
 	fake := archiveFake(`{"summary":"新摘要"}`, `{"summary":" "}`, `invalid`)
-	w := relationWriter{testArchive(fake), &models.GameSession{}}
+	w := relationWriter{testArchive(fake), &models.GameSession{}, models.DefaultRelationJournalLimits()}
 	journal := &models.RelationJournal{Summary: "旧摘要"}
-	for i := 1; i <= journalEntryLimit; i++ {
+	for i := 1; i <= w.limits.EntryLimit; i++ {
 		w.session.ID = uint(i)
 		journal = w.appendEntry(t.Context(), journal, fmt.Sprintf("往事%d", i))
 	}
@@ -142,7 +191,7 @@ func TestRelationJournalCompaction(t *testing.T) {
 	}
 	w.session.ID++
 	got := w.appendEntry(t.Context(), journal, "新经历")
-	if got.Summary != "新摘要" || len(got.Entries) != journalKeepRecent || got.Entries[0].Text != "往事7" || got.Entries[1].Text != "往事8" || got.Entries[2].Text != "新经历" {
+	if got.Summary != "新摘要" || len(got.Entries) != w.limits.KeepRecent || got.Entries[0].Text != "往事7" || got.Entries[1].Text != "往事8" || got.Entries[2].Text != "新经历" {
 		t.Fatalf("未保留最近原文：%+v", got)
 	}
 	assertArchivePrefix(t, fake, 0, w.prefix)
@@ -152,7 +201,7 @@ func TestRelationJournalCompaction(t *testing.T) {
 	}
 	for range 2 {
 		got = w.appendEntry(t.Context(), journal, "新经历")
-		if got.Summary != "旧摘要" || len(got.Entries) != journalEntryLimit+1 || !slices.Equal(got.Entries[:journalEntryLimit], journal.Entries) || got.Entries[journalEntryLimit].Text != "新经历" {
+		if got.Summary != "旧摘要" || len(got.Entries) != w.limits.EntryLimit+1 || !slices.Equal(got.Entries[:w.limits.EntryLimit], journal.Entries) || got.Entries[w.limits.EntryLimit].Text != "新经历" {
 			t.Fatalf("压缩失败丢失了原文：%+v", got)
 		}
 	}

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/llmcoc/server/internal/models"
 	"github.com/llmcoc/server/internal/services/llm"
@@ -127,7 +126,7 @@ func (a directorArchive) generate(ctx context.Context, prompt string, material a
 }
 
 const extractDiaryPrompt = `将本段即将压缩的历史整理为本局 NPC 私人日记草稿。只看旧 <story_so_far> 之后真正发生的互动；旧摘要、候选关系、玩家意图、被拒绝的调用和计划都不是新事件。
-按调查员 card_id 与人物或组织全名分别记录，优先沿用 relations 中的原名。以 NPC 的第一人称记录亲历的关键交集、动机、态度变化、秘密、恩怨与未履行的承诺；区分已知与猜测，不串用其他人的记忆。将该对象的旧草稿 drafts 融入更新后的完整草稿，限 300 字。没有新互动的不返回。只输出 {"records":[{"card_id":1,"npc_name":"全名","entry":"合并后的本局私记"}]}，无更新返回空数组。`
+按调查员 card_id 与人物或组织全名分别记录，优先沿用 relations 中的原名。以 NPC 的第一人称记录亲历的关键交集、动机、态度变化、秘密、恩怨与未履行的承诺；区分已知与猜测，不串用其他人的记忆。将该对象的旧草稿 drafts 融入更新后的完整草稿，限 %d 字。没有新互动的不返回。只输出 {"records":[{"card_id":1,"npc_name":"全名","entry":"合并后的本局私记"}]}，无更新返回空数组。`
 
 func (a *directorArchive) extractDiaries(ctx context.Context, prefix []llm.ChatMessage) {
 	type investigator struct {
@@ -159,13 +158,14 @@ func (a *directorArchive) extractDiaries(ctx context.Context, prefix []llm.ChatM
 	}
 	request := *a
 	request.prefix = prefix
-	if err := request.generate(ctx, extractDiaryPrompt, subjects, &out); err != nil {
+	limit := models.LoadRelationJournalLimits().Draft
+	if err := request.generate(ctx, fmt.Sprintf(extractDiaryPrompt, limit.Target), subjects, &out); err != nil {
 		alog.Warn("NPC diary extraction skipped", "cache_key", a.cacheKey, "err", err)
 		return
 	}
 	for _, r := range out.Records {
 		r.Entry = strings.TrimSpace(r.Entry)
-		if !valid[r.CardID] || strings.TrimSpace(r.Name) == "" || r.Entry == "" || utf8.RuneCountInString(r.Entry) > 400 {
+		if !valid[r.CardID] || strings.TrimSpace(r.Name) == "" || r.Entry == "" || limit.TooLong(r.Entry) {
 			continue
 		}
 		if a.drafts == nil {

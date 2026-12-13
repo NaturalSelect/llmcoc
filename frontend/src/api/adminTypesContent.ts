@@ -127,6 +127,20 @@ export interface SiteSettingRow {
   value: string
 }
 
+interface JournalTextLimit {
+  target: number
+  max: number
+}
+
+export interface RelationJournalLimits {
+  entry_limit: number
+  keep_recent: number
+  note: JournalTextLimit
+  entry: JournalTextLimit
+  summary: JournalTextLimit
+  draft: JournalTextLimit
+}
+
 export interface SiteSettings {
   require_invite_code: boolean
   allow_nsfw: boolean
@@ -142,6 +156,7 @@ export interface SiteSettings {
   end_session_cost: number
   session_retention_days: number
   max_consecutive_empty_rounds: number
+  relation_journal_limits: RelationJournalLimits
   balance_rules: string
   lawyer_cache_min_similarity: number
   input_guard_block_threshold: number

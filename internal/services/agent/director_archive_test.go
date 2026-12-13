@@ -33,7 +33,7 @@ func assertDiaryPrefix(t *testing.T, p *sequentialFakeProvider, summary int) {
 	t.Helper()
 	msgs := p.recordedMessages[summary]
 	assertArchivePrefix(t, p, summary+1, msgs[:len(msgs)-1])
-	if !strings.Contains(p.recordedMessages[summary+1][len(msgs)-1].Content, extractDiaryPrompt) {
+	if !strings.Contains(p.recordedMessages[summary+1][len(msgs)-1].Content, fmt.Sprintf(extractDiaryPrompt, models.DefaultRelationJournalLimits().Draft.Target)) {
 		t.Fatal("压缩后的请求未提取日记")
 	}
 }

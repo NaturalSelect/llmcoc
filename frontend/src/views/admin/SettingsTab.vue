@@ -6,6 +6,7 @@ import InputGuardThresholdCard from '@/components/admin/settings/InputGuardThres
 import InviteCodesCard from '@/components/admin/settings/InviteCodesCard.vue'
 import LawyerSimilarityCard from '@/components/admin/settings/LawyerSimilarityCard.vue'
 import NSFWRouteThresholdCard from '@/components/admin/settings/NSFWRouteThresholdCard.vue'
+import RelationJournalCard from '@/components/admin/settings/RelationJournalCard.vue'
 import SessionMaintenanceCard from '@/components/admin/settings/SessionMaintenanceCard.vue'
 import SiteToggleCard from '@/components/admin/settings/SiteToggleCard.vue'
 import { useSiteSettings } from '@/components/admin/settings/useSiteSettings'
@@ -24,6 +25,7 @@ const {
   saveInputGuardThreshold,
   setNSFWRouteThreshold,
   saveNSFWRouteThreshold,
+  saveJournalLimits,
   saveBalanceRules,
   endAllSessions,
 } = useSiteSettings()
@@ -39,6 +41,7 @@ onMounted(() => run(load))
     <LawyerSimilarityCard :settings="settings" @set="setSimilarity" @save="saveSimilarity" />
     <InputGuardThresholdCard :settings="settings" @set="setInputGuardThreshold" @save="saveInputGuardThreshold" />
     <NSFWRouteThresholdCard :settings="settings" @set="setNSFWRouteThreshold" @save="saveNSFWRouteThreshold" />
+    <RelationJournalCard v-model="settings.relation_journal_limits" @save="saveJournalLimits" />
     <BalanceRulesCard v-model="settings.balance_rules" @save="saveBalanceRules" />
     <InviteCodesCard />
   </div>

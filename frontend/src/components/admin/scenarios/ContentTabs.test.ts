@@ -118,6 +118,48 @@ describe('SettingsTab', () => {
     expect(calls.at(-1)).toMatchObject({ method: 'PUT', url: '/api/admin/config/settings/max_consecutive_empty_rounds', body: { value: '5' } })
   })
 
+  test('关系历史：回填设置，拦截冲突的条数与字数，整组保存', async () => {
+    const key = 'relation_journal_limits'
+    const limits = {
+      entry_limit: 12, keep_recent: 5,
+      note: { target: 60, max: 80 }, entry: { target: 200, max: 300 },
+      summary: { target: 400, max: 500 }, draft: { target: 300, max: 400 },
+    }
+    const url = `/api/admin/config/settings/${key}`
+    const calls = stubApi({
+      ...routes,
+      'GET /api/admin/config/settings': [{ key, value: JSON.stringify(limits) }],
+      [`PUT ${url}`]: {},
+    })
+    const wrapper = mount(SettingsTab)
+    await flushPromises()
+    const before = calls.length
+    const threshold = wrapper.get('#journal-entry-limit')
+    const keep = wrapper.get('#journal-keep-recent')
+    const draft = wrapper.get('input[aria-label="本局日记草稿目标字数"]')
+    const save = buttonByText(wrapper, '保存关系历史设置')
+    expect((threshold.element as HTMLInputElement).value).toBe('12')
+    expect((keep.element as HTMLInputElement).value).toBe('5')
+    await threshold.setValue('4')
+    await save.trigger('click')
+    expect(ui.toasts.at(-1)?.message).toContain('保留条数')
+    await keep.setValue('2')
+    for (const value of ['', '0', '1.5', '401']) {
+      await draft.setValue(value)
+      await save.trigger('click')
+      expect(calls.length).toBe(before)
+      expect(ui.toasts.at(-1)?.type).toBe('error')
+    }
+    await draft.setValue('350')
+    await save.trigger('click')
+    await flushPromises()
+    expect(calls.slice(before)).toStrictEqual([{
+      method: 'PUT', url,
+      body: { value: JSON.stringify({ ...limits, entry_limit: 4, keep_recent: 2, draft: { target: 350, max: 400 } }) },
+    }])
+    expect(ui.toasts.at(-1)?.type).toBe('success')
+  })
+
   test('Lawyer 缓存相似度阈值：缺省回填 0.3；越界在前端拦下，合法值 PUT 字符串', async () => {
     const calls = stubApi(routes)
     const wrapper = mount(SettingsTab)

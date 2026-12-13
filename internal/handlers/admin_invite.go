@@ -78,6 +78,14 @@ func AdminUpdateSiteSetting(c *gin.Context) {
 		}
 		body.Value = strings.TrimSpace(body.Value)
 	}
+	if key == models.RelationJournalLimitsKey {
+		limits, err := models.ParseRelationJournalLimits(body.Value)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		body.Value = limits.SettingValue()
+	}
 	if key == "max_consecutive_empty_rounds" {
 		v, err := strconv.Atoi(strings.TrimSpace(body.Value))
 		if err != nil || v <= 0 {

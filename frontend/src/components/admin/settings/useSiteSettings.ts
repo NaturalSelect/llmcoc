@@ -8,9 +8,9 @@ import {
   BALANCE_RULES_MAX,
   type CostKey,
   costValueToSubmit,
-  DEFAULT_SITE_SETTINGS,
   INPUT_GUARD_THRESHOLD_MAX,
   inputGuardThresholdToSubmit,
+  journalLimitsError,
   LAWYER_SIMILARITY_MAX,
   LAWYER_SIMILARITY_MIN,
   parseSiteSettings,
@@ -23,7 +23,7 @@ export type ToggleKey = 'require_invite_code' | 'allow_nsfw'
 // NOTE: 站点设置的状态与全部写操作；toast 文案、校验顺序、接口路径均与旧 admin.js 保持一致
 export function useSiteSettings() {
   const ui = useUiStore()
-  const settings = reactive<SiteSettings>({ ...DEFAULT_SITE_SETTINGS })
+  const settings = reactive<SiteSettings>(parseSiteSettings([]))
 
   async function load(): Promise<void> {
     const rows = (await api<SiteSettingRow[]>('GET', '/api/admin/config/settings')) || []
@@ -122,6 +122,21 @@ export function useSiteSettings() {
     }
   }
 
+  async function saveJournalLimits(): Promise<void> {
+    const limits = settings.relation_journal_limits
+    const error = journalLimitsError(limits)
+    if (error) {
+      ui.toast(error, 'error')
+      return
+    }
+    try {
+      await put('relation_journal_limits', JSON.stringify(limits))
+      ui.toast('关系历史设置已保存')
+    } catch (e) {
+      ui.toast(errMsg(e), 'error')
+    }
+  }
+
   async function saveBalanceRules(): Promise<void> {
     const val = settings.balance_rules || ''
     if (balanceRulesLength(val) > BALANCE_RULES_MAX) {
@@ -163,6 +178,7 @@ export function useSiteSettings() {
     saveInputGuardThreshold,
     setNSFWRouteThreshold,
     saveNSFWRouteThreshold,
+    saveJournalLimits,
     saveBalanceRules,
     endAllSessions,
   }

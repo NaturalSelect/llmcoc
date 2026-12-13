@@ -180,6 +180,7 @@ func seedDefaultSiteSettings() {
 		"end_session_cost":           "200",
 		"sanatorium_cost":            "50",
 
+		RelationJournalLimitsKey:       DefaultRelationJournalLimits().SettingValue(),
 		"max_consecutive_empty_rounds": strconv.Itoa(DefaultMaxConsecutiveEmptyRounds),
 		"max_character_drafts":         "3",
 		// NOTE: 全局 NSFW 总开关（区别于房间级 enable_nsfw）；默认允许，保持升级前后行为一致。

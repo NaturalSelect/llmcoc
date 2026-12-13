@@ -1,4 +1,4 @@
-import type { SiteSettingRow, SiteSettings } from '@/api/adminTypesContent'
+import type { RelationJournalLimits, SiteSettingRow, SiteSettings } from '@/api/adminTypesContent'
 
 export const BALANCE_RULES_MAX = 2000
 
@@ -32,6 +32,13 @@ export const COST_FIELDS = [
 
 export type CostKey = (typeof COST_FIELDS)[number]['key']
 
+export const JOURNAL_TEXT_FIELDS = [
+  { key: 'note', label: '关系近况' },
+  { key: 'entry', label: '单条经历或日记' },
+  { key: 'summary', label: '旧历史摘要' },
+  { key: 'draft', label: '本局日记草稿' },
+] as const
+
 export const DEFAULT_SITE_SETTINGS: SiteSettings = {
   require_invite_code: false,
   allow_nsfw: true,
@@ -47,6 +54,14 @@ export const DEFAULT_SITE_SETTINGS: SiteSettings = {
   end_session_cost: 200,
   session_retention_days: 30,
   max_consecutive_empty_rounds: 3,
+  relation_journal_limits: {
+    entry_limit: 8,
+    keep_recent: 3,
+    note: { target: 60, max: 80 },
+    entry: { target: 200, max: 300 },
+    summary: { target: 400, max: 500 },
+    draft: { target: 300, max: 400 },
+  },
   balance_rules: '',
   lawyer_cache_min_similarity: LAWYER_SIMILARITY_DEFAULT,
   input_guard_block_threshold: INPUT_GUARD_THRESHOLD_DEFAULT,
@@ -77,6 +92,29 @@ export function positiveInteger(raw: unknown): number | null {
   return Number.isSafeInteger(n) && n > 0 ? n : null
 }
 
+export function journalLimitsError(limits: RelationJournalLimits): string | null {
+  const positive = (n: number) => Number.isSafeInteger(n) && n > 0
+  if (!limits || !positive(limits.entry_limit) || !positive(limits.keep_recent)) return '条数必须是正整数'
+  if (limits.keep_recent > limits.entry_limit) return '保留条数不能超过压缩阈值'
+  for (const { key, label } of JOURNAL_TEXT_FIELDS) {
+    const limit = limits[key]
+    if (!limit || !positive(limit.target) || !positive(limit.max)) return `${label}的字数必须是正整数`
+    if (limit.target > limit.max) return `${label}的目标字数不能超过接收上限`
+  }
+  return null
+}
+
+function parseJournalLimits(raw: string | undefined): RelationJournalLimits {
+  const defaults = structuredClone(DEFAULT_SITE_SETTINGS.relation_journal_limits)
+  if (!raw) return defaults
+  try {
+    const limits: RelationJournalLimits = JSON.parse(raw)
+    return journalLimitsError(limits) ? defaults : limits
+  } catch {
+    return defaults
+  }
+}
+
 export function parseSiteSettings(rows: SiteSettingRow[] | null | undefined): SiteSettings {
   const map: Record<string, string> = {}
   for (const r of rows || []) map[r.key] = r.value
@@ -97,6 +135,7 @@ export function parseSiteSettings(rows: SiteSettingRow[] | null | undefined): Si
     end_session_cost: intOr(map.end_session_cost, d.end_session_cost),
     session_retention_days: intOr(map.session_retention_days, d.session_retention_days),
     max_consecutive_empty_rounds: positiveInteger(map.max_consecutive_empty_rounds) ?? d.max_consecutive_empty_rounds,
+    relation_journal_limits: parseJournalLimits(map.relation_journal_limits),
     balance_rules: map.balance_rules !== undefined ? map.balance_rules : '',
     lawyer_cache_min_similarity: similarityOr(map.lawyer_cache_min_similarity, d.lawyer_cache_min_similarity),
     input_guard_block_threshold: thresholdOr(map.input_guard_block_threshold, d.input_guard_block_threshold),

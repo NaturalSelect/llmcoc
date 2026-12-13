@@ -19,6 +19,44 @@ func adminSettingsRouter() *gin.Engine {
 	return r
 }
 
+func TestAdminUpdateSiteSetting_RelationJournalLimits(t *testing.T) {
+	initTestDB(t)
+	r := adminSettingsRouter()
+	put := func(raw string, want int) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, jsonReq("PUT", "/admin/config/settings/"+models.RelationJournalLimitsKey, map[string]string{"value": raw}))
+		if w.Code != want {
+			t.Fatalf("%s: got %d, want %d: %s", raw, w.Code, want, w.Body.String())
+		}
+	}
+	limits := models.DefaultRelationJournalLimits()
+	limits.EntryLimit, limits.KeepRecent = 2, 2
+	limits.Entry.Target = limits.Entry.Max
+	put(limits.SettingValue(), http.StatusOK)
+	for _, invalid := range []string{
+		`{`, `{}`, `{"entry_limit":1,"keep_recent":1}`,
+		strings.Replace(limits.SettingValue(), `"entry_limit":2`, `"entry_limit":1.5`, 1),
+	} {
+		put(invalid, http.StatusBadRequest)
+	}
+	for _, change := range []func(*models.RelationJournalLimits){
+		func(l *models.RelationJournalLimits) { l.KeepRecent = 0 },
+		func(l *models.RelationJournalLimits) { l.EntryLimit = 1 },
+		func(l *models.RelationJournalLimits) { l.Note.Target = -1 },
+		func(l *models.RelationJournalLimits) { l.Entry.Target++ },
+		func(l *models.RelationJournalLimits) { l.Draft.Max = 0 },
+		func(l *models.RelationJournalLimits) { l.Summary.Max = l.Summary.Target - 1 },
+	} {
+		invalid := limits
+		change(&invalid)
+		put(invalid.SettingValue(), http.StatusBadRequest)
+	}
+	if got := models.LoadRelationJournalLimits(); got != limits {
+		t.Fatalf("非法更新不应覆盖已保存的阈值：%+v", got)
+	}
+}
+
 func TestAdminUpdateSiteSetting_MaxConsecutiveEmptyRounds(t *testing.T) {
 	initTestDB(t)
 	r := adminSettingsRouter()

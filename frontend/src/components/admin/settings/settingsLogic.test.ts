@@ -53,6 +53,26 @@ describe('parseSiteSettings', () => {
     }
   })
 
+  test('关系历史设置整组回填，缺项、非法值或冲突时回落到独立的默认值', () => {
+    const key = 'relation_journal_limits'
+    const parse = (value: string) => parseSiteSettings([{ key, value }])[key]
+    const defaults = DEFAULT_SITE_SETTINGS[key]
+    const custom = { ...defaults, entry_limit: 10, keep_recent: 4, summary: { target: 600, max: 750 } }
+    expect(parse(JSON.stringify(custom))).toStrictEqual(custom)
+    for (const value of [
+      '{', 'null', '{}',
+      JSON.stringify({ ...custom, note: undefined }),
+      JSON.stringify({ ...custom, keep_recent: 11 }),
+      JSON.stringify({ ...custom, entry_limit: '12' }),
+      JSON.stringify({ ...custom, entry: { target: 3.5, max: 5 } }),
+      JSON.stringify({ ...custom, draft: { target: 500, max: 400 } }),
+    ]) {
+      expect(parse(value)).toStrictEqual(defaults)
+    }
+    parseSiteSettings([])[key].entry.target = 999
+    expect(parseSiteSettings([])[key].entry.target).toBe(200)
+  })
+
   test('balance_rules 缺失为空串，存在则原样保留', () => {
     expect(parseSiteSettings([]).balance_rules).toBe('')
     expect(parseSiteSettings([{ key: 'balance_rules', value: '规则一\n规则二' }]).balance_rules).toBe('规则一\n规则二')
