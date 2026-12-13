@@ -4,6 +4,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { nextTick } from 'vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
+import type { SocialRelation } from '@/api/characterTypes'
 import ConfirmHost from '@/components/base/ConfirmHost.vue'
 import DashboardView from '@/views/DashboardView.vue'
 import { useAuthStore } from '@/stores/auth'
@@ -56,6 +57,16 @@ const chips = (title: string) => [...section(title).querySelectorAll('li')].map(
 const chipButtons = (title: string, index: number) => [...section(title).querySelectorAll('li')[index]!.querySelectorAll('button')].slice(1) as HTMLButtonElement[]
 
 let wrapper: VueWrapper
+
+async function openRelations(relations: SocialRelation[]) {
+  routes['GET /api/characters/1'] = () => ({ ...alive, social_relations: relations })
+  wrapper = mountDashboard()
+  await flushPromises()
+  button('艾米')!.click()
+  await flushPromises()
+  calls = []
+  return section('社会关系')
+}
 
 beforeEach(() => {
   setActivePinia(createPinia())
@@ -309,6 +320,84 @@ describe('DashboardView', () => {
     await flushPromises()
     expect(document.body.querySelector('[role="tooltip"]')).toBeNull()
     expect(section('装备栏').querySelector('li button')!.getAttribute('aria-pressed')).toBe('false')
+  })
+
+  test('社会关系：共同经历独立展开，摘要与原文分开，按结团顺序显示剧中时间和多行文本', async () => {
+    const list = await openRelations([
+      {
+        name: '海伦', relationship: '同事', note: '互相信任\n仍有分歧',
+        journal: {
+          summary: '报社相识\n一同采访',
+          entries: [
+            { session_id: 18, game_time: '1925-04-03T05:06', text: '在码头重逢\n交换了<b>手稿</b>' },
+            { session_id: 7, game_time: '1910-12-01T23:59', text: '一起返乡' },
+            { session_id: 20, game_time: '', text: '再次分别' },
+          ],
+        },
+      },
+      { name: '罗伊', journal: { summary: '在车站结识', entries: [] } },
+    ])
+    expect(list.textContent).toContain('关系：同事')
+    expect(list.textContent).toContain('关系近况：互相信任\n仍有分歧')
+    const journals = [...list.querySelectorAll('details')]
+    const first = journals[0]!
+    const second = journals[1]!
+    expect(journals.map((d) => d.open)).toEqual([false, false])
+    const toggle = first.querySelector('summary')!
+    expect(toggle.getAttribute('aria-label')).toBe('与海伦的共同经历')
+    toggle.click()
+    expect(journals.map((d) => d.open)).toEqual([true, false])
+    expect([...first.querySelectorAll('h3')].map((h) => h.textContent)).toEqual(['旧事摘要', '近期原文'])
+    expect(first.textContent).toContain('报社相识\n一同采访')
+    expect([...first.querySelectorAll('ol li')].map((li) => li.lastElementChild?.textContent)).toEqual([
+      '在码头重逢\n交换了<b>手稿</b>', '一起返乡', '再次分别',
+    ])
+    expect([...first.querySelectorAll('time')].map((t) => t.textContent)).toEqual(['1925年4月3日 05:06', '1910年12月1日 23:59'])
+    second.querySelector('summary')!.click()
+    expect(journals.map((d) => d.open)).toEqual([true, true])
+    expect(second.textContent).toContain('在车站结识')
+    expect(second.textContent).not.toContain('近期原文')
+    toggle.click()
+    expect(journals.map((d) => d.open)).toEqual([false, true])
+    expect(calls).toHaveLength(0)
+  })
+
+  test('社会关系：旧卡保留关系近况，缺少或没有有效经历时不显示折叠入口', async () => {
+    const list = await openRelations([
+      { name: '老约翰', relationship: '线人', note: '暂时失联' },
+      { name: '罗伊', journal: { entries: [] } },
+      { name: '海伦', journal: { summary: '  ', entries: [{ session_id: 1, text: '  ' }] } },
+    ])
+    expect(list.textContent).toContain('关系近况：暂时失联')
+    expect(list.querySelector('details')).toBeNull()
+    list.querySelector<HTMLButtonElement>('[aria-label="删除 老约翰"]')!.click()
+    await nextTick()
+    expect(document.querySelector('[role="alertdialog"]')!.textContent).not.toContain('共同经历')
+    await confirmDialog(false)
+  })
+
+  test('社会关系：删除前提示连带删除共同经历，取消不发请求，确认后其他关系保持展开', async () => {
+    const kept = { name: '罗伊', journal: { entries: [{ session_id: 7, text: '在车站结识' }] } }
+    const list = await openRelations([{ name: '海伦', journal: { summary: '报社相识', entries: [] } }, kept])
+    const path = `/api/characters/1/social-relations/${encodeURIComponent('海伦')}`
+    routes[`DELETE ${path}`] = () => ({ ...alive, social_relations: [kept] })
+    list.querySelector<HTMLElement>('[aria-label="与罗伊的共同经历"]')!.click()
+    const remove = list.querySelector<HTMLButtonElement>('[aria-label="删除 海伦"]')!
+    remove.click()
+    await nextTick()
+    expect(document.querySelector('[role="alertdialog"]')!.textContent).toContain('共同经历也会一并删除')
+    await confirmDialog(false)
+    expect(calls).toHaveLength(0)
+    remove.click()
+    await nextTick()
+    await confirmDialog(true)
+    expect(calls).toEqual([{ method: 'DELETE', path, body: undefined }])
+    expect(list.textContent).not.toContain('海伦')
+    const remaining = list.querySelector('details')!
+    expect(remaining.open).toBe(true)
+    expect(remaining.textContent).toContain('在车站结识')
+    expect(remaining.textContent).not.toContain('旧事摘要')
+    expect(remaining.textContent).not.toContain('剧中时间')
   })
 
   test('详情弹窗里确认框按 Esc 取消，不会把详情弹窗一起关掉', async () => {

@@ -1,4 +1,4 @@
-import type { CharacterCardFull, InventoryItem, InventoryItemType, RegenField } from '@/api/characterTypes'
+import type { CharacterCardFull, InventoryItem, InventoryItemType, RegenField, SocialRelation } from '@/api/characterTypes'
 
 type Costs = Record<string, number> | null | undefined
 
@@ -9,6 +9,7 @@ export const DEFAULT_PORTRAIT_COST = 100
 export interface Entry {
   title: string
   lines: string[]
+  journal?: SocialRelation['journal']
   // NOTE: 删除时传回后端的原始名称；缺失（未命名条目）时点击删除不做任何事，与旧前端一致
   key?: string
 }

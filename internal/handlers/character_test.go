@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -22,6 +23,7 @@ func charRouter(userID uint) *gin.Engine {
 	r.PUT("/characters/:id", auth, UpdateCharacter)
 	r.DELETE("/characters/:id", auth, DeleteCharacter)
 	r.DELETE("/characters/:id/spells/:name", auth, ForgetCharacterSpell)
+	r.DELETE("/characters/:id/social-relations/:name", auth, RemoveCharacterSocialRelation)
 	return r
 }
 
@@ -358,6 +360,39 @@ func TestDeleteCharacter_Forbidden(t *testing.T) {
 }
 
 // ── ForgetCharacterSpell ────────────────────────────────────────────────────────
+
+func TestCharacterRelationJournalVisibilityAndRemoval(t *testing.T) {
+	initTestDB(t)
+	uid := seedUser(t, "alice", "user", 0, 3)
+	card := models.CharacterCard{UserID: uid, Name: "艾米"}
+	card.SocialRelations.Data = []models.SocialRelation{
+		{Name: "海伦", Journal: &models.RelationJournal{Entries: []models.RelationEntry{{SessionID: 1, Text: "我们去过码头"}}}},
+		{Name: "罗伊"},
+	}
+	card.NPCDiaries.Data = map[string]models.RelationJournal{"海伦": {Summary: "暗中调查"}, "罗伊": {Summary: "另有隐情"}}
+	if err := models.DB.Create(&card).Error; err != nil {
+		t.Fatal(err)
+	}
+	r := charRouter(uid)
+	path := fmt.Sprintf("/characters/%d", card.ID)
+	get := httptest.NewRecorder()
+	r.ServeHTTP(get, jsonReq("GET", path, nil))
+	if get.Code != http.StatusOK || !strings.Contains(get.Body.String(), "我们去过码头") || strings.Contains(get.Body.String(), "暗中调查") {
+		t.Fatalf("卡面应只展示公开经历：%s", get.Body.String())
+	}
+	del := httptest.NewRecorder()
+	r.ServeHTTP(del, jsonReq("DELETE", path+"/social-relations/"+url.PathEscape("海伦"), nil))
+	if del.Code != http.StatusOK || strings.Contains(del.Body.String(), "我们去过码头") || strings.Contains(del.Body.String(), "另有隐情") {
+		t.Fatalf("删除关系返回错误：%s", del.Body.String())
+	}
+	var saved models.CharacterCard
+	if err := models.DB.First(&saved, card.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(saved.SocialRelations.Data) != 1 || saved.SocialRelations.Data[0].Name != "罗伊" || len(saved.NPCDiaries.Data) != 1 || saved.NPCDiaries.Data["罗伊"].Summary != "另有隐情" {
+		t.Fatal("未按关系同时删除公开和私人记录")
+	}
+}
 
 func TestForgetCharacterSpell_Success(t *testing.T) {
 	initTestDB(t)

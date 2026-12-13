@@ -96,6 +96,7 @@ const (
 	ToolQueryClues             ToolCallType = "query_clues"               // 查询剧本线索
 	ToolRevealClue             ToolCallType = "reveal_clue"               // NOTE: 将已向调查员公开的线索同步登记到全队线索板
 	ToolQueryCharacter         ToolCallType = "query_character"           // 查询调查员完整人物卡
+	ToolQueryRelationHistory   ToolCallType = "query_relation_history"    // NOTE: 私人日记不能进入 Writer 的历史副本。
 	ToolQueryNPCCard           ToolCallType = "query_npc_card"            // 查询NPC完整角色卡
 	ToolGrepStory              ToolCallType = "grep_story"                // 在模组故事原文里按正则搜索
 	ToolReadStory              ToolCallType = "read_story"                // 按行号读取模组故事原文

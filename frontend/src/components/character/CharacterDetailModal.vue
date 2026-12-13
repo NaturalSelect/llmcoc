@@ -225,10 +225,11 @@ async function forgetSpell(spell: string): Promise<void> {
   await mutate(() => characterApi.forgetSpell(id, spell), '已遗忘法术')
 }
 
-async function removeRelation(name: string | undefined): Promise<void> {
+async function removeRelation({ key: name, journal }: Entry): Promise<void> {
   const id = current.value?.id
   if (!id || !name) return
-  if (!(await guard.confirm(`确定要删除与「${name}」的社会关系吗？此操作不可撤销。`, { danger: true, confirmText: '删除' }))) return
+  const warning = journal ? '共同经历也会一并删除。' : ''
+  if (!(await guard.confirm(`确定要删除与「${name}」的社会关系吗？${warning}此操作不可撤销。`, { danger: true, confirmText: '删除' }))) return
   await mutate(() => characterApi.removeSocialRelation(id, name), '已删除社会关系')
 }
 
@@ -270,13 +271,18 @@ async function studyTome(tomeName: string): Promise<void> {
   }
 }
 
-function relationEntries(card: CharacterCardFull): Entry[] {
-  return (card.social_relations ?? []).map((r) => ({
-    title: r?.name || '未命名关系',
-    lines: [`关系：${r?.relationship || '—'}`, ...(r?.note ? [r.note] : [])],
-    key: r?.name,
-  }))
-}
+const relationEntries = computed<Entry[]>(() =>
+  (current.value?.social_relations ?? []).map((r) => {
+    const summary = r?.journal?.summary?.trim()
+    const entries = r?.journal?.entries?.filter((entry) => entry.text.trim()) ?? []
+    return {
+      title: r?.name || '未命名关系',
+      lines: [`关系：${r?.relationship || '—'}`, ...(r?.note ? [`关系近况：${r.note}`] : [])],
+      key: r?.name,
+      journal: summary || entries.length ? { summary, entries } : undefined,
+    }
+  }),
+)
 </script>
 
 <template>
@@ -436,7 +442,7 @@ function relationEntries(card: CharacterCardFull): Entry[] {
       </CharacterSection>
 
       <CharacterSection title="社会关系">
-        <EntryList :entries="relationEntries(current)" :busy="busy" @remove="removeRelation" />
+        <EntryList :key="current.id" :entries="relationEntries" :busy="busy" @remove="removeRelation" />
       </CharacterSection>
 
       <template v-for="spec in REGEN_SPECS" :key="spec.field">

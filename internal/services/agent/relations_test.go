@@ -58,9 +58,9 @@ func TestUpsertSessionRelation_ReviveAfterTombstone(t *testing.T) {
 func TestEffectiveRelations_TierMerging(t *testing.T) {
 	card := []models.SocialRelation{sr("张三", "线人", "旧"), sr("李四", "仇敌", "")}
 	sess := []models.SessionRelation{
-		{SocialRelation: sr("张三", "盟友", "新")}, // 更新已有
+		{SocialRelation: sr("张三", "盟友", "新")},             // 更新已有
 		{SocialRelation: sr("李四", "", ""), Removed: true}, // 移除已有
-		{SocialRelation: sr("王五", "新朋友", "本局认识")}, // 新增
+		{SocialRelation: sr("王五", "新朋友", "本局认识")},         // 新增
 	}
 	got := effectiveRelations(card, sess)
 	want := []models.SocialRelation{sr("张三", "盟友", "新"), sr("王五", "新朋友", "本局认识")}
@@ -86,9 +86,9 @@ func TestEffectiveRelations_NewTombstoneHidden(t *testing.T) {
 func TestSessionRelationCandidates(t *testing.T) {
 	card := []models.SocialRelation{sr("张三", "线人", "")}
 	sess := []models.SessionRelation{
-		{SocialRelation: sr("张三", "盟友", "更新")},                  // 已在人物卡,不是候选
-		{SocialRelation: sr("李四", "仇敌", "")},                    // 新名字,是候选
-		{SocialRelation: sr("王五", "路人", ""), Removed: true},     // 新名字但被墓碑,不是候选
+		{SocialRelation: sr("张三", "盟友", "更新")},              // 已在人物卡,不是候选
+		{SocialRelation: sr("李四", "仇敌", "")},                // 新名字,是候选
+		{SocialRelation: sr("王五", "路人", ""), Removed: true}, // 新名字但被墓碑,不是候选
 	}
 	got := sessionRelationCandidates(card, sess)
 	want := []models.SocialRelation{sr("李四", "仇敌", "")}
@@ -121,7 +121,7 @@ func TestMergeSessionRelations_ExistingTombstoneDeletes(t *testing.T) {
 
 func TestMergeSessionRelations_NewEntrySelectedByAI(t *testing.T) {
 	sess := []models.SessionRelation{{SocialRelation: sr("王五", "新朋友", "本局认识")}}
-	promoted := map[string]relationPromotion{"王五": {Name: "王五", Reason: "结下重大人情"}}
+	promoted := map[string]relationUpdate{"王五": {}}
 	got := mergeSessionRelations(nil, sess, promoted)
 	want := []models.SocialRelation{sr("王五", "新朋友", "本局认识")}
 	if !reflect.DeepEqual(got, want) {
@@ -139,7 +139,7 @@ func TestMergeSessionRelations_NewEntryNotSelectedIsDropped(t *testing.T) {
 
 func TestMergeSessionRelations_NewEntryTombstoneIgnored(t *testing.T) {
 	sess := []models.SessionRelation{{SocialRelation: sr("王五", "新朋友", ""), Removed: true}}
-	promoted := map[string]relationPromotion{"王五": {Name: "王五"}}
+	promoted := map[string]relationUpdate{"王五": {}}
 	got := mergeSessionRelations(nil, sess, promoted)
 	if len(got) != 0 {
 		t.Errorf("got %+v, want empty (tombstoned candidate must never be promoted)", got)
@@ -148,7 +148,7 @@ func TestMergeSessionRelations_NewEntryTombstoneIgnored(t *testing.T) {
 
 func TestMergeSessionRelations_PromotionNoteOverridesOriginal(t *testing.T) {
 	sess := []models.SessionRelation{{SocialRelation: sr("王五", "新朋友", "本局认识")}}
-	promoted := map[string]relationPromotion{"王五": {Name: "王五", Note: "AI精简后的长期备注"}}
+	promoted := map[string]relationUpdate{"王五": {Note: "AI精简后的长期备注"}}
 	got := mergeSessionRelations(nil, sess, promoted)
 	want := []models.SocialRelation{sr("王五", "新朋友", "AI精简后的长期备注")}
 	if !reflect.DeepEqual(got, want) {
@@ -156,61 +156,15 @@ func TestMergeSessionRelations_PromotionNoteOverridesOriginal(t *testing.T) {
 	}
 }
 
-// ── filterValidPromotions：AI 编造/写错名字的条目应被丢弃 ─────────────────────
-
-func TestFilterValidPromotions_DiscardsNamesNotInCandidates(t *testing.T) {
-	llmOut := relationPromotionLLMOutput{Characters: []struct {
-		CharacterName string `json:"character_name"`
-		Promote       []struct {
-			Name   string `json:"name"`
-			Note   string `json:"note"`
-			Reason string `json:"reason"`
-		} `json:"promote"`
-	}{
-		{
-			CharacterName: "张三",
-			Promote: []struct {
-				Name   string `json:"name"`
-				Note   string `json:"note"`
-				Reason string `json:"reason"`
-			}{
-				{Name: "李四", Reason: "确实是候选"},
-				{Name: "编造的名字", Reason: "不在候选列表里"},
-			},
-		},
-	}}
-	candByChar := map[string]map[string]bool{"张三": {"李四": true}}
-
-	got := filterValidPromotions(llmOut, candByChar)
-	if len(got["张三"]) != 1 {
-		t.Fatalf("want 1 valid promotion, got %+v", got)
-	}
-	if _, ok := got["张三"]["李四"]; !ok {
-		t.Errorf("want 李四 to survive filtering, got %+v", got["张三"])
-	}
-	if _, ok := got["张三"]["编造的名字"]; ok {
-		t.Errorf("want 编造的名字 discarded, got %+v", got["张三"])
-	}
-}
-
-func TestFilterValidPromotions_UnknownCharacterIgnored(t *testing.T) {
-	llmOut := relationPromotionLLMOutput{Characters: []struct {
-		CharacterName string `json:"character_name"`
-		Promote       []struct {
-			Name   string `json:"name"`
-			Note   string `json:"note"`
-			Reason string `json:"reason"`
-		} `json:"promote"`
-	}{
-		{CharacterName: "不存在的角色", Promote: []struct {
-			Name   string `json:"name"`
-			Note   string `json:"note"`
-			Reason string `json:"reason"`
-		}{{Name: "李四"}}},
-	}}
-	got := filterValidPromotions(llmOut, map[string]map[string]bool{"张三": {"李四": true}})
-	if len(got) != 0 {
-		t.Errorf("got %+v, want empty", got)
+func TestSessionRelationCannotOverwriteJournal(t *testing.T) {
+	old := sr("张三", "线人", "旧")
+	old.Journal = &models.RelationJournal{Summary: "真正的往事"}
+	change := sr("张三", "盟友", "新")
+	change.Journal = &models.RelationJournal{Summary: "伪造"}
+	sess := upsertSessionRelation(nil, change, false)
+	got := mergeSessionRelations([]models.SocialRelation{old}, sess, nil)
+	if sess[0].Journal != nil || got[0].Journal != old.Journal || got[0].Note != "新" {
+		t.Fatalf("本局变更覆盖了往事或丢失近况: %+v", got)
 	}
 }
 
@@ -293,8 +247,8 @@ func TestBuildCharacterDetail_RelsShowsEffectiveView(t *testing.T) {
 	players := []models.SessionPlayer{{
 		CharacterCard: *card,
 		SessionRelations: models.JSONField[[]models.SessionRelation]{Data: []models.SessionRelation{
-			{SocialRelation: sr("孙七", "", ""), Removed: true},        // 本局移除
-			{SocialRelation: sr("王五", "新朋友", "本局刚认识")}, // 本局新增
+			{SocialRelation: sr("孙七", "", ""), Removed: true}, // 本局移除
+			{SocialRelation: sr("王五", "新朋友", "本局刚认识")},        // 本局新增
 		}},
 	}}
 

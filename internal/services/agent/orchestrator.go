@@ -673,7 +673,7 @@ func buildCharacterDetail(characterName string, players []models.SessionPlayer) 
 		if rels := effectiveRelations(card.SocialRelations.Data, p.SessionRelations.Data); len(rels) > 0 {
 			sb.WriteString("<rels>")
 			for _, r := range rels {
-				sb.WriteString(fmt.Sprintf(`<rel n=%q type=%q note=%q/>`, r.Name, r.Relationship, r.Note))
+				fmt.Fprintf(&sb, `<rel n="%s" type="%s" note="%s" history="%t"/>`, xmlAttr(r.Name), xmlAttr(r.Relationship), xmlAttr(r.Note), r.Journal != nil)
 			}
 			sb.WriteString("</rels>")
 		}
@@ -1150,9 +1150,7 @@ func manageSpell(players []models.SessionPlayer, characterName, operate, spell s
 	return fmt.Sprintf("法术操作失败:未找到角色 %s", characterName)
 }
 
-// manageSocialRelation 只写本局(tier1)的 SessionRelations，不再直接改人物卡：
-// 浅层的一局性关系不应该挤占人物卡空间，是否提升进人物卡由结算时的 AI 判断决定
-// (见 RunRelationPromotion / mergeSessionRelations)。
+// NOTE: 本局关系只写会话，结算时才决定是否长期保留。
 func manageSocialRelation(players []models.SessionPlayer, characterName, operate string, rel *models.SocialRelation) string {
 	if characterName == "" || rel == nil || rel.Name == "" {
 		return "社会关系操作失败:缺少角色名或关系条目"

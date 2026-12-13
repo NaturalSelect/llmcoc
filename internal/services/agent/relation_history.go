@@ -1,0 +1,98 @@
+package agent
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/llmcoc/server/internal/models"
+	"github.com/llmcoc/server/internal/services/llm"
+)
+
+const (
+	npcDiaryOpen       = "<npc_diary>"
+	npcDiaryClose      = "</npc_diary>"
+	diarySummaryPrefix = `<story_so_far diary_omitted="true" `
+)
+
+func relationHistory(players []models.SessionPlayer, character, npc string) string {
+	if strings.TrimSpace(character) == "" || strings.TrimSpace(npc) == "" {
+		return "SYSTEM REJECT: 请指定 character_name 和 npc_name，一次只查一段关系。"
+	}
+	for _, p := range players {
+		card := &p.CharacterCard
+		if card.Name != character {
+			continue
+		}
+		for _, r := range effectiveRelations(card.SocialRelations.Data, p.SessionRelations.Data) {
+			if r.Name != npc {
+				continue
+			}
+			var b strings.Builder
+			fmt.Fprintf(&b, `<relation_history character="%s" npc="%s" type="%s" note="%s">`, xmlAttr(character), xmlAttr(npc), xmlAttr(r.Relationship), xmlAttr(r.Note))
+			b.WriteString("<shared>")
+			if r.Journal != nil {
+				writeRelationJournal(&b, *r.Journal)
+			}
+			b.WriteString("</shared>")
+			if diary, ok := card.NPCDiaries.Data[npc]; ok {
+				b.WriteString(npcDiaryOpen)
+				writeRelationJournal(&b, diary)
+				b.WriteString(npcDiaryClose)
+			}
+			b.WriteString("</relation_history>")
+			return b.String()
+		}
+		return "SYSTEM REJECT: 该调查员没有这段有效关系，请用 query_character 核对全名。"
+	}
+	return "SYSTEM REJECT: 未找到该调查员。"
+}
+
+func writeRelationJournal(b *strings.Builder, journal models.RelationJournal) {
+	if journal.Summary != "" {
+		fmt.Fprintf(b, "<summary>%s</summary>", xmlEscape(journal.Summary))
+	}
+	for _, e := range journal.Entries {
+		fmt.Fprintf(b, `<entry session_id="%d" game_time="%s">%s</entry>`, e.SessionID, xmlAttr(e.GameTime), xmlEscape(e.Text))
+	}
+}
+
+func carriesDiaryContext(role, content string) bool {
+	return (role == "user" && strings.HasPrefix(content, diarySummaryPrefix)) ||
+		(role == "tool" && strings.HasPrefix(content, toolResultOpen+`name="`+string(ToolQueryRelationHistory)+`"`) && strings.Contains(content, npcDiaryOpen))
+}
+
+// NOTE: 查询可能已被总结，但剩余单元的推理仍可能引用私记。
+func directorSummaryPrefix(turns []models.TranscriptTurn) string {
+	for _, turn := range turns {
+		for _, m := range turn.Messages {
+			if carriesDiaryContext(m.Role, m.Content) {
+				return diarySummaryPrefix
+			}
+		}
+	}
+	return "<story_so_far "
+}
+
+// NOTE: 只在请求副本上改，保留工具配对和公开部分。
+func redactNPCDiaries(msgs []llm.ChatMessage) {
+	readDiary := false
+	for i := range msgs {
+		m := &msgs[i]
+		if readDiary && m.Role == "assistant" {
+			m.Reasoning, m.ReasoningBlocks = "", nil
+			m.Content = ""
+			if len(m.ToolCalls) == 0 {
+				m.Content = "本轮未调用工具。"
+			}
+		}
+		if !carriesDiaryContext(m.Role, m.Content) {
+			continue
+		}
+		readDiary = true
+		if m.Role == "tool" {
+			before, rest, _ := strings.Cut(m.Content, npcDiaryOpen)
+			_, after, _ := strings.Cut(rest, npcDiaryClose)
+			m.Content = before + after
+		}
+	}
+}

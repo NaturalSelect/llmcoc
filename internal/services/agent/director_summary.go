@@ -54,11 +54,14 @@ type summaryFormat struct {
 var directorSummaryFormat = &summaryFormat{
 	boundary: beatBoundaryAt,
 	messages: func(c *ContextManager, turns []models.TranscriptTurn) []llm.ChatMessage {
-		return c.messagesWithHistory(turns, llm.ChatMessage{Role: "user", Content: directorSummaryPrompt})
+		msgs := c.messagesWithHistory(turns, llm.ChatMessage{Role: "user", Content: directorSummaryPrompt})
+		// NOTE: 总结也会转给 Writer，不能让私记绕过工具结果的隔离。
+		redactNPCDiaries(msgs)
+		return msgs
 	},
 	wrap: func(turns []models.TranscriptTurn, text string) string {
 		first, last := summaryFloorRange(turns)
-		return fmt.Sprintf("<story_so_far floors=\"%d-%d\">\n%s\n</story_so_far>", first, last, text)
+		return fmt.Sprintf("%sfloors=\"%d-%d\">\n%s\n</story_so_far>", directorSummaryPrefix(turns), first, last, text)
 	},
 }
 

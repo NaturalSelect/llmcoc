@@ -115,12 +115,22 @@ type CharacterDraft struct {
 	User      User                         `gorm:"foreignKey:UserID" json:"-"`
 }
 
-// SocialRelation represents a named relationship on a character card.
-// NOTE: Tracks connections an investigator has to other people or entities.
+type RelationEntry struct {
+	SessionID uint   `json:"session_id"`
+	GameTime  string `json:"game_time,omitempty"`
+	Text      string `json:"text"`
+}
+
+type RelationJournal struct {
+	Summary string          `json:"summary,omitempty"`
+	Entries []RelationEntry `json:"entries"`
+}
+
 type SocialRelation struct {
-	Name         string `json:"name"`
-	Relationship string `json:"relationship"`
-	Note         string `json:"note"`
+	Name         string           `json:"name"`
+	Relationship string           `json:"relationship"`
+	Note         string           `json:"note"`
+	Journal      *RelationJournal `json:"journal,omitempty"`
 }
 
 // SessionRelation 是 tier1 关系条目：本局内新增/更新/移除的社交关系，先落在会话里，
@@ -148,10 +158,12 @@ type CharacterCard struct {
 	Traits          string                      `gorm:"type:text" json:"traits"`
 	Inventory       JSONField[[]Item]           `gorm:"type:text" json:"inventory"`
 	SocialRelations JSONField[[]SocialRelation] `gorm:"type:text" json:"social_relations"`
-	Spells          JSONField[[]string]         `gorm:"type:text" json:"spells"`
-	SeenMonsters    JSONField[[]string]         `gorm:"type:text" json:"seen_monsters"` // 已见过的神话存在(见过的不掉SAN)
-	IsActive        bool                        `gorm:"default:true" json:"is_active"`
-	AvatarURL       string                      `gorm:"size:500" json:"avatar_url"`
+	// NOTE: 私人日记与公开关系分列存储，避免返回人物卡时泄露 NPC 的动机。
+	NPCDiaries   JSONField[map[string]RelationJournal] `gorm:"type:text" json:"-"`
+	Spells       JSONField[[]string]                   `gorm:"type:text" json:"spells"`
+	SeenMonsters JSONField[[]string]                   `gorm:"type:text" json:"seen_monsters"` // 已见过的神话存在(见过的不掉SAN)
+	IsActive     bool                                  `gorm:"default:true" json:"is_active"`
+	AvatarURL    string                                `gorm:"size:500" json:"avatar_url"`
 	// NOTE: PortraitHash 是立绘文件的内容哈希，只读列：整行 Save/Create 会跳过它，避免对局里的旧快照把新立绘覆盖回去；
 	// 只能用原生 SQL（UPDATE character_cards SET portrait_hash = ?）写入。
 	PortraitHash string `gorm:"size:64;not null;default:'';<-:false" json:"portrait_hash,omitempty"`

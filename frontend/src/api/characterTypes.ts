@@ -28,6 +28,10 @@ export interface SocialRelation {
   name?: string
   relationship?: string
   note?: string
+  journal?: {
+    summary?: string
+    entries: Array<{ session_id: number; game_time?: string; text: string }>
+  }
 }
 
 export type InventoryItemType = 'equipment' | 'weapon' | 'accessory' | 'tome' | 'artifact' | 'misc' | 'story'

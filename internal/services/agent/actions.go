@@ -47,15 +47,16 @@ type Action interface {
 // (sideeffect: false in the KP system prompt). These are pure query/compute
 // actions that must NOT be mixed with side-effect actions in the same phase.
 var noSideEffectActions = map[ToolCallType]bool{
-	ToolRollDice:         true,
-	ToolCheckRule:        true,
-	ToolConsultDramaturg: true,
-	ToolQueryClues:       true,
-	ToolQueryCharacter:   true,
-	ToolQueryNPCCard:     true,
-	ToolGrepStory:        true,
-	ToolReadStory:        true,
-	ToolGenerateNPCName:  true,
+	ToolRollDice:             true,
+	ToolCheckRule:            true,
+	ToolConsultDramaturg:     true,
+	ToolQueryClues:           true,
+	ToolQueryCharacter:       true,
+	ToolQueryRelationHistory: true,
+	ToolQueryNPCCard:         true,
+	ToolGrepStory:            true,
+	ToolReadStory:            true,
+	ToolGenerateNPCName:      true,
 }
 
 // narrateCompatibleActions 表示可与narrate/end_game同批执行的动作。
@@ -109,6 +110,7 @@ var actionRegistry = map[ToolCallType]Action{
 	ToolQueryClues:             queryCluesAction{},
 	ToolRevealClue:             revealClueAction{},
 	ToolQueryCharacter:         queryCharacterAction{},
+	ToolQueryRelationHistory:   queryRelationHistoryAction{},
 	ToolQueryNPCCard:           queryNPCCardAction{},
 	ToolGrepStory:              grepStoryAction{},
 	ToolReadStory:              readStoryAction{},
@@ -778,6 +780,15 @@ func (updateClockAction) Execute(call ToolCall, actx ActionContext) []ToolResult
 		Result: fmt.Sprintf(`<clock op="%s" name="%s" current="%d" max="%d" visibility="%s"%s%s/>`,
 			op, xmlAttr(cur.Name), cur.Current, cur.Max, visLabel, stageAttr, fullNote),
 		Events: events,
+	}}
+}
+
+type queryRelationHistoryAction struct{}
+
+func (queryRelationHistoryAction) Execute(call ToolCall, actx ActionContext) []ToolResult {
+	return []ToolResult{{
+		Action: ToolQueryRelationHistory,
+		Result: relationHistory(actx.GCtx.Session.Players, call.CharacterName, call.NPCName),
 	}}
 }
 

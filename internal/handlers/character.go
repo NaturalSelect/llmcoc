@@ -706,9 +706,10 @@ func RemoveCharacterSocialRelation(c *gin.Context) {
 			out = append(out, rel)
 		}
 	}
-	card.SocialRelations = models.JSONField[[]models.SocialRelation]{Data: out}
+	card.SocialRelations.Data = out
+	delete(card.NPCDiaries.Data, name)
 
-	if err := models.DB.Save(&card).Error; err != nil {
+	if err := models.DB.Model(&card).Select("SocialRelations", "NPCDiaries").Updates(&card).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "保存社交关系失败"})
 		return
 	}

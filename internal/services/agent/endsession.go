@@ -198,9 +198,9 @@ func RunEndSessionWithEnding(ctx context.Context, session *models.GameSession, m
 			evolved = backstoryEvolver(ctx, session, messages)
 		}()
 	}
-	// NOTE: 本局新结识的关系先存在 session 里，结算时才由 AI 判断哪些值得长期写入人物卡
-	// （已有关系的更新/移除不需要 AI 判断，直接生效），胜负均执行。
-	relationPromotions := RunRelationPromotion(ctx, session, messages)
+	// NOTE: 事务里再读 bot ID 会占用 SQLite 的唯一连接。
+	companionID := models.CompanionUserID()
+	relationUpdates := prepareRelationUpdates(ctx, session, messages, companionID)
 	wg.Wait()
 
 	settlementByChar := make(map[string]PlayerSettlement, len(settlement))
@@ -209,9 +209,6 @@ func RunEndSessionWithEnding(ctx context.Context, session *models.GameSession, m
 	}
 
 	endingMatchedName, sanExpr, sanSign, hasEndingSAN := resolveEndingSANReward(&session.Scenario, endingName, endSummary)
-
-	// NOTE: 必须在事务外取 bot 用户 ID：事务占着连接时再用全局 DB 查询，SQLite 单连接下会死锁。
-	companionID := models.CompanionUserID()
 
 	var events []models.GameEvent
 	txErr := models.DB.Transaction(func(tx *gorm.DB) error {
@@ -282,7 +279,7 @@ func RunEndSessionWithEnding(ctx context.Context, session *models.GameSession, m
 			} else {
 				// 已死亡角色不合并关系，卡即将被撕。
 				if !isAI {
-					card.SocialRelations.Data = mergeSessionRelations(card.SocialRelations.Data, player.SessionRelations.Data, relationPromotions[card.Name])
+					applyRelationUpdates(player, relationUpdates[card.ID])
 				}
 
 				card.Stats.Data.HP = card.Stats.Data.MaxHP

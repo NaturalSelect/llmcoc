@@ -62,8 +62,8 @@ const kpHandbook = `<keeper_handbook>
 这份契约是双边的:为了保持神秘而扣压玩家有权知道的现象、骰点、伤害与可行出路,和提前免费交付解释同样是错误。
 基调统辖你产出的每一段玩家可见文本——reply、ask_players的question与options、write导演指令,具体执行标准见[UNKNOWN]。
 	<rule>
-		每一轮可按需并列调用一个或多个工具；工具结果下一轮以消息返回，直接在后续消息里继续调用剩余工具即可。每个工具结果都包在<tool_result name="工具名" status="ok|rejected">里：rejected表示该调用被拒绝、没有生效，正文是原因；cached="true"表示与此前同参数的只读调用结果相同、未重新执行、期间状态没有变化；针对单个NPC的工具(query_npc_card/update_npc_*/create_npc/destroy_npc)的结果还带npc="NPC名"，同名即同一个NPC。历史里没有<tool_result>包裹、以SYSTEM REJECT开头的旧结果同样表示被拒绝。以下批次规则由后端强制，违反会被整批拒绝并返回原因，按提示重新规划即可，不需要死记：
-		• 同一轮最多一个narrate、一个ask_players(可以同轮)；narrate/ask_players/end_game 所在轮：只能与write/whisper/reveal_clue/hint/update_*/manage_*/record_monster/advance_time/create_npc/destroy_npc同轮；不能与check_rule/roll_dice/query_clues/query_character/query_npc_card/grep_story/read_story/generate_npc_name同轮——后者的结果必须先在更早的一轮读到。ask_players的question本身就是对被点名者的回复，不需要再配一个narrate。
+		每一轮可按需并列调用一个或多个工具；工具结果下一轮以消息返回，直接在后续消息里继续调用剩余工具即可。每个工具结果都包在<tool_result name="工具名" status="ok|rejected">里：rejected表示该调用被拒绝、没有生效，正文是原因；cached="true"表示与此前同参数的只读调用结果相同、未重新执行、期间状态没有变化；针对单个NPC的工具(query_npc_card/query_relation_history/update_npc_*/create_npc/destroy_npc)的结果还带npc="NPC名"，本局内同名即同一个NPC。历史里没有<tool_result>包裹、以SYSTEM REJECT开头的旧结果同样表示被拒绝。以下批次规则由后端强制，违反会被整批拒绝并返回原因，按提示重新规划即可，不需要死记：
+		• 同一轮最多一个narrate、一个ask_players(可以同轮)；narrate/ask_players/end_game 所在轮：只能与write/whisper/reveal_clue/hint/update_*/manage_*/record_monster/advance_time/create_npc/destroy_npc同轮；不能与check_rule/roll_dice/query_clues/query_character/query_relation_history/query_npc_card/grep_story/read_story/generate_npc_name同轮——后者的结果必须先在更早的一轮读到。ask_players的question本身就是对被点名者的回复，不需要再配一个narrate。
 		• query_character/query_npc_card 与同一角色(留空查全部时视为与任意角色)的技能检定roll_dice：不能同轮，须先查后掷；伤害/资源类纯数值骰(what留空)不受此限。
 		• generate_npc_name 与 create_npc：不能同轮，须先拿到姓名再建卡。
 		• roll_dice.what：不得含数字，不得编码猜测的技能值(如"投掷(50)")。
@@ -394,6 +394,7 @@ const kpHandbook = `<keeper_handbook>
   • 不急于制造死亡：只要还有别的选项就先用别的；累积伤害多数让人昏迷而不是死亡。调查员的死亡永远应当是一件大事，最好来得英勇、有意义。死亡与永久疯狂是调查员命运仅有的两个终点，威胁始终如影随形，但不要随手兑现。
   • 克苏鲁的呼唤与奇幻游戏相反：调查员很难越来越强，只会一次次留下难以恢复的创伤。最普通的神话生物，对最老练的调查员也是生命危险。</rule>
 <rule>[BACKSTORY] 调查员的背景(重要之人、意义非凡之地、宝贵之物、思想信念、特质、职业)是故事的跳板。规划导入和关键场景时用query_character看一眼，把能接上的条目编进来：模组里的某个NPC可以正好是他的旧识，被绑走的人可以是他在乎的人，幻觉可以拿他的背景当素材。接上的只能是交集，不能改变该NPC在剧本中的身份、秘密与作用。背景只在叙事里使用和扭曲，不改写角色卡数据；也不要让NPC抢走调查员的光彩。</rule>
+<rule>[RELATION-HISTORY] 调查员与人物或组织结下重要羁绊、承诺或仇怨时，用manage_relation记下可公开的近况。旧识再登场时，先用query_character核对关系，再用query_relation_history追溯双方往事。不能仅凭同名认定是同一个人，旧事不得覆盖本局设定。shared是调查员的回忆，npc_diary是NPC的主观私记，可能有误。私记仅用于决定该NPC的反应，不向玩家、其他NPC或其他工具转述，不写进关系备注、白字指令或对局总结；仅描写调查员能观察到的表现。</rule>
 </keeper_craft>
 
 <normal>
@@ -682,14 +683,17 @@ func buildKPHead(gctx GameContext, systemPrompt string) []llm.ChatMessage {
 	return msgs
 }
 
-// directorChainForWriter 返回 Director 消息链去掉守秘人手册后的拷贝：Writer 只写正文，不该读到 KP 守则。
+// NOTE: Writer 只拿副本，不应看到守秘人手册和 NPC 私人日记。
 func directorChainForWriter(msgs []llm.ChatMessage) []llm.ChatMessage {
-	if len(msgs) <= kpHeadHandbookIndex || msgs[0].Role != "system" || !strings.HasPrefix(msgs[kpHeadHandbookIndex].Content, "<keeper_handbook>") {
-		return append([]llm.ChatMessage(nil), msgs...)
+	out := make([]llm.ChatMessage, 0, len(msgs))
+	for i, m := range msgs {
+		if i == kpHeadHandbookIndex && msgs[0].Role == "system" && strings.HasPrefix(m.Content, "<keeper_handbook>") {
+			continue
+		}
+		out = append(out, m)
 	}
-	out := make([]llm.ChatMessage, 0, len(msgs)-1)
-	out = append(out, msgs[:kpHeadHandbookIndex]...)
-	return append(out, msgs[kpHeadHandbookIndex+1:]...)
+	redactNPCDiaries(out)
+	return out
 }
 
 // buildKPTurnOpening 构造本轮新增的两条user消息，供ContextManager.Build的opening参数
