@@ -89,6 +89,9 @@ var kimiK2_8JailbreakPrompt string
 //go:embed jailbreaks/kimi-k2.6.md
 var kimiK2_6JailbreakPrompt string
 
+//go:embed jailbreaks/glm-5.4.md
+var glm5_4JailbreakPrompt string
+
 func matchLength(left, right string) int {
 	matchLen := 0
 	for i := 0; i < len(left) && i < len(right); i++ {
@@ -235,6 +238,11 @@ func withJailbreakPrompt(prompt string, model string) string {
 		{
 			model:  "kimi-k2.6",
 			header: kimiK2_6JailbreakPrompt,
+			tail:   "",
+		},
+		{
+			model:  "glm-5.4",
+			header: glm5_4JailbreakPrompt,
 			tail:   "",
 		},
 	}
