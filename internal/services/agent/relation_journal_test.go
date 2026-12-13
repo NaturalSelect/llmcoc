@@ -8,15 +8,19 @@ import (
 	"testing"
 
 	"github.com/llmcoc/server/internal/models"
+	"github.com/llmcoc/server/internal/services/llm"
 )
 
-func useRelationWriter(t *testing.T, responses ...string) *sequentialFakeProvider {
-	t.Helper()
-	fake := &sequentialFakeProvider{jsonResponses: responses}
-	old := relationAgentLoader
-	relationAgentLoader = func() (agentHandle, error) { return agentHandle{provider: fake}, nil }
-	t.Cleanup(func() { relationAgentLoader = old })
+func archiveFake(responses ...string) *sequentialFakeProvider {
+	fake := &sequentialFakeProvider{}
+	for _, text := range responses {
+		fake.toolResponses = append(fake.toolResponses, llm.ToolChatResult{Content: text})
+	}
 	return fake
+}
+
+func testArchive(prov *sequentialFakeProvider) *directorArchive {
+	return &directorArchive{handle: agentHandle{provider: prov}, tools: directorTools(), cacheKey: "7:director", prefix: cm0Head()}
 }
 
 func TestSettlementWritesSeparateRelationJournals(t *testing.T) {
@@ -38,9 +42,10 @@ func TestSettlementWritesSeparateRelationJournals(t *testing.T) {
 	if err := models.DB.Create(&models.SessionNPC{SessionID: session.ID, Name: "海伦", Secret: "藏了信件", SessionMemory: "认出了印章"}).Error; err != nil {
 		t.Fatal(err)
 	}
-	fake := useRelationWriter(t,
+	fake := archiveFake(
 		`{"records":[{"id":1,"note":"人情已还","entry":"我救下了海伦"},{"id":3,"entry":"罗伊答应帮我"},{"id":1,"entry":"重复"},{"id":99,"entry":"编造"},{"id":4,"entry":"  "}]}`,
 		`{"records":[{"id":1,"entry":"我仍不信她","note":"绝不能公开"},{"id":3,"entry":"我愿意帮她"},{"id":2,"entry":"错配"}]}`)
+	setDirectorFakeHandle(t, session.ID, fake, 0)
 	messages := []models.Message{
 		{Kind: models.MessageKindWriter, Content: "艾米救下海伦，罗伊答应帮忙", WriterDirection: "隐藏指令"},
 		{Kind: models.MessageKindKP, Content: "私下交谈", VisibleTo: models.JSONField[[]uint]{Data: []uint{uid}}},
@@ -55,8 +60,9 @@ func TestSettlementWritesSeparateRelationJournals(t *testing.T) {
 	if len(fake.recordedMessages) != 2 {
 		t.Fatalf("应分别编写公开经历与私人日记：%d", len(fake.recordedMessages))
 	}
-	public, _ := json.Marshal(fake.recordedMessages[0])
-	private, _ := json.Marshal(fake.recordedMessages[1])
+	assertArchivePrefix(t, fake, 0, fake.recordedMessages[1][:len(fake.recordedMessages[1])-1])
+	public, _ := json.Marshal(fake.recordedMessages[0][3:])
+	private, _ := json.Marshal(fake.recordedMessages[1][3:])
 	for _, hidden := range []string{"藏了信件", "怀疑她", "认出了印章", "老李", "私下交谈", "隐藏指令", "系统消息", "未公开", "幻觉耳语"} {
 		if strings.Contains(string(public), hidden) {
 			t.Errorf("公开请求含不应发送的资料：%s", hidden)
@@ -113,8 +119,8 @@ func TestRelationUpdatesPrivateFailureKeepsPublicAndPreviousDiary(t *testing.T) 
 	card.SocialRelations.Data = []models.SocialRelation{sr("海伦", "旧友", "原备注")}
 	card.NPCDiaries.Data = map[string]models.RelationJournal{"海伦": {Summary: "旧日记"}}
 	session := makeTestSession(5, 1, card)
-	useRelationWriter(t, `{"records":[{"id":1,"entry":"共同经历"}]}`, `invalid`)
-	updates := prepareRelationUpdates(t.Context(), session, []models.Message{{Content: "重逢"}}, 0)
+	fake := archiveFake(`{"records":[{"id":1,"entry":"共同经历"}]}`, `invalid`)
+	updates := (relationWriter{testArchive(fake), session}).prepareUpdates(t.Context(), relationSubjects(session, 0))
 	applyRelationUpdates(&session.Players[0], updates[card.ID])
 	got := session.Players[0].CharacterCard
 	r := got.SocialRelations.Data[0]
@@ -124,8 +130,8 @@ func TestRelationUpdatesPrivateFailureKeepsPublicAndPreviousDiary(t *testing.T) 
 }
 
 func TestRelationJournalCompaction(t *testing.T) {
-	fake := &sequentialFakeProvider{jsonResponses: []string{`{"summary":"新摘要"}`, `{"summary":" "}`, `invalid`}}
-	w := relationWriter{handle: agentHandle{provider: fake}, session: &models.GameSession{}}
+	fake := archiveFake(`{"summary":"新摘要"}`, `{"summary":" "}`, `invalid`)
+	w := relationWriter{testArchive(fake), &models.GameSession{}}
 	journal := &models.RelationJournal{Summary: "旧摘要"}
 	for i := 1; i <= journalEntryLimit; i++ {
 		w.session.ID = uint(i)
@@ -139,6 +145,7 @@ func TestRelationJournalCompaction(t *testing.T) {
 	if got.Summary != "新摘要" || len(got.Entries) != journalKeepRecent || got.Entries[0].Text != "往事7" || got.Entries[1].Text != "往事8" || got.Entries[2].Text != "新经历" {
 		t.Fatalf("未保留最近原文：%+v", got)
 	}
+	assertArchivePrefix(t, fake, 0, w.prefix)
 	input := fake.recordedMessages[0][1].Content
 	if !strings.Contains(input, "旧摘要") || !strings.Contains(input, "往事6") || strings.Contains(input, "往事7") || strings.Contains(input, "新经历") {
 		t.Fatalf("压缩范围错误：%s", input)

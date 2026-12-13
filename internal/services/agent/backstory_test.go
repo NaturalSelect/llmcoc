@@ -7,15 +7,8 @@ import (
 	"testing"
 
 	"github.com/llmcoc/server/internal/models"
+	"github.com/llmcoc/server/internal/services/llm"
 )
-
-func newBackstoryTestHandle(prov *sequentialFakeProvider) agentHandle {
-	return agentHandle{
-		provider: prov,
-		config:   &models.AgentConfig{Role: models.AgentRoleWriter, IsActive: true},
-		enabled:  true,
-	}
-}
 
 func backstoryTestCard(name, backstory string, hp int) models.CharacterCard {
 	card := models.CharacterCard{Name: name, Occupation: "记者", Backstory: backstory}
@@ -69,16 +62,15 @@ func TestFilterBackstories(t *testing.T) {
 }
 
 func TestEvolveBackstories_ReturnsRewriteForAliveOnly(t *testing.T) {
-	prov := &sequentialFakeProvider{jsonResponses: []string{
-		`{"characters":[{"character_name":"活人","new_backstory":"旧经历。他再也不敢夜里走过码头。"},{"character_name":"死者","new_backstory":"不该出现"}]}`,
-	}}
+	prov := archiveFake(`{"characters":[{"character_name":"活人","new_backstory":"旧经历。他再也不敢夜里走过码头。"},{"character_name":"死者","new_backstory":"不该出现"}]}`)
 	session := &models.GameSession{ID: 7, Players: []models.SessionPlayer{
 		{CharacterCard: backstoryTestCard("活人", "旧经历。", 6)},
 		{CharacterCard: backstoryTestCard("死者", "死者的经历", 0)},
 	}}
-	msgs := []models.Message{{Role: models.MessageRoleAssistant, Content: "众人逃出了码头仓库。"}}
-
-	got := evolveBackstories(context.Background(), newBackstoryTestHandle(prov), session, msgs)
+	archive := testArchive(prov)
+	archive.prefix = append(archive.prefix, llm.ChatMessage{Role: "user", Content: "众人逃出了码头仓库。"})
+	got := evolveBackstories(t.Context(), archive, session, 0)
+	assertArchivePrefix(t, prov, 0, archive.prefix)
 
 	if len(got) != 1 || got["活人"] != "旧经历。他再也不敢夜里走过码头。" {
 		t.Fatalf("got %v, want only 活人 rewritten", got)
@@ -105,7 +97,7 @@ func TestEvolveBackstories_NoSurvivorSkipsLLM(t *testing.T) {
 		{CharacterCard: backstoryTestCard("死者", "经历", 0)},
 	}}
 
-	if got := evolveBackstories(context.Background(), newBackstoryTestHandle(prov), session, nil); got != nil {
+	if got := evolveBackstories(t.Context(), testArchive(prov), session, 0); got != nil {
 		t.Fatalf("got %v, want nil", got)
 	}
 	if len(prov.recordedMessages) != 0 {
@@ -114,29 +106,21 @@ func TestEvolveBackstories_NoSurvivorSkipsLLM(t *testing.T) {
 }
 
 func TestEvolveBackstories_InvalidJSONKeepsBackstory(t *testing.T) {
-	// NOTE: RepairJSON 需要真实 Provider，测试库没有 AgentConfig，修复必然失败，整体应返回 nil。
-	initEndSessionTestDB(t)
-	prov := &sequentialFakeProvider{jsonResponses: []string{`这不是 JSON`}}
+	prov := archiveFake(`这不是 JSON`)
 	session := &models.GameSession{ID: 9, Players: []models.SessionPlayer{
 		{CharacterCard: backstoryTestCard("活人", "旧经历", 6)},
 	}}
 
-	if got := evolveBackstories(context.Background(), newBackstoryTestHandle(prov), session, nil); len(got) != 0 {
+	if got := evolveBackstories(t.Context(), testArchive(prov), session, 0); len(got) != 0 {
 		t.Fatalf("got %v, want no rewrite on unparsable output", got)
 	}
 }
 
-// stubBackstoryEvolver 替换结算里的背景演变调用，返回调用计数。
-func stubBackstoryEvolver(t *testing.T, result map[string]string) *int {
+func stubBackstoryDirector(t *testing.T, sid uint, name, text string) *sequentialFakeProvider {
 	t.Helper()
-	calls := 0
-	prev := backstoryEvolver
-	backstoryEvolver = func(context.Context, *models.GameSession, []models.Message) map[string]string {
-		calls++
-		return result
-	}
-	t.Cleanup(func() { backstoryEvolver = prev })
-	return &calls
+	prov := archiveFake(fmt.Sprintf(`{"characters":[{"character_name":%q,"new_backstory":%q}]}`, name, text))
+	setDirectorFakeHandle(t, sid, prov, 0)
+	return prov
 }
 
 func eventsOfType(events []models.GameEvent, typ string) []models.GameEvent {
@@ -164,11 +148,11 @@ func newBackstoryEndSessionFixture(t *testing.T, sessionID uint, name string) (*
 
 func TestRunEndSession_EvolveBackstory_On_WinRewritesAndEmitsEvent(t *testing.T) {
 	initEndSessionTestDB(t)
-	calls := stubBackstoryEvolver(t, map[string]string{"演变者": "旧经历。他从此不再相信旧神的传说。"})
+	prov := stubBackstoryDirector(t, 60, "演变者", "旧经历。他从此不再相信旧神的传说。")
 	sess, card := newBackstoryEndSessionFixture(t, 60, "演变者")
 	sess.EvolveBackstory = true
 
-	events, err := RunEndSession(context.Background(), sess, nil, true, nil)
+	events, err := RunEndSession(t.Context(), sess, []models.Message{{Content: "他逃出了码头。"}}, true, nil)
 	if err != nil {
 		t.Fatalf("RunEndSession: %v", err)
 	}
@@ -182,17 +166,17 @@ func TestRunEndSession_EvolveBackstory_On_WinRewritesAndEmitsEvent(t *testing.T)
 	if len(got) != 1 || got[0].Character != "演变者" || got[0].Detail != "旧经历。他从此不再相信旧神的传说。" {
 		t.Errorf("backstory events = %+v, want one carrying the new text", got)
 	}
-	if *calls != 1 {
-		t.Errorf("evolver called %d times, want 1", *calls)
+	if len(prov.recordedMessages) != 1 {
+		t.Errorf("evolver called %d times, want 1", len(prov.recordedMessages))
 	}
 }
 
 func TestRunEndSession_EvolveBackstory_Off_NeverCallsEvolver(t *testing.T) {
 	initEndSessionTestDB(t)
-	calls := stubBackstoryEvolver(t, map[string]string{"保守者": "不该写入"})
+	prov := stubBackstoryDirector(t, 61, "保守者", "不该写入")
 	sess, card := newBackstoryEndSessionFixture(t, 61, "保守者")
 
-	events, err := RunEndSession(context.Background(), sess, nil, true, nil)
+	events, err := RunEndSession(t.Context(), sess, []models.Message{{Content: "他逃出了码头。"}}, true, nil)
 	if err != nil {
 		t.Fatalf("RunEndSession: %v", err)
 	}
@@ -205,14 +189,14 @@ func TestRunEndSession_EvolveBackstory_Off_NeverCallsEvolver(t *testing.T) {
 	if len(eventsOfType(events, "backstory")) != 0 {
 		t.Error("no backstory event expected when the switch is off")
 	}
-	if *calls != 0 {
-		t.Errorf("evolver called %d times, want 0", *calls)
+	if len(prov.recordedMessages) != 0 {
+		t.Errorf("evolver called %d times, want 0", len(prov.recordedMessages))
 	}
 }
 
 func TestRunEndSession_EvolveBackstory_On_LossDoesNotEvolve(t *testing.T) {
 	initEndSessionTestDB(t)
-	calls := stubBackstoryEvolver(t, map[string]string{"失败者": "不该写入"})
+	prov := stubBackstoryDirector(t, 62, "失败者", "不该写入")
 	sess, card := newBackstoryEndSessionFixture(t, 62, "失败者")
 	sess.EvolveBackstory = true
 
@@ -226,15 +210,15 @@ func TestRunEndSession_EvolveBackstory_On_LossDoesNotEvolve(t *testing.T) {
 	if updated.Backstory != "旧经历" {
 		t.Errorf("backstory = %q, want unchanged on a loss", updated.Backstory)
 	}
-	if len(eventsOfType(events, "backstory")) != 0 || *calls != 0 {
-		t.Errorf("loss must not evolve: events=%v calls=%d", events, *calls)
+	if len(eventsOfType(events, "backstory")) != 0 || len(prov.recordedMessages) != 0 {
+		t.Errorf("loss must not evolve: events=%v calls=%d", events, len(prov.recordedMessages))
 	}
 }
 
 func TestRunEndSession_EvolveBackstory_On_DeadInvestigatorKeepsBackstory(t *testing.T) {
 	initEndSessionTestDB(t)
 	// NOTE: 即使演变结果里误带了死者，结算也不能改写她的经历。
-	stubBackstoryEvolver(t, map[string]string{"殉职者": "不该写入"})
+	stubBackstoryDirector(t, 63, "殉职者", "不该写入")
 	uid := newEndSessionUser(t, "dead_user")
 	card := newEndSessionCard(t, "殉职者", models.CharacterStats{
 		MaxHP: 10, HP: 0, MaxMP: 10, MP: 5, MaxSAN: 99, SAN: 30, POW: 50,
@@ -247,7 +231,7 @@ func TestRunEndSession_EvolveBackstory_On_DeadInvestigatorKeepsBackstory(t *test
 	sess := makeTestSession(63, uid, *card)
 	sess.EvolveBackstory = true
 
-	events, err := RunEndSession(context.Background(), sess, nil, true, nil)
+	events, err := RunEndSession(t.Context(), sess, []models.Message{{Content: "他逃出了码头。"}}, true, nil)
 	if err != nil {
 		t.Fatalf("RunEndSession: %v", err)
 	}

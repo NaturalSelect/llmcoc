@@ -28,16 +28,14 @@ func TestQueryRelationHistoryScopeAndVisibility(t *testing.T) {
 	if !noSideEffectActions[decoded.Action] || narrateCompatibleActions[decoded.Action] {
 		t.Fatal("查询历史必须为先读结果的只读工具")
 	}
-	for _, enabled := range []bool{true, false} {
-		found := false
-		for _, tool := range directorTools(enabled) {
-			if tool.def.Name == call.Name {
-				found = true
-			}
+	found := false
+	for _, tool := range directorTools() {
+		if tool.def.Name == call.Name {
+			found = true
 		}
-		if !found {
-			t.Fatal("Director 没有查阅工具")
-		}
+	}
+	if !found {
+		t.Fatal("Director 没有查阅工具")
 	}
 	if noEncounterBatchPolicy()([]llm.ToolCall{call, policyCall("narrate", `{"reply":"结束"}`)}) == "" {
 		t.Fatal("不能与回复同批")

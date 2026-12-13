@@ -10,16 +10,14 @@ import (
 )
 
 func TestDirectorToolsIncludeGenerateNPCName(t *testing.T) {
-	for _, dramaturg := range []bool{false, true} {
-		found := false
-		for _, tool := range directorTools(dramaturg) {
-			if tool.def.Name == string(ToolGenerateNPCName) {
-				found = true
-			}
+	found := false
+	for _, tool := range directorTools() {
+		if tool.def.Name == string(ToolGenerateNPCName) {
+			found = true
 		}
-		if !found {
-			t.Errorf("directorTools(%v) should expose generate_npc_name", dramaturg)
-		}
+	}
+	if !found {
+		t.Error("directorTools() should expose generate_npc_name")
 	}
 	if _, ok := actionRegistry[ToolGenerateNPCName]; !ok {
 		t.Error("generate_npc_name should be registered in actionRegistry")

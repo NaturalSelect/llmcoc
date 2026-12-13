@@ -16,14 +16,12 @@ import (
 // 的并发调度。
 
 // directorBatchPolicy 构造 Director 原生工具循环的整批校验策略。
-// dramaturgConsultedThisTurn 由 run() 持有并跨轮次共享，用于保留"每回合最多咨询一次
-// 剧构顾问"的限制(这条限制跨越多轮 ChatWithTools 调用，必须用闭包捕获的指针维持)。
 // combat/chase/roundClosed 是 run() 持有的战斗/追逐状态与"本轮是否已推进过一个
 // 战斗/追逐回合"标记，用于战斗/追逐轮次的批次校验(见下方 ENCOUNTER SEQUENCING)。
 // pendingActions 是本次run收到的玩家声明集合，用于RULE 5判断"未行动者是否可推进"
 // ——按批次收集后，不在当前批次的PC不会有声明，不能因为它们未行动就卡住narrate。
 // emitProgress 用于在拒绝分支保留原有的 SSE 提示文案。
-func directorBatchPolicy(dramaturgConsultedThisTurn *bool, combat **models.CombatState, chase **models.ChaseState, roundClosed *bool, pendingActions []PlayerAction, emitProgress func(string)) toolBatchPolicy {
+func directorBatchPolicy(combat **models.CombatState, chase **models.ChaseState, roundClosed *bool, pendingActions []PlayerAction, emitProgress func(string)) toolBatchPolicy {
 	return func(calls []llm.ToolCall) string {
 		hasResponse := false
 		hasNonCompatible := false
@@ -320,20 +318,6 @@ func directorBatchPolicy(dramaturgConsultedThisTurn *bool, combat **models.Comba
 			seenInventoryOps[key] = true
 		}
 
-		dramaturgCalls := 0
-		for _, call := range calls {
-			if call.Name == string(ToolConsultDramaturg) {
-				dramaturgCalls++
-			}
-		}
-		if dramaturgCalls > 1 || (dramaturgCalls > 0 && *dramaturgConsultedThisTurn) {
-			emitProgress(progressThinking)
-			return "SYSTEM REJECT: consult_dramaturg may be called at most once per turn. Use the guidance you already received."
-		}
-		if dramaturgCalls > 0 {
-			*dramaturgConsultedThisTurn = true
-		}
-
 		return ""
 	}
 }
@@ -350,6 +334,7 @@ type directorDispatchState struct {
 	sid          uint
 	gctx         *GameContext
 	handles      map[models.AgentRole]agentHandle
+	archive      *directorArchive
 	tempNPCs     *[]models.SessionNPC
 	combat       **models.CombatState
 	chase        **models.ChaseState
@@ -395,6 +380,7 @@ func directorBatchDispatch(st directorDispatchState) toolBatchDispatch {
 			GCtx:        st.gctx,
 			Sid:         st.sid,
 			Handles:     st.handles,
+			archive:     st.archive,
 			TempNPCs:    st.tempNPCs,
 			HasEnd:      &hasEnd,
 			Combat:      st.combat,

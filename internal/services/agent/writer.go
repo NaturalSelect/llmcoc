@@ -137,7 +137,7 @@ func RunWriterStream(ctx context.Context, gctx GameContext, req WriterRequest, o
 	streamer, canStream := h.provider.(llm.ToolStreamer)
 	paintOK := start != nil && canStream && writerPaintAvailable(handles, gctx.Session.EnableNSFW)
 
-	tools, _, _ := buildToolState(directorTools(handles[models.AgentRoleDramaturg].isEnabled()))
+	tools, _, _ := buildToolState(directorTools())
 	if paintOK {
 		// NOTE: paint 和 reset_text 追加在 Director 工具列表之后，保持前缀稳定。
 		tools = append(tools, writerPaintTool(), writerResetTool())

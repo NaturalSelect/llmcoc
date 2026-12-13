@@ -3,10 +3,7 @@
 // 取代原来 director_history.go 里 Director 专用、"发送版/归档版"两份内容不一致的实现：
 // 发送版=归档版，历史轮原样持久化(含 reasoning/ReasoningBlocks)，按 (session_id,
 // agent_key) 落在 AgentTranscript(头部)加 AgentTranscriptTurn(一单元一行)两张表(具体设计见 models.AgentTranscript 的注释)，
-// 供 Director/Writer/Dramaturg/NPC/AI 陪玩共用同一套"按整轮裁剪 + 显式断点标记"逻辑。裁剪
-// 有两种互斥的策略(见 TrimStrategy)：TrimDropTurns 整轮丢弃(Writer/Dramaturg/NPC，
-// 轮内本就是纯文本，没有需要保留的中间结构)；TrimSummarize 不在这里改动历史(Director、
-// AI 陪玩，历史单元原样累积，只有 LLM 总结才会压缩它，见 director_summary.go)。
+// NOTE: Director 和陪玩只通过 LLM 总结压缩历史，不拆开工具调用与回执。
 //
 // 消息布局约定(Build 的返回值)：
 //
@@ -99,7 +96,7 @@ func transcriptTurnRunes(t models.TranscriptTurn) int64 {
 	return n
 }
 
-// trimTranscriptTurns 是 TrimDropTurns 策略(Writer/Dramaturg/NPC)的实现：从最旧的
+// trimTranscriptTurns 是 TrimDropTurns 策略的实现：从最旧的
 // 整轮开始批量丢弃，直到估算的总用量降到窗口的一半(低
 // 水位)，至少保留最近 1 轮；按回合(而不是按消息)裁剪保证不会拆散某一轮内部的
 // tool_call 与对应 tool 结果的配对。tokensPerRune = usedTokens/totalRunes 是"当前这次
@@ -213,9 +210,7 @@ func (c *ContextManager) flattenHistory(turns []models.TranscriptTurn) []llm.Cha
 
 // ContextOptions 配置 ContextManager 的用量阈值与裁剪策略。Window 是模型上下文窗口
 // 的 token 数，Window<=0 表示历史无限增长、永不裁剪。所有 agent 统一按 token 判断：
-// Director 从 ChatWithTools 的返回值拿 Usage，Writer/Dramaturg/NPC 通过
-// llm.WithUsageSink 拿 Usage；网关不返回 usage 时退化为按总字符数估算。Strategy 决定
-// 超限后具体怎么裁剪，零值 TrimDropTurns 是 Writer/Dramaturg/NPC 使用的默认值。
+// NOTE: 网关不返回 usage 时退化为按总字符数估算。
 type ContextOptions struct {
 	Window   int64
 	Strategy TrimStrategy
@@ -226,15 +221,15 @@ type ContextOptions struct {
 	// StripForeignReasoning 打开时，历史里 Agent 标记与本次 Agent 不同的单元展开时去掉推理内容：
 	// 推理签名绑定在产生它的模型上，换了另一个 Director 角色就不能原样回放。
 	StripForeignReasoning bool
+	// NOTE: 只在主持时启用，陪玩压缩不能生成 NPC 日记。
+	Archive *directorArchive
 }
 
 // TrimStrategy 选择 ContextManager 超过用量阈值后的裁剪方式。
 type TrimStrategy int
 
 const (
-	// TrimDropTurns 从最旧的整轮开始整体丢弃(trimTranscriptTurns)，是 Writer/
-	// Dramaturg/NPC 使用的默认策略——它们的轮本就是纯文本对话，没有需要单独保留的
-	// 中间结构，丢弃整轮最简单也最省空间。
+	// NOTE: 只适用于没有持久化结算结果的纯文本历史。
 	TrimDropTurns TrimStrategy = iota
 	// TrimSummarize 是 Director 和 AI 陪玩的策略：Observe/Commit 不改动历史，只报告上下文是否已满，
 	// 由调用方在单元边界上调用 compactHistory 做 LLM 总结。Director 的单元里有已经生效的

@@ -1062,9 +1062,8 @@ func TestFantasyProvider_OpenAICompatEndToEnd_Success(t *testing.T) {
 }
 
 // TestFantasyProvider_UsageSinkInvokedOnChat 验证Chat()(不像ChatWithTools那样把Usage放进
-// 返回值里)在ctx携带WithUsageSink时会用最终usage回调一次，供拿不到ToolChatResult的调用方
-// (Writer/Dramaturg/NPC等用Chat/ChatStream的agent)把usage送进自己的ContextManager；同时
-// 验证全局(role×model)统计不依赖sink,始终会被记录。
+// 返回值里)在ctx携带WithUsageSink时会用最终usage回调一次；同时验证全局(role×model)统计
+// 不依赖sink,始终会被记录。
 func TestFantasyProvider_UsageSinkInvokedOnChat(t *testing.T) {
 	resetStatsForTest()
 	srv, _ := newFakeChatCompletionsServer(t, func(w http.ResponseWriter, r *http.Request, _ int) {

@@ -1601,12 +1601,8 @@ func EndSession(c *gin.Context) {
 	models.DB.Model(&session).Update("status", models.SessionStatusEnded)
 	publishSessionChanged(session.ID, models.SessionStatusEnded, "end")
 
-	// Load recent messages as context for relation promotion
-	messages := agent.LoadEndGameMessages(uint(sessionID))
-	stripMessageImageDataURLTags(messages)
-
 	// NOTE: HTTP 手动结束没有 Director 填写的结算，固定传 win=false 且不带评分，只发基础金币。
-	_, txErr := agent.RunEndSession(context.Background(), &session, messages, false, nil)
+	_, txErr := agent.RunEndSession(context.Background(), &session, nil, false, nil)
 
 	removeSessionLock(session.ID)
 
@@ -1621,12 +1617,13 @@ func EndSession(c *gin.Context) {
 // AdminEndAllSessions 一键强制结束所有运行中(lobby/playing)的房间，供后端升级后清理与
 // 新版本编排逻辑不兼容的存量房间使用。与玩家自行结束不同：不收取 end_session_cost 费用
 // (强制下线非玩家自愿)，但复用 RunEndSession 做基础结算与角色恢复(回满HP/MP/SAN、撕卡、
-// 清疯狂)，win 固定为 false。RunEndSession 不读取 DirectorHistory，对旧数据结构安全。
+// 清疯狂)，win 固定为 false。
 func AdminEndAllSessions(c *gin.Context) {
 	adminID := c.GetUint("user_id")
 
 	var sessions []models.GameSession
 	if err := models.DB.
+		Preload("Scenario").
 		Preload("Players.User").
 		Preload("Players.CharacterCard").
 		Where("status IN ?", []string{string(models.SessionStatusLobby), string(models.SessionStatusPlaying)}).
@@ -1648,10 +1645,7 @@ func AdminEndAllSessions(c *gin.Context) {
 		models.DB.Model(session).Update("status", models.SessionStatusEnded)
 		publishSessionChanged(session.ID, models.SessionStatusEnded, "end")
 
-		messages := agent.LoadEndGameMessages(session.ID)
-		stripMessageImageDataURLTags(messages)
-
-		_, txErr := agent.RunEndSession(context.Background(), session, messages, false, nil)
+		_, txErr := agent.RunEndSession(context.Background(), session, nil, false, nil)
 		removeSessionLock(session.ID)
 
 		results = append(results, endAllResult{SessionID: session.ID, Name: session.Name, Settled: txErr == nil})

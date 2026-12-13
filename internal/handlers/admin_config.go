@@ -172,12 +172,9 @@ func AdminUpdateAgent(c *gin.Context) {
 		"director": true, "director_nsfw": true, "writer": true, "writer_nsfw": true, "lawyer": true,
 		"scripter": true, "architect": true, "compiler": true, "lore_researcher": true, "encounter_designer": true, "qa_guard": true,
 		"parser": true, "painter": true, "painter_nsfw": true, "painter_hq": true, "diffusion_translator": true, "embedding": true, "systemone": true,
-		// NOTE: dramaturg 是可选的剧情节奏顾问 Agent，由Director按需通过consult_dramaturg工具调用，
-		// 允许管理员配置其 provider/model，不配置即禁用。
-		"dramaturg": true,
 		// NOTE: companion 是 AI 陪玩，被点名时扮演 AI 卡池里的调查员。
 		"companion": true,
-		// NOTE: chore 承接人物卡生成、取名、结算改写、立绘描述等杂活，未启用时回落到 Writer。
+		// NOTE: chore 承接人物卡生成、取名、立绘描述等杂活，未启用时回落到 Writer。
 		"chore": true,
 	}
 	if !validRoles[role] {

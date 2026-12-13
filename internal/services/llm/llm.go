@@ -94,7 +94,7 @@ type usageSinkKey struct{}
 
 // WithUsageSink 把一个 usage 回调函数挂进 ctx；chat()/ChatStream 在一次调用实际完成
 // (拿到网关返回的 usage)时，如果 ctx 带了 sink 就调用一次。用于 Chat/ChatStream 这类不
-// 直接把 Usage 暴露在返回值里的方法(Writer/Dramaturg/NPC 等 agent 用的就是这两个)，
+// 直接把 Usage 暴露在返回值里的方法，
 // 把 usage 顺带送回给调用方做统计；ChatWithTools 已经把 Usage 放在 ToolChatResult 里
 // 直接返回，调用方不需要也不应该再挂 sink，否则同一次调用会被统计两次。
 func WithUsageSink(ctx context.Context, sink func(Usage)) context.Context {

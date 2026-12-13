@@ -103,12 +103,11 @@ func newDirectorRunGctx(sessionID uint, round int, userInput string) GameContext
 }
 
 // setDirectorFakeHandle 把只含一个Director假provider的agentHandle塞进sessionAgents
-// 缓存,绕开batchLoadAgents真实查DB/校验Provider绑定的路径;Dramaturg显式禁用。
+// 缓存,绕开batchLoadAgents真实查DB/校验Provider绑定的路径。
 func setDirectorFakeHandle(t *testing.T, sessionID uint, prov llm.Provider, contextWindow int) {
 	t.Helper()
 	sessionAgents.Store(sessionID, map[models.AgentRole]agentHandle{
-		models.AgentRoleDirector:  {provider: prov, config: &models.AgentConfig{Role: models.AgentRoleDirector, IsActive: true, ContextWindow: contextWindow}, enabled: true},
-		models.AgentRoleDramaturg: {enabled: false},
+		models.AgentRoleDirector: {provider: prov, config: &models.AgentConfig{Role: models.AgentRoleDirector, IsActive: true, ContextWindow: contextWindow}, enabled: true},
 	})
 	t.Cleanup(func() { deleteCachedAgents(sessionID) })
 }
@@ -235,7 +234,8 @@ func TestRun_DirectorSummarizesOldBeatsWhenOverThreshold(t *testing.T) {
 	second := responses.resultFor(2)
 	second.Usage.PromptTokens = 900
 	prov := &sequentialFakeProvider{toolResponses: []llm.ToolChatResult{
-		responses.resultFor(1), second, {Content: "<summary>前两个周期发生了很多事</summary>"}, responses.resultFor(3),
+		responses.resultFor(1), second, {Content: "<summary>前两个周期发生了很多事</summary>"},
+		{Content: `{"records":[]}`}, responses.resultFor(3),
 	}}
 	setDirectorFakeHandle(t, sessionID, prov, 1000)
 
@@ -250,13 +250,14 @@ func TestRun_DirectorSummarizesOldBeatsWhenOverThreshold(t *testing.T) {
 	}
 
 	turns := loadTranscript(t, sessionID, "director").Turns
-	if len(prov.recordedMessages) != 4 {
-		t.Fatalf("应有三次主持调用和一次总结，实际缓存键: %v", prov.recordedKeys)
+	if len(prov.recordedMessages) != 5 {
+		t.Fatalf("应有三次主持调用、一次总结和一次日记提取，实际缓存键: %v", prov.recordedKeys)
 	}
 	const headLen = 3
 	prefix := append([]llm.ChatMessage(nil), prov.recordedMessages[1]...)
 	prefix = append(prefix, flattenTranscriptTurns(before[1:])[2:]...)
 	assertDirectorSummaryPrefix(t, prov, 2, prefix)
+	assertDiaryPrefix(t, prov, 2)
 	if turns[0].Kind != "summary" || !strings.Contains(turns[0].Messages[0].Content, "前两个周期发生了很多事") {
 		t.Fatalf("历史最前面应是总结单元, got %+v", turns[0])
 	}
@@ -281,7 +282,7 @@ func TestRun_DirectorSummarizesOldBeatsWhenOverThreshold(t *testing.T) {
 		}
 	}
 
-	sent := prov.recordedMessages[3]
+	sent := prov.recordedMessages[4]
 	if !reflect.DeepEqual(sent[:headLen], prefix[:headLen]) {
 		t.Error("总结后的首次主持调用必须保持 head 不变")
 	}

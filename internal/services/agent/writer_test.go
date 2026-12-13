@@ -754,7 +754,7 @@ func TestRunWriterStream_SendsDirectorContextAndTools(t *testing.T) {
 
 	prov.mu.Lock()
 	defer prov.mu.Unlock()
-	if got, want := len(prov.sentTools[0]), len(directorTools(false)); got != want || got == 0 {
+	if got, want := len(prov.sentTools[0]), len(directorTools()); got != want || got == 0 {
 		t.Errorf("declared history tools = %d, want the full director tool list (%d)", got, want)
 	}
 }

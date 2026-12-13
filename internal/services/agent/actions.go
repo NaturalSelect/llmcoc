@@ -18,6 +18,7 @@ type ActionContext struct {
 	GCtx     *GameContext
 	Sid      uint
 	Handles  map[models.AgentRole]agentHandle
+	archive  *directorArchive
 	TempNPCs *[]models.SessionNPC
 
 	// 工具执行器写入、调度循环读取的可变状态。
@@ -49,7 +50,6 @@ type Action interface {
 var noSideEffectActions = map[ToolCallType]bool{
 	ToolRollDice:             true,
 	ToolCheckRule:            true,
-	ToolConsultDramaturg:     true,
 	ToolQueryClues:           true,
 	ToolQueryCharacter:       true,
 	ToolQueryRelationHistory: true,
@@ -94,7 +94,6 @@ var narrateCompatibleActions = map[ToolCallType]bool{
 // 未列出的动作不会产生结果。
 var actionRegistry = map[ToolCallType]Action{
 	ToolCheckRule:              checkRuleAction{},
-	ToolConsultDramaturg:       consultDramaturgAction{},
 	ToolRollDice:               rollDiceAction{},
 	ToolCreateNPC:              createNPCAction{},
 	ToolGenerateNPCName:        generateNPCNameAction{},
@@ -148,31 +147,6 @@ func (checkRuleAction) Execute(call ToolCall, actx ActionContext) []ToolResult {
 	doneL()
 	debugf("tool", "session=%d check_rule result=%s", actx.Sid, formatLawyerResults(results))
 	return []ToolResult{{Action: ToolCheckRule, Result: formatLawyerResultsXML(results)}}
-}
-
-// consultDramaturgAction 将Director汇报的进度转交给剧构顾问，获取节奏/走向指导。脱敏三层中的
-// 代码层在这里落地：即使Director不小心写入了真实姓名，也会在传给剧构顾问前被替换掉。
-type consultDramaturgAction struct{}
-
-func (consultDramaturgAction) Execute(call ToolCall, actx ActionContext) []ToolResult {
-	handle, ok := actx.Handles[models.AgentRoleDramaturg]
-	if !ok || !handle.isEnabled() {
-		debugf("tool", "session=%d consult_dramaturg unavailable: dramaturg disabled", actx.Sid)
-		return []ToolResult{{Action: ToolConsultDramaturg, Result: "dramaturg unavailable"}}
-	}
-	note := strings.TrimSpace(call.ProgressNote)
-	if note == "" {
-		return []ToolResult{{Action: ToolConsultDramaturg, Result: "consult_dramaturg failed: progress_note is required"}}
-	}
-	if actx.GCtx != nil {
-		note = sanitizeDramaturgNote(note, actx.GCtx.Session.Players)
-	}
-	debugf("tool", "session=%d consult_dramaturg note=%s", actx.Sid, note)
-	doneL := timedDebug("Dramaturg", "session=%d", actx.Sid)
-	guidance := runDramaturg(actx.Ctx, handle, *actx.GCtx, note)
-	doneL()
-	debugf("tool", "session=%d consult_dramaturg result=%s", actx.Sid, guidance)
-	return []ToolResult{{Action: ToolConsultDramaturg, Result: guidance}}
 }
 
 // ── Dice action ───────────────────────────────────────────────────────────────
@@ -1323,9 +1297,11 @@ func (endGameAction) Execute(call ToolCall, actx ActionContext) []ToolResult {
 	*actx.Outbox = append(*actx.Outbox, Output{Kind: OutputKP, Text: closing, Ended: true, CallID: call.CallID})
 	debugf("tool", "session=%d end_game summary=%s win=%v", actx.Sid, call.EndSummary, win)
 
-	msgs := LoadEndGameMessages(actx.GCtx.Session.ID)
+	if actx.archive != nil {
+		actx.archive.closing = closing
+	}
 	sessionSnap := actx.GCtx.Session
-	events, err := RunEndSessionWithEnding(actx.Ctx, &sessionSnap, msgs, win, call.Settlement, call.EndingName, call.EndSummary)
+	events, err := settleSession(actx.Ctx, &sessionSnap, nil, win, call.Settlement, call.EndingName, call.EndSummary, actx.archive)
 	if err != nil {
 		debugf("tool", "session=%d RunEndSession error: %v", actx.GCtx.Session.ID, err)
 	}

@@ -35,7 +35,7 @@ func storyDoc(n int) string {
 
 func TestStoryToolsRegistered(t *testing.T) {
 	found := map[string]bool{}
-	for _, tool := range directorTools(false) {
+	for _, tool := range directorTools() {
 		found[tool.def.Name] = true
 	}
 	for _, name := range []ToolCallType{ToolGrepStory, ToolReadStory} {

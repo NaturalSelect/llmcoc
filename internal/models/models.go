@@ -364,8 +364,7 @@ type ChatMsg struct {
 }
 
 // AgentTranscript 持久化单个 agent 在某个会话里跨回合的完整原生消息链，按会话+AgentKey
-// (如 "director"、"writer"、"dramaturg")联合唯一；旧会话里可能还有 "npc:<name>" 的遗留行，已不再读取。
-// 取代原来分散在 GameSession 上的 DirectorHistory/WriterHistory/DramaturgHistory 各自为政的存法：
+// (如 "director"、"companion")联合唯一，取代原来分散在 GameSession 上的历史字段：
 // internal/services/agent 包的 ContextManager(context_transcript.go)统一负责读写、
 // 按整轮 trim、以及在 head 末尾/已提交历史轮末尾标记 prompt cache 断点，具体设计见该文件。
 type AgentTranscript struct {
@@ -419,7 +418,7 @@ type TranscriptData struct {
 //
 // Director 的一个 floor 会按"发布单元"落成多条 TranscriptTurn：Floor 是所属周期编号，Unit 是
 // 周期内的单元序号，Kind 为空表示正常单元，"tail" 是周期结束时最后一个单元之后已完整的轮，
-// "summary" 是 LLM 总结出的历史摘要。Writer/NPC/Dramaturg 不使用这三个字段。
+// "summary" 是 LLM 总结出的历史摘要。
 type TranscriptTurn struct {
 	Seq       int             `json:"seq"`
 	Round     int             `json:"round"`
@@ -430,6 +429,8 @@ type TranscriptTurn struct {
 	// NOTE: Agent 是产生该单元的 Director 角色，空值表示 director（含旧数据），只有 Director 的转录使用。
 	Agent    string          `json:"agent,omitempty"`
 	Messages []TranscriptMsg `json:"messages"`
+	// NOTE: 仅随总结单元持久化，按人物卡 ID 和关系名隔离，不展开到对话消息里。
+	NPCDiaryDrafts map[uint]map[string]string `json:"npc_diary_drafts,omitempty"`
 }
 
 // TranscriptMsg 字段与 llm.ChatMessage 一一对应；models 不依赖 llm 包，单独定义一份
@@ -495,9 +496,6 @@ type GameSession struct {
 	GameStartTime string `gorm:"size:32" json:"-"`
 	GameTime      string `gorm:"size:32" json:"-"`
 	WriterHistory JSONField[[]ChatMsg] `gorm:"type:text" json:"-"`
-	// NOTE: DramaturgHistory 是剧构顾问独立的多轮进度线，与WriterHistory同结构；
-	// 只存Director脱敏后的progress_note与顾问回复，不与messages/WriterHistory共享数据源。
-	DramaturgHistory JSONField[[]ChatMsg]    `gorm:"type:text" json:"-"`
 	CombatState      JSONField[*CombatState]   `gorm:"type:text" json:"-"`
 	ChaseState       JSONField[*ChaseState]    `gorm:"type:text" json:"-"`
 	// NOTE: Clocks 记录本局进行中的危机时钟与模组机制进度；json:"-" 避免 GET /sessions/:id 把暗钟(Visible=false)泄露给普通玩家。
@@ -898,15 +896,11 @@ const (
 	// 在 ReAct 循环里用字段级工具逐块编辑内存草稿，最后 submit_draft 提交；
 	// 只做格式转换和技术字段补充，无权改写故事事实。
 	AgentRoleCompiler AgentRole = "compiler"
-	// NOTE: AgentRoleDramaturg 是可选的剧情节奏顾问；由Director按需通过consult_dramaturg
-	// 工具调用，只接收脱敏后的进度报告，不读取玩家原始数据。未配置provider/model时该工具
-	// 不会出现在Director工具列表中，Director按自身[ACTIVE-PACING]规则运作，不影响主流程。
-	AgentRoleDramaturg AgentRole = "dramaturg"
 	// NOTE: AgentRoleCompanion 是 AI 陪玩：被点名时扮演 AI 卡池里的调查员，在 ReAct 循环里通过网页端等价的工具
 	// 查看房间并提交回应。必须绑定支持 function calling 的模型；未启用或未绑定时房间里不能添加 AI，
 	// 已在房间里的 AI 被点名则自动提交兜底行动。它不在 batchLoadAgents 里，每次运行现读配置。
 	AgentRoleCompanion AgentRole = "companion"
-	// NOTE: AgentRoleChore 承接所有借用文本模型的杂活（人物卡生成与调整、NPC/卡池取名、结算关系提升、经历改写、立绘外貌描述），
+	// NOTE: AgentRoleChore 承接人物卡生成与调整、NPC/卡池取名、立绘外貌描述，
 	// 让 Writer 只负责剧情正文。未启用、未绑定或没有配置行时回落到 Writer，所以旧库升级后行为不变。它不走 batchLoadAgents 的必需角色。
 	AgentRoleChore AgentRole = "chore"
 )

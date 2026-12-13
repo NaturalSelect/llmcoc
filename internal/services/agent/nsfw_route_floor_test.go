@@ -29,7 +29,6 @@ func setRouteHandles(t *testing.T, sessionID uint, director, nsfw llm.Provider, 
 	sessionAgents.Store(sessionID, map[models.AgentRole]agentHandle{
 		models.AgentRoleDirector:     {provider: director, config: &models.AgentConfig{Role: models.AgentRoleDirector, IsActive: true, ProviderConfigID: &dirProv, ModelName: "m"}, enabled: true},
 		models.AgentRoleDirectorNSFW: {provider: nsfw, config: &models.AgentConfig{Role: models.AgentRoleDirectorNSFW, IsActive: true, ProviderConfigID: &nsfwProv, ModelName: "m"}, enabled: true},
-		models.AgentRoleDramaturg:    {enabled: false},
 	})
 	t.Cleanup(func() { deleteCachedAgents(sessionID) })
 }

@@ -147,13 +147,12 @@ func PrepareSchema(db *gorm.DB) error {
 	return nil
 }
 
-// purgeRetiredAgentData 清掉已下线的 npc / npc_nsfw 角色留在库里的死数据：延迟统计行（不清的话后台
-// 「按角色」统计会一直显示它们）和 NPC 的会话记录（agent_key 形如 npc:<名字>，后台会话上下文页会列出）。
-// 两者都已不再被读取，删除不可恢复；可重复执行。
+// NOTE: 清理已下线角色的统计、独立转录和专用设置，避免后台继续展示。Director 历史里的旧工具调用原样保留。
 func purgeRetiredAgentData() {
-	DB.Where("role IN ?", []string{"npc", "npc_nsfw"}).Delete(&LLMLatencyStat{})
-	DB.Where("agent_key LIKE ?", "npc:%").Delete(&AgentTranscript{})
-	DB.Where("agent_key LIKE ?", "npc:%").Delete(&AgentTranscriptTurn{})
+	DB.Where("role IN ?", []string{"npc", "npc_nsfw", "dramaturg"}).Delete(&LLMLatencyStat{})
+	DB.Where("agent_key LIKE ? OR agent_key = ?", "npc:%", "dramaturg").Delete(&AgentTranscript{})
+	DB.Where("agent_key LIKE ? OR agent_key = ?", "npc:%", "dramaturg").Delete(&AgentTranscriptTurn{})
+	DB.Where("key = ?", "dramaturg_history_max_tokens").Delete(&SiteSetting{})
 }
 
 func seedDefaultData() {
@@ -180,8 +179,7 @@ func seedDefaultSiteSettings() {
 		"revive_base_cost":           "2000",
 		"end_session_cost":           "200",
 		"sanatorium_cost":            "50",
-		// NOTE: dramaturg_history_max_tokens 专用于剧构顾问自己的进度对话历史。
-		"dramaturg_history_max_tokens": "100000",
+
 		"max_consecutive_empty_rounds": strconv.Itoa(DefaultMaxConsecutiveEmptyRounds),
 		"max_character_drafts":         "3",
 		// NOTE: 全局 NSFW 总开关（区别于房间级 enable_nsfw）；默认允许，保持升级前后行为一致。
@@ -267,11 +265,11 @@ func seedDefaultShopItems() {
 
 func seedDefaultAgentConfigs() {
 	// Remove obsolete agent roles that no longer exist in the pipeline.
-	// NOTE: providence 已改名为 dramaturg，需清理老库中遗留的 providence 行，否则会在后台Agent列表里以裸role字符串显示。
+	// NOTE: 剧情节奏由 Director 自行判断，清理 dramaturg 及其旧名 providence。
 	// translator 已移除（architect 直接用 ask_lawyer 核验锚点），同理清理老库遗留行。
 	// evaluator / growth 已移除（评分和技能提升改由 Director 在 end_game 里填写），同理清理老库遗留行。
 	// npc / npc_nsfw 已移除（NPC 改由 Director 直接扮演），同理清理老库遗留行。
-	DB.Where("role IN ?", []string{"judger", "editor", "lore_researcher", "encounter_designer", "anti_cheat", "providence", "translator", "evaluator", "growth", "npc", "npc_nsfw"}).Delete(&AgentConfig{})
+	DB.Where("role IN ?", []string{"judger", "editor", "lore_researcher", "encounter_designer", "anti_cheat", "providence", "dramaturg", "translator", "evaluator", "growth", "npc", "npc_nsfw"}).Delete(&AgentConfig{})
 
 	var provID *uint
 	var prov LLMProviderConfig
@@ -309,9 +307,6 @@ func seedDefaultAgentConfigs() {
 		// 编译是多轮工具调用：每次调用只写草稿的一部分，所以单次响应的 token 压力远小于旧的整份 JSON 提交，
 		// 但模型可能在一轮里并行发出多个写入调用，MaxTokens 仍需留足余量。
 		{Role: AgentRoleCompiler, ProviderConfigID: provID, ModelName: model, MaxTokens: 128000, Temperature: 0.15, ThinkingLevel: "low", IsActive: true},
-		// NOTE: dramaturg 默认关闭,需要管理员单独绑定 provider 才会被路由;未启用时该工具不会
-		// 出现在Director工具列表中,Director按自身[ACTIVE-PACING]规则自行判断节奏,不影响主流程。
-		{Role: AgentRoleDramaturg, ProviderConfigID: provID, ModelName: model, MaxTokens: 500, Temperature: 0.5, ThinkingLevel: "low", IsActive: false},
 		// NOTE: companion 默认关闭，需要管理员绑定支持 function calling 的模型；未启用时房间里不能添加 AI 陪玩。
 		{Role: AgentRoleCompanion, ProviderConfigID: provID, ModelName: model, MaxTokens: 1500, Temperature: 0.7, ThinkingLevel: "low", IsActive: false},
 		// NOTE: chore 默认关闭：播种出来的行绑的是第一个 provider 加 gpt-4o，直接启用会悄悄换掉人物卡生成等功能原来用的 Writer 模型；

@@ -29,7 +29,7 @@ const directorSummaryPrompt = `<compact_history>
 请把此前的对局记录总结成一份供 KP 之后继续主持时参考的"故事至今"，必须保留：
 1. 事件时间线（按发生顺序，写清谁在什么地点做了什么）；
 2. 调查员已经获得的线索和已知信息；
-3. NPC 的状态、位置与对调查员的态度；
+3. NPC 的状态、位置与对调查员的态度，标明与各调查员已公开的关系转折和约定；
 4. 已经结算的数值和物品变化（生命、理智、物品、时间、关系等）；
 5. 尚未解决的悬念、KP 做出的承诺和已经公开的约定；
 6. 当前场景、位置，以及最近一次点名的问题；
@@ -84,7 +84,7 @@ func newSummarizer(h agentHandle, cacheKey string, tools []scripterTool) summari
 			if err := ctx.Err(); err != nil {
 				return "", err
 			}
-			out, err := requestSummary(ctx, h.provider, cacheKey, msgs, defs)
+			out, err := requestReadOnlyText(ctx, h.provider, cacheKey, msgs, defs)
 			if err != nil {
 				lastErr = err
 				continue
@@ -100,17 +100,17 @@ func newSummarizer(h agentHandle, cacheKey string, tools []scripterTool) summari
 	}
 }
 
-func requestSummary(ctx context.Context, provider llm.Provider, cacheKey string, msgs []llm.ChatMessage, tools []llm.ToolDefinition) (string, error) {
+func requestReadOnlyText(ctx context.Context, provider llm.Provider, cacheKey string, msgs []llm.ChatMessage, tools []llm.ToolDefinition) (string, error) {
 	if len(tools) == 0 {
 		return provider.Chat(ctx, cacheKey, msgs)
 	}
-	// NOTE: 改动工具声明或 tool_choice 会破坏前缀缓存。总结只读，绝不分发返回的工具调用。
+	// NOTE: 改动工具声明或 tool_choice 会破坏前缀缓存。归档只读，绝不分发返回的工具调用。
 	result, err := provider.ChatWithTools(ctx, cacheKey, msgs, tools)
 	if err != nil {
 		return "", err
 	}
 	if len(result.ToolCalls) > 0 {
-		return "", errors.New("unexpected tool call during summary")
+		return "", errors.New("unexpected tool call during read-only request")
 	}
 	return result.Content, nil
 }
@@ -189,7 +189,8 @@ func (c *ContextManager) compactHistory(ctx context.Context, summarize summarize
 		return false, nil
 	}
 
-	text, err := summarize(ctx, format.messages(c, c.data.Turns[:cut]))
+	msgs := format.messages(c, c.data.Turns[:cut])
+	text, err := summarize(ctx, msgs)
 	if err != nil {
 		return false, err
 	}
@@ -201,6 +202,11 @@ func (c *ContextManager) compactHistory(ctx context.Context, summarize summarize
 			Content: format.wrap(c.data.Turns[:cut], text),
 		}},
 		Compacted: true,
+	}
+	if a := c.opts.Archive; a != nil {
+		// NOTE: 总结成功才提取一次。复用同一切点的前缀，替换末尾指令，草稿和总结同一行提交。
+		a.extractDiaries(ctx, msgs[:len(msgs)-1])
+		summary.NPCDiaryDrafts = a.drafts
 	}
 	rest := append([]models.TranscriptTurn(nil), c.data.Turns[cut:]...)
 	c.data.Turns = append([]models.TranscriptTurn{summary}, rest...)

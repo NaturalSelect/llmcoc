@@ -73,10 +73,11 @@ func TestSeedDefaultAgentConfigs_RemovesEvaluatorAndGrowth(t *testing.T) {
 	}
 }
 
-func TestSeedDefaultAgentConfigs_RemovesNPCRoles(t *testing.T) {
+func TestSeedDefaultAgentConfigs_RemovesRetiredRoles(t *testing.T) {
 	db := openSeedTestDB(t)
+	retired := []string{"npc", "npc_nsfw", "dramaturg"}
 
-	for _, role := range []string{"npc", "npc_nsfw"} {
+	for _, role := range retired {
 		if err := db.Create(&AgentConfig{Role: AgentRole(role), ModelName: "gpt-4o", IsActive: true}).Error; err != nil {
 			t.Fatalf("seed legacy %s row: %v", role, err)
 		}
@@ -84,7 +85,7 @@ func TestSeedDefaultAgentConfigs_RemovesNPCRoles(t *testing.T) {
 
 	seedDefaultAgentConfigs()
 
-	for _, role := range []string{"npc", "npc_nsfw"} {
+	for _, role := range retired {
 		var count int64
 		db.Model(&AgentConfig{}).Where("role = ?", role).Count(&count)
 		if count != 0 {
@@ -98,19 +99,19 @@ func TestSeedDefaultAgentConfigs_RemovesNPCRoles(t *testing.T) {
 	}
 }
 
-// TestPurgeRetiredAgentData 验证已下线的 npc 角色留下的统计行和会话记录被清掉，其余数据原样保留，且可重复执行。
+// NOTE: 已下线角色的统计、独立转录和专用设置应被清理，其余数据原样保留，重复启动也不重新播种。
 func TestPurgeRetiredAgentData(t *testing.T) {
 	db := openSeedTestDB(t)
-	if err := db.AutoMigrate(&LLMLatencyStat{}, &AgentTranscript{}, &AgentTranscriptTurn{}); err != nil {
+	if err := db.AutoMigrate(&LLMLatencyStat{}, &AgentTranscript{}, &AgentTranscriptTurn{}, &SiteSetting{}); err != nil {
 		t.Fatalf("auto-migrate: %v", err)
 	}
 
-	for _, role := range []string{"npc", "npc_nsfw", "director", "writer"} {
+	for _, role := range []string{"npc", "npc_nsfw", "dramaturg", "director", "writer"} {
 		if err := db.Create(&LLMLatencyStat{Role: role, Model: "gpt-4o", Method: "chat", Count: 1}).Error; err != nil {
 			t.Fatalf("seed stat %s: %v", role, err)
 		}
 	}
-	for _, key := range []string{"npc:老板", "npc:醉汉", "director", "writer"} {
+	for _, key := range []string{"npc:老板", "npc:醉汉", "dramaturg", "director", "writer"} {
 		if err := db.Create(&AgentTranscript{SessionID: 1, AgentKey: key}).Error; err != nil {
 			t.Fatalf("seed transcript %s: %v", key, err)
 		}
@@ -119,8 +120,23 @@ func TestPurgeRetiredAgentData(t *testing.T) {
 		}
 	}
 
-	purgeRetiredAgentData()
-	purgeRetiredAgentData()
+	for _, key := range []string{"dramaturg_history_max_tokens", "max_consecutive_empty_rounds"} {
+		if err := db.Create(&SiteSetting{Key: key, Value: "7"}).Error; err != nil {
+			t.Fatalf("seed setting %s: %v", key, err)
+		}
+	}
+
+	for range 2 {
+		purgeRetiredAgentData()
+		seedDefaultSiteSettings()
+	}
+
+	if got := GetSiteSetting("dramaturg_history_max_tokens", ""); got != "" {
+		t.Errorf("retired setting still present: %q", got)
+	}
+	if got := GetSiteSetting("max_consecutive_empty_rounds", ""); got != "7" {
+		t.Errorf("unrelated setting = %q, want 7", got)
+	}
 
 	var roles []string
 	db.Model(&LLMLatencyStat{}).Order("role").Pluck("role", &roles)

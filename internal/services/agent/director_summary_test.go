@@ -246,7 +246,7 @@ func TestDirectorSummarizer_RetriesAndExtractsTag(t *testing.T) {
 	h := agentHandle{provider: prov, config: &models.AgentConfig{Role: models.AgentRoleDirectorNSFW}}
 	cm := newSummaryTestManager(summaryTestTurns(1), 1_000, 900)
 	msgs := directorSummaryFormat.messages(cm, cm.data.Turns)
-	summarize := newSummarizer(h, h.cacheKey("1"), directorTools(false))
+	summarize := newSummarizer(h, h.cacheKey("1"), directorTools())
 	got, err := summarize(t.Context(), msgs)
 	if err != nil || got != "事件A\n事件B" {
 		t.Fatalf("总结 = %q, err = %v", got, err)
@@ -263,7 +263,7 @@ func TestDirectorSummarizer_RetriesAndExtractsTag(t *testing.T) {
 
 func TestDirectorSummarizer_GivesUpAfterMaxAttempts(t *testing.T) {
 	prov := &sequentialFakeProvider{toolResponses: []llm.ToolChatResult{{Content: "a"}, {Content: "b"}, {Content: "c"}, {Content: "<summary>late</summary>"}}}
-	summarize := newSummarizer(agentHandle{provider: prov}, "1:director", directorTools(false))
+	summarize := newSummarizer(agentHandle{provider: prov}, "1:director", directorTools())
 	if _, err := summarize(t.Context(), cm0Head()); err == nil {
 		t.Fatal("连续 3 次没有标签应失败")
 	}
@@ -274,7 +274,7 @@ func TestDirectorSummarizer_GivesUpAfterMaxAttempts(t *testing.T) {
 
 func TestDirectorSummarizer_StopsOnCancelledContext(t *testing.T) {
 	prov := &sequentialFakeProvider{}
-	summarize := newSummarizer(agentHandle{provider: prov}, "1:director", directorTools(false))
+	summarize := newSummarizer(agentHandle{provider: prov}, "1:director", directorTools())
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if _, err := summarize(ctx, cm0Head()); !errors.Is(err, context.Canceled) {

@@ -505,11 +505,10 @@ func TestAdminUpdateAgent_TranslatorRejected(t *testing.T) {
 	}
 }
 
-// TestAdminUpdateAgent_NPCRolesRejected 验证已下线的 npc / npc_nsfw 角色不再被接受，NPC 改由 Director 直接扮演。
-func TestAdminUpdateAgent_NPCRolesRejected(t *testing.T) {
+func TestAdminUpdateAgent_RetiredRolesRejected(t *testing.T) {
 	initTestDB(t)
 	r := adminConfigRouter()
-	for _, role := range []string{"npc", "npc_nsfw"} {
+	for _, role := range []string{"npc", "npc_nsfw", "dramaturg"} {
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, jsonReq("PUT", "/admin/config/agents/"+role, map[string]any{
 			"model_name":     "gpt-4o",

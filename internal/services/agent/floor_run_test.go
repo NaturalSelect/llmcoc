@@ -64,8 +64,7 @@ func toolRound(calls ...llm.ToolCall) llm.ToolChatResult {
 func setFloorHandles(t *testing.T, sessionID uint, director llm.Provider) {
 	t.Helper()
 	handles := map[models.AgentRole]agentHandle{
-		models.AgentRoleDirector:  {provider: director, config: &models.AgentConfig{Role: models.AgentRoleDirector, IsActive: true}, enabled: true},
-		models.AgentRoleDramaturg: {enabled: false},
+		models.AgentRoleDirector: {provider: director, config: &models.AgentConfig{Role: models.AgentRoleDirector, IsActive: true}, enabled: true},
 	}
 	sessionAgents.Store(sessionID, handles)
 	t.Cleanup(func() { deleteCachedAgents(sessionID) })
@@ -476,8 +475,7 @@ func TestFloor_ContextFullStopsWithStopContext(t *testing.T) {
 		}, nil
 	}}
 	sessionAgents.Store(uint(sid), map[models.AgentRole]agentHandle{
-		models.AgentRoleDirector:  {provider: prov, config: &models.AgentConfig{Role: models.AgentRoleDirector, IsActive: true, ContextWindow: 1000}, enabled: true},
-		models.AgentRoleDramaturg: {enabled: false},
+		models.AgentRoleDirector: {provider: prov, config: &models.AgentConfig{Role: models.AgentRoleDirector, IsActive: true, ContextWindow: 1000}, enabled: true},
 	})
 	t.Cleanup(func() { deleteCachedAgents(sid) })
 
@@ -595,12 +593,12 @@ func TestFloor_MidFloorCompactContinuesSameFloor(t *testing.T) {
 	prov := &sequentialFakeProvider{toolResponses: []llm.ToolChatResult{
 		{ToolCalls: []llm.ToolCall{floorCall("h1", "hint", map[string]any{"hint": "备注1"})}, Usage: llm.Usage{PromptTokens: 80_000}},
 		{Content: "<summary>旧周期的摘要</summary>"},
+		{Content: `{"records":[]}`},
 		{ToolCalls: []llm.ToolCall{floorCall("r1", "narrate", map[string]any{"reply": "总结之后的回复。"})}, Usage: llm.Usage{PromptTokens: 100}},
 		toolRound(floorCall("a1", "ask_players", map[string]any{"targets": []string{"甲"}, "question": "你怎么做？"})),
 	}}
 	sessionAgents.Store(uint(sid), map[models.AgentRole]agentHandle{
-		models.AgentRoleDirector:  {provider: prov, config: &models.AgentConfig{Role: models.AgentRoleDirector, IsActive: true, ContextWindow: 100_000}, enabled: true},
-		models.AgentRoleDramaturg: {provider: prov, enabled: true},
+		models.AgentRoleDirector: {provider: prov, config: &models.AgentConfig{Role: models.AgentRoleDirector, IsActive: true, ContextWindow: 100_000}, enabled: true},
 	})
 	t.Cleanup(func() { deleteCachedAgents(sid) })
 
@@ -612,17 +610,17 @@ func TestFloor_MidFloorCompactContinuesSameFloor(t *testing.T) {
 	if out.Stop != StopNone || out.Ask == nil {
 		t.Fatalf("周期应以 ask 自然结束, got Stop=%q Ask=%+v", out.Stop, out.Ask)
 	}
-	if got := len(prov.recordedMessages); got != 4 {
-		t.Fatalf("provider 调用次数 = %d, want 4(含一次总结)", got)
+	if got := len(prov.recordedMessages); got != 5 {
+		t.Fatalf("provider 调用次数 = %d, want 5(含总结和日记提取)", got)
 	}
 	first := prov.recordedMessages[0]
 	assertDirectorSummaryPrefix(t, prov, 1, first[:len(first)-2])
+	assertDiaryPrefix(t, prov, 1)
 	if out.Messages != 2 {
 		t.Errorf("Messages = %d, want 2(narrate + ask)", out.Messages)
 	}
 
-	// 总结发生在第 1 轮之后：第 2、3 次调用收到的 msgs 以 head + 总结开头，且仍含本周期的 opening 和备注轮。
-	for _, idx := range []int{2, 3} {
+	for _, idx := range []int{3, 4} {
 		sent := prov.recordedMessages[idx]
 		const headLen = 3
 		if len(sent) <= headLen || !strings.HasPrefix(sent[headLen].Content, "<story_so_far") {

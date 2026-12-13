@@ -180,27 +180,32 @@ func applySkillGrowth(card *models.CharacterCard, skills []string) []models.Game
 // 返回玩家可见的结算事件（金币、技能成长、数值恢复、疯狂解除、经历改写），结算失败时为空。
 // 调用方保证 session 已预加载 Players 和 CharacterCard。
 func RunEndSession(ctx context.Context, session *models.GameSession, messages []models.Message, win bool, settlement []PlayerSettlement) ([]models.GameEvent, error) {
-	return RunEndSessionWithEnding(ctx, session, messages, win, settlement, "", "")
+	return settleSession(ctx, session, messages, win, settlement, "", "", nil)
 }
 
-// RunEndSessionWithEnding 在 RunEndSession 的基础上按触发结局应用模组定义的 SAN 奖惩（匹配不到时回退 3D6 恢复）。
-func RunEndSessionWithEnding(ctx context.Context, session *models.GameSession, messages []models.Message, win bool, settlement []PlayerSettlement, endingName, endSummary string) ([]models.GameEvent, error) {
+func settleSession(ctx context.Context, session *models.GameSession, messages []models.Message, win bool, settlement []PlayerSettlement, endingName, endSummary string, archive *directorArchive) ([]models.GameEvent, error) {
 	defer deleteCachedAgents(session.ID)
-	stripMessageImageDataURLTags(messages)
+	// NOTE: 事务里再读 bot ID 会占用 SQLite 的唯一连接。
+	companionID := models.CompanionUserID()
+	subjects := relationSubjects(session, companionID)
+	if archive == nil && (len(subjects) > 0 || win && session.EvolveBackstory) {
+		archive = loadSettlementArchive(ctx, session, messages)
+	}
+	if archive != nil {
+		archive = archive.forSettlement()
+	}
 
 	// NOTE: 背景演变与关系提升互不依赖，并行执行，避免结算多等一次 LLM 调用；两者都只读 session。
 	var evolved map[string]string
 	var wg sync.WaitGroup
-	if win && session.EvolveBackstory {
+	if win && session.EvolveBackstory && archive != nil {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			evolved = backstoryEvolver(ctx, session, messages)
+			evolved = evolveBackstories(ctx, archive, session, companionID)
 		}()
 	}
-	// NOTE: 事务里再读 bot ID 会占用 SQLite 的唯一连接。
-	companionID := models.CompanionUserID()
-	relationUpdates := prepareRelationUpdates(ctx, session, messages, companionID)
+	relationUpdates := (relationWriter{archive, session}).prepareUpdates(ctx, subjects)
 	wg.Wait()
 
 	settlementByChar := make(map[string]PlayerSettlement, len(settlement))

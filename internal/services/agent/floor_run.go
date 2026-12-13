@@ -36,7 +36,6 @@ type floorRun struct {
 	kpStreak        int
 	ask             *AskResult
 	roundClosed     bool
-	dramaturgDone   bool
 	combat          *models.CombatState
 	chase           *models.ChaseState
 	published       int
@@ -74,6 +73,10 @@ func (f *floorRun) stallLimit() int {
 
 // afterCall 接到 toolLoopOptions.afterCall：记下本次用量和上下文是否已满，供 afterDispatch 决定是否就地总结。
 func (f *floorRun) afterCall(usage llm.Usage, msgs []llm.ChatMessage) []llm.ChatMessage {
+	// NOTE: end_game 在分发中执行，末尾的 assistant 此时还没有配齐工具回执。
+	if archive := f.cm.opts.Archive; archive != nil {
+		archive.prefix = msgs[: len(msgs)-1 : len(msgs)-1]
+	}
 	out, full := f.cm.observe(usage, msgs)
 	f.contextFull = full
 	f.lastUsage = usage
@@ -309,22 +312,7 @@ func run(ctx context.Context, gctx GameContext) (RunOutput, error) {
 	role, routeLog := pickDirectorRole(ctx, gctx, handles, cm.LastAgent())
 	gctx.DirectorRole = role
 	gctx.recordRouteLog(routeLog, role, cm.NextFloor())
-	director := handles[role]
-	directorWindow := int64(0)
-	if director.config != nil {
-		directorWindow = int64(director.config.ContextWindow)
-	}
-	kpSysPrompt := director.systemPrompt(renderKPPersona(gctx.Session))
-	turnAgent := ""
-	if role != models.AgentRoleDirector {
-		turnAgent = string(role)
-	}
-	cm.Configure(buildKPHead(gctx, kpSysPrompt), ContextOptions{
-		Window:                directorWindow,
-		Strategy:              TrimSummarize,
-		Agent:                 turnAgent,
-		StripForeignReasoning: !sameModelConfig(handles[models.AgentRoleDirector].config, handles[models.AgentRoleDirectorNSFW].config),
-	})
+	archive := configureDirector(cm, gctx, handles)
 	debugf("run", "session=%d director_role=%s", sid, role)
 	// 老会话transcript为空但messages表有历史时，用旧的扁平transcript当作seq=0的一轮
 	// 种子先提交进去；它没有任何工具调用，总结时按纯文本原样放进输入。
@@ -334,9 +322,7 @@ func run(ctx context.Context, gctx GameContext) (RunOutput, error) {
 	// NOTE: 新周期开始前先看历史是否逼近窗口，逼近就用 Director 自己的模型把较早的拍总结掉。
 	// 旧会话的正文回填和水位初始化只做一次，要在总结之前：Build 和总结看到的都是补齐后的历史。
 	cm.initProseHistory()
-	tools := directorTools(handles[models.AgentRoleDramaturg].isEnabled())
-	cacheKey := director.cacheKey(fmt.Sprint(sid))
-	summarize := newSummarizer(director, cacheKey, tools)
+	summarize := newSummarizer(archive.handle, archive.cacheKey, archive.tools)
 	cm.MaybeCompact(ctx, summarize)
 
 	balanceRules := strings.TrimSpace(models.GetSiteSetting("balance_rules", models.DefaultBalanceRules))
@@ -353,6 +339,7 @@ func run(ctx context.Context, gctx GameContext) (RunOutput, error) {
 		sid:          sid,
 		gctx:         &gctx,
 		handles:      handles,
+		archive:      archive,
 		tempNPCs:     &tempNPCs,
 		combat:       &fr.combat,
 		chase:        &fr.chase,
@@ -367,13 +354,13 @@ func run(ctx context.Context, gctx GameContext) (RunOutput, error) {
 	round := 0
 	directorStart := time.Now()
 	finalMsgs, loopErr := runToolLoop(ctx, toolLoopOptions{
-		handle:           director,
+		handle:           archive.handle,
 		stage:            "director",
 		msgs:             kpMsgs,
-		tools:            tools,
-		cacheKeyOverride: cacheKey,
+		tools:            archive.tools,
+		cacheKeyOverride: archive.cacheKey,
 		maxRounds:        0,
-		batchPolicy:      directorBatchPolicy(&fr.dramaturgDone, &fr.combat, &fr.chase, &fr.roundClosed, gctx.PendingActions, emitProgress),
+		batchPolicy:      directorBatchPolicy(&fr.combat, &fr.chase, &fr.roundClosed, gctx.PendingActions, emitProgress),
 		batchDispatch:    fr.guard.wrapDispatch(directorBatchDispatch(st)),
 		afterCall:        fr.afterCall,
 		afterDispatch:    fr.afterDispatch,

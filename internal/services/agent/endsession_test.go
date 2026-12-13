@@ -236,6 +236,9 @@ func initEndSessionTestDB(t *testing.T) {
 		&models.User{},
 		&models.CharacterCard{},
 		&models.GameEvaluation{},
+		&models.AgentTranscript{},
+		&models.AgentTranscriptTurn{},
+		&models.Message{},
 	); err != nil {
 		t.Fatalf("auto-migrate: %v", err)
 	}
@@ -852,7 +855,7 @@ func TestParseEndingSANReward(t *testing.T) {
 	}
 }
 
-func TestRunEndSessionWithEnding_UsesEndingSANReward(t *testing.T) {
+func TestSettleSession_UsesEndingSANReward(t *testing.T) {
 	initEndSessionTestDB(t)
 	uid := newEndSessionUser(t, "ending_san_user")
 
@@ -872,9 +875,9 @@ func TestRunEndSessionWithEnding_UsesEndingSANReward(t *testing.T) {
 	c1 := newEndSessionCard(t, "调查员一", models.CharacterStats{MaxHP: 10, HP: 10, MaxMP: 10, MP: 10, MaxSAN: 90, SAN: 50, POW: 50, Luck: 99}, nil)
 	s1 := makeTestSession(201, uid, *c1)
 	s1.Scenario = scenario
-	evs1, err := RunEndSessionWithEnding(context.Background(), s1, nil, true, nil, "完美封印", "")
+	evs1, err := settleSession(context.Background(), s1, nil, true, nil, "完美封印", "", nil)
 	if err != nil {
-		t.Fatalf("RunEndSessionWithEnding win: %v", err)
+		t.Fatalf("SettleSession win: %v", err)
 	}
 	var u1 models.CharacterCard
 	models.DB.First(&u1, c1.ID)
@@ -895,8 +898,8 @@ func TestRunEndSessionWithEnding_UsesEndingSANReward(t *testing.T) {
 	c2 := newEndSessionCard(t, "调查员二", models.CharacterStats{MaxHP: 10, HP: 10, MaxMP: 10, MP: 10, MaxSAN: 90, SAN: 50, POW: 50, Luck: 50}, nil)
 	s2 := makeTestSession(202, uid, *c2)
 	s2.Scenario = scenario
-	if _, err := RunEndSessionWithEnding(context.Background(), s2, nil, false, nil, "", "触发结局[虚空吞噬]：调查员未能阻止仪式"); err != nil {
-		t.Fatalf("RunEndSessionWithEnding loss: %v", err)
+	if _, err := settleSession(context.Background(), s2, nil, false, nil, "", "触发结局[虚空吞噬]：调查员未能阻止仪式", nil); err != nil {
+		t.Fatalf("SettleSession loss: %v", err)
 	}
 	var u2 models.CharacterCard
 	models.DB.First(&u2, c2.ID)
@@ -908,8 +911,8 @@ func TestRunEndSessionWithEnding_UsesEndingSANReward(t *testing.T) {
 	c3 := newEndSessionCard(t, "调查员三", models.CharacterStats{MaxHP: 10, HP: 10, MaxMP: 10, MP: 10, MaxSAN: 90, SAN: 50, POW: 50, Luck: 99}, nil)
 	s3 := makeTestSession(203, uid, *c3)
 	s3.Scenario = scenario
-	if _, err := RunEndSessionWithEnding(context.Background(), s3, nil, true, nil, "淡然离开", ""); err != nil {
-		t.Fatalf("RunEndSessionWithEnding zero: %v", err)
+	if _, err := settleSession(context.Background(), s3, nil, true, nil, "淡然离开", "", nil); err != nil {
+		t.Fatalf("SettleSession zero: %v", err)
 	}
 	var u3 models.CharacterCard
 	models.DB.First(&u3, c3.ID)

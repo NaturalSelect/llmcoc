@@ -150,7 +150,6 @@ func batchLoadAgents() (map[models.AgentRole]agentHandle, error) {
 		models.AgentRolePainter,
 		models.AgentRolePainterNSFW,
 		models.AgentRoleDiffusionTranslator,
-		models.AgentRoleDramaturg,
 	}
 	requiredRoles := map[models.AgentRole]bool{
 		models.AgentRoleDirector: true,

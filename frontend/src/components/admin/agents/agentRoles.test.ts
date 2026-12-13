@@ -30,11 +30,12 @@ function row(role: string, over: Partial<AgentConfigRow> = {}): AgentConfigRow {
 }
 
 describe('角色表', () => {
-  test('预期角色共 18 个且不含已下线的 scripter、npc、npc_nsfw', () => {
-    expect(EXPECTED_ROLES).toHaveLength(18)
+  test('预期角色共 17 个且不含已下线角色', () => {
+    expect(EXPECTED_ROLES).toHaveLength(17)
     expect(EXPECTED_ROLES).not.toContain('scripter')
     expect(EXPECTED_ROLES).not.toContain('npc')
     expect(EXPECTED_ROLES).not.toContain('npc_nsfw')
+    expect(EXPECTED_ROLES).not.toContain('dramaturg')
     expect(EXPECTED_ROLES[0]).toBe('director')
     expect(EXPECTED_ROLES[1]).toBe('director_nsfw')
     expect(EXPECTED_ROLES.at(-1)).toBe('companion')
@@ -52,7 +53,8 @@ describe('角色表', () => {
     expect(agentLabel('writer_nsfw')).toBe('🔞 NSFW Writer')
     expect(agentLabel('diffusion_translator')).toBe('🏷️ Diffusion Translator')
     expect(agentLabel('compiler')).toBe('🛠️ Compiler')
-    expect(agentDesc('director')).toBe('场景导演 — 决策工具调用序列')
+    expect(agentDesc('director')).toContain('结团时整理关系和个人经历')
+    expect(agentDesc('chore')).not.toMatch(/结算|结团|日记/)
     expect(agentDesc('qa_guard')).toBe('质量审查 — 审查模组可玩性、规则合规与线索设计')
   })
 
@@ -110,7 +112,7 @@ describe('角色表', () => {
   })
 
   test('已下线角色没有名称、描述和默认值，也不是隐藏角色以外的可配置项', () => {
-    for (const r of ['npc', 'npc_nsfw']) {
+    for (const r of ['npc', 'npc_nsfw', 'dramaturg']) {
       expect(ROLE_DEFAULTS[r], r).toBeUndefined()
       expect(agentLabel(r), r).toBe(r)
       expect(agentDesc(r), r).toBe('')
@@ -146,7 +148,7 @@ describe('角色表', () => {
       is_active: false,
     })
     expect(ROLE_DEFAULTS.director_nsfw).toStrictEqual({ max_tokens: 1500, temperature: 0.7, context_window: 0, is_active: false })
-    for (const r of ['director_nsfw', 'writer_nsfw', 'chore', 'painter_nsfw', 'painter_hq', 'dramaturg', 'embedding', 'systemone', 'companion']) {
+    for (const r of ['director_nsfw', 'writer_nsfw', 'chore', 'painter_nsfw', 'painter_hq', 'embedding', 'systemone', 'companion']) {
       expect(ROLE_DEFAULTS[r]?.is_active, r).toBe(false)
     }
     expect(ROLE_DEFAULTS.chore).toStrictEqual({ max_tokens: 2200, temperature: 0.7, is_active: false })
@@ -155,7 +157,7 @@ describe('角色表', () => {
 })
 
 describe('buildAgentForms', () => {
-  test('空列表：18 个角色全部按默认值补齐，顺序同角色表', () => {
+  test('空列表：所有角色按默认值补齐，顺序同角色表', () => {
     const forms = buildAgentForms([])
     expect(forms.map((f) => f.role)).toStrictEqual(EXPECTED_ROLES)
     const director = forms[0]!
@@ -186,8 +188,8 @@ describe('buildAgentForms', () => {
   })
 
   test('null / undefined 入参等同空列表', () => {
-    expect(buildAgentForms(null)).toHaveLength(18)
-    expect(buildAgentForms(undefined)).toHaveLength(18)
+    expect(buildAgentForms(null)).toHaveLength(17)
+    expect(buildAgentForms(undefined)).toHaveLength(17)
   })
 
   test('库里已有的行排在前面，缺行的角色补在后面；provider_config_id 为 null 时变空串', () => {
@@ -196,7 +198,7 @@ describe('buildAgentForms', () => {
       ['writer', 7, 3],
       ['director', 2, ''],
     ])
-    expect(forms).toHaveLength(18)
+    expect(forms).toHaveLength(17)
     expect(forms.slice(2).map((f) => f.role)).not.toContain('writer')
     expect(forms[2]!.id).toBe('new-director_nsfw')
   })
@@ -205,16 +207,17 @@ describe('buildAgentForms', () => {
     const forms = buildAgentForms([row('scripter'), row('lore_researcher', { id: 9 })])
     expect(forms.map((f) => f.role)).not.toContain('scripter')
     expect(forms[0]!.role).toBe('lore_researcher')
-    expect(forms).toHaveLength(19)
+    expect(forms).toHaveLength(18)
   })
 
-  test('已下线的 npc / npc_nsfw 旧行被丢弃，不会显示也不会补默认行', () => {
-    const forms = buildAgentForms([row('npc'), row('npc_nsfw'), row('lawyer')])
+  test('已下线角色的旧行被丢弃，不会显示也不会补默认行', () => {
+    const forms = buildAgentForms([row('npc'), row('npc_nsfw'), row('dramaturg'), row('lawyer')])
     const roles = forms.map((f) => f.role)
     expect(roles).not.toContain('npc')
     expect(roles).not.toContain('npc_nsfw')
+    expect(roles).not.toContain('dramaturg')
     expect(roles[0]).toBe('lawyer')
-    expect(forms).toHaveLength(18)
+    expect(forms).toHaveLength(17)
   })
 
   test('同一角色重复时后者覆盖前者，位置保持首次出现处', () => {

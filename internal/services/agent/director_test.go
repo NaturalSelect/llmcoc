@@ -311,16 +311,14 @@ func TestKPTurnReminderStructure(t *testing.T) {
 }
 
 func TestDirectorOmitsRetiredTools(t *testing.T) {
-	removed := []string{"generate_image", "describe_characters", "manage_asset"}
-	for _, dramaturg := range []bool{false, true} {
-		for _, tool := range directorTools(dramaturg) {
-			for _, name := range removed {
-				if tool.def.Name == name {
-					t.Errorf("directorTools(%v) should not expose %s", dramaturg, name)
-				}
-				if strings.Contains(tool.def.Description, name) {
-					t.Errorf("directorTools(%v): description of %s should not mention %s", dramaturg, tool.def.Name, name)
-				}
+	removed := []string{"generate_image", "describe_characters", "manage_asset", "consult_dramaturg"}
+	for _, tool := range directorTools() {
+		for _, name := range removed {
+			if tool.def.Name == name {
+				t.Errorf("directorTools() should not expose %s", name)
+			}
+			if strings.Contains(tool.def.Description, name) {
+				t.Errorf("directorTools(): description of %s should not mention %s", tool.def.Name, name)
 			}
 		}
 	}
@@ -344,15 +342,13 @@ func TestDirectorOmitsRetiredTools(t *testing.T) {
 // 不再出现 act_npc 和 AI 玩家的说法，NPC 台词通过 write 的必写项交给 Writer。
 func TestDirectorHasNoNPCAgent(t *testing.T) {
 	removed := []string{"act_npc", "AI玩家", "npc_declaration"}
-	for _, dramaturg := range []bool{false, true} {
-		for _, tool := range directorTools(dramaturg) {
-			if tool.def.Name == "act_npc" {
-				t.Errorf("directorTools(%v) should not expose act_npc", dramaturg)
-			}
-			for _, name := range removed {
-				if strings.Contains(tool.def.Description, name) {
-					t.Errorf("directorTools(%v): description of %s should not mention %s", dramaturg, tool.def.Name, name)
-				}
+	for _, tool := range directorTools() {
+		if tool.def.Name == "act_npc" {
+			t.Error("directorTools() should not expose act_npc")
+		}
+		for _, name := range removed {
+			if strings.Contains(tool.def.Description, name) {
+				t.Errorf("directorTools(): description of %s should not mention %s", tool.def.Name, name)
 			}
 		}
 	}
@@ -373,7 +369,7 @@ func TestDirectorHasNoNPCAgent(t *testing.T) {
 		}
 	}
 	var writeDesc string
-	for _, tool := range directorTools(false) {
+	for _, tool := range directorTools() {
 		if tool.def.Name == string(ToolWrite) {
 			writeDesc = tool.def.Description
 		}
@@ -485,8 +481,7 @@ func noEncounterBatchPolicy() toolBatchPolicy {
 	var combat *models.CombatState
 	var chase *models.ChaseState
 	roundClosed := false
-	dramaturgDone := false
-	return directorBatchPolicy(&dramaturgDone, &combat, &chase, &roundClosed, nil, func(string) {})
+	return directorBatchPolicy(&combat, &chase, &roundClosed, nil, func(string) {})
 }
 
 // TestDirectorBatchPolicySkillRollSequencing 验证 query_* 与技能检定 roll_dice 同批被拒，
@@ -720,9 +715,8 @@ func TestDirectorBatchPolicyEncounterSequencing(t *testing.T) {
 	}
 
 	t.Run("combat_act与report同批放行", func(t *testing.T) {
-		dramaturgDone := false
 		combat, chase, roundClosed := freshCombat(), (*models.ChaseState)(nil), false
-		reject := directorBatchPolicy(&dramaturgDone, &combat, &chase, &roundClosed, nil, func(string) {})([]llm.ToolCall{
+		reject := directorBatchPolicy(&combat, &chase, &roundClosed, nil, func(string) {})([]llm.ToolCall{
 			policyCall("combat_act", `{"combat_actor_name":"甲","combat_action":{"type":"attack"}}`),
 			policyCall("report", `{"report":"备注"}`),
 		})
@@ -732,9 +726,8 @@ func TestDirectorBatchPolicyEncounterSequencing(t *testing.T) {
 	})
 
 	t.Run("combat_act与其他工具同批被拒", func(t *testing.T) {
-		dramaturgDone := false
 		combat, chase, roundClosed := freshCombat(), (*models.ChaseState)(nil), false
-		reject := directorBatchPolicy(&dramaturgDone, &combat, &chase, &roundClosed, nil, func(string) {})([]llm.ToolCall{
+		reject := directorBatchPolicy(&combat, &chase, &roundClosed, nil, func(string) {})([]llm.ToolCall{
 			policyCall("combat_act", `{"combat_actor_name":"甲","combat_action":{"type":"attack"}}`),
 			policyCall("roll_dice", `{"dice":{"character":"甲","what":"格斗","dice_expr":"1D100"},"reason":"攻击"}`),
 		})
@@ -744,9 +737,8 @@ func TestDirectorBatchPolicyEncounterSequencing(t *testing.T) {
 	})
 
 	t.Run("combat_act调用两次(含彼此)被拒", func(t *testing.T) {
-		dramaturgDone := false
 		combat, chase, roundClosed := freshCombat(), (*models.ChaseState)(nil), false
-		reject := directorBatchPolicy(&dramaturgDone, &combat, &chase, &roundClosed, nil, func(string) {})([]llm.ToolCall{
+		reject := directorBatchPolicy(&combat, &chase, &roundClosed, nil, func(string) {})([]llm.ToolCall{
 			policyCall("combat_act", `{"combat_actor_name":"甲","combat_action":{"type":"attack"}}`),
 			policyCall("combat_act", `{"combat_actor_name":"乙","combat_action":{"type":"attack"}}`),
 		})
@@ -756,11 +748,10 @@ func TestDirectorBatchPolicyEncounterSequencing(t *testing.T) {
 	})
 
 	t.Run("无激活战斗时combat_act被拒", func(t *testing.T) {
-		dramaturgDone := false
 		var nilCombat *models.CombatState
 		var nilChase *models.ChaseState
 		roundClosed := false
-		reject := directorBatchPolicy(&dramaturgDone, &nilCombat, &nilChase, &roundClosed, nil, func(string) {})([]llm.ToolCall{
+		reject := directorBatchPolicy(&nilCombat, &nilChase, &roundClosed, nil, func(string) {})([]llm.ToolCall{
 			policyCall("combat_act", `{"combat_actor_name":"甲","combat_action":{"type":"attack"}}`),
 		})
 		if reject == "" {
@@ -769,11 +760,10 @@ func TestDirectorBatchPolicyEncounterSequencing(t *testing.T) {
 	})
 
 	t.Run("追逐激活时start_combat被拒(互斥)", func(t *testing.T) {
-		dramaturgDone := false
 		var nilCombat *models.CombatState
 		chase := freshChase()
 		roundClosed := false
-		reject := directorBatchPolicy(&dramaturgDone, &nilCombat, &chase, &roundClosed, nil, func(string) {})([]llm.ToolCall{
+		reject := directorBatchPolicy(&nilCombat, &chase, &roundClosed, nil, func(string) {})([]llm.ToolCall{
 			policyCall("start_combat", `{"combat_participants":[{"name":"甲","is_npc":true}]}`),
 		})
 		if reject == "" {
@@ -782,9 +772,8 @@ func TestDirectorBatchPolicyEncounterSequencing(t *testing.T) {
 	})
 
 	t.Run("战斗激活时advance_time被拒", func(t *testing.T) {
-		dramaturgDone := false
 		combat, chase, roundClosed := freshCombat(), (*models.ChaseState)(nil), false
-		reject := directorBatchPolicy(&dramaturgDone, &combat, &chase, &roundClosed, nil, func(string) {})([]llm.ToolCall{
+		reject := directorBatchPolicy(&combat, &chase, &roundClosed, nil, func(string) {})([]llm.ToolCall{
 			policyCall("advance_time", `{"game_time":"1924-09-03T10:00","time_reason":"等待"}`),
 		})
 		if reject == "" {
@@ -799,9 +788,8 @@ func TestDirectorBatchPolicyEncounterSequencing(t *testing.T) {
 			policyCall("ask_players", `{"targets":["甲"],"question":"你怎么办?"}`),
 			policyCall("end_game", `{"reply":"结束"}`),
 		} {
-			dramaturgDone := false
 			combat, chase, roundClosed := freshCombat(), (*models.ChaseState)(nil), false
-			reject := directorBatchPolicy(&dramaturgDone, &combat, &chase, &roundClosed, declared, func(string) {})([]llm.ToolCall{call})
+			reject := directorBatchPolicy(&combat, &chase, &roundClosed, declared, func(string) {})([]llm.ToolCall{call})
 			if reject == "" {
 				t.Fatalf("还有已声明但未行动的可推进参战者时%s应被拒", call.Name)
 			}
@@ -812,10 +800,9 @@ func TestDirectorBatchPolicyEncounterSequencing(t *testing.T) {
 	})
 
 	t.Run("可推进者未结算时narrate放行(只发布一条消息、不交出发言权)", func(t *testing.T) {
-		dramaturgDone := false
 		combat, chase, roundClosed := freshCombat(), (*models.ChaseState)(nil), false
 		declared := []PlayerAction{{PlayerName: "甲", Content: "攻击"}, {PlayerName: "乙", Content: "闪避"}}
-		reject := directorBatchPolicy(&dramaturgDone, &combat, &chase, &roundClosed, declared, func(string) {})([]llm.ToolCall{
+		reject := directorBatchPolicy(&combat, &chase, &roundClosed, declared, func(string) {})([]llm.ToolCall{
 			policyCall("narrate", `{"reply":"战斗继续"}`),
 		})
 		if reject != "" {
@@ -824,12 +811,11 @@ func TestDirectorBatchPolicyEncounterSequencing(t *testing.T) {
 	})
 
 	t.Run("剩余全是未提交声明的PC时narrate放行", func(t *testing.T) {
-		dramaturgDone := false
 		actedCombat := freshCombat()
 		actedCombat.Participants[0].HasActed = true // 甲已行动(当前批次内唯一成员)
 		combat, chase, roundClosed := actedCombat, (*models.ChaseState)(nil), false
 		// pendingActions为nil:乙不在当前批次,本轮未提交任何声明,不应卡住narrate。
-		reject := directorBatchPolicy(&dramaturgDone, &combat, &chase, &roundClosed, nil, func(string) {})([]llm.ToolCall{
+		reject := directorBatchPolicy(&combat, &chase, &roundClosed, nil, func(string) {})([]llm.ToolCall{
 			policyCall("narrate", `{"reply":"甲行动完毕,轮到乙,但乙尚未到批次"}`),
 		})
 		if reject != "" {
@@ -838,12 +824,11 @@ func TestDirectorBatchPolicyEncounterSequencing(t *testing.T) {
 	})
 
 	t.Run("存在待澄清时narrate放行", func(t *testing.T) {
-		dramaturgDone := false
 		pendingCombat := freshCombat()
 		pendingCombat.Participants[1].PendingClarification = true
 		pendingCombat.Participants[1].PendingQuestion = "闪避还是反击？"
 		combat, chase, roundClosed := pendingCombat, (*models.ChaseState)(nil), false
-		reject := directorBatchPolicy(&dramaturgDone, &combat, &chase, &roundClosed, nil, func(string) {})([]llm.ToolCall{
+		reject := directorBatchPolicy(&combat, &chase, &roundClosed, nil, func(string) {})([]llm.ToolCall{
 			policyCall("narrate", `{"reply":"你被攻击了,闪避还是反击？"}`),
 		})
 		if reject != "" {
@@ -852,9 +837,8 @@ func TestDirectorBatchPolicyEncounterSequencing(t *testing.T) {
 	})
 
 	t.Run("roundClosed为true时narrate放行", func(t *testing.T) {
-		dramaturgDone := false
 		combat, chase, roundClosed := freshCombat(), (*models.ChaseState)(nil), true
-		reject := directorBatchPolicy(&dramaturgDone, &combat, &chase, &roundClosed, nil, func(string) {})([]llm.ToolCall{
+		reject := directorBatchPolicy(&combat, &chase, &roundClosed, nil, func(string) {})([]llm.ToolCall{
 			policyCall("narrate", `{"reply":"本轮战斗结束"}`),
 		})
 		if reject != "" {
@@ -863,9 +847,8 @@ func TestDirectorBatchPolicyEncounterSequencing(t *testing.T) {
 	})
 
 	t.Run("end_combat与narrate同批放行(即使未结算完毕)", func(t *testing.T) {
-		dramaturgDone := false
 		combat, chase, roundClosed := freshCombat(), (*models.ChaseState)(nil), false
-		reject := directorBatchPolicy(&dramaturgDone, &combat, &chase, &roundClosed, nil, func(string) {})([]llm.ToolCall{
+		reject := directorBatchPolicy(&combat, &chase, &roundClosed, nil, func(string) {})([]llm.ToolCall{
 			policyCall("end_combat", `{"combat_end_reason":"敌人逃离"}`),
 			policyCall("narrate", `{"reply":"战斗结束,敌人逃走了"}`),
 		})
