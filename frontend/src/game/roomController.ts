@@ -58,7 +58,7 @@ export class RoomController {
   private gen = 0
   // 每次进入或离开房间 +1，丢弃迟到的进房请求
   private enterGen = 0
-  private timer: Timer | null = null
+  private socketTimer: Timer | null = null
   private backoff = 0
   private failsBeforeHello = 0
   private sessionTimer: Timer | null = null
@@ -99,10 +99,10 @@ export class RoomController {
   leave(): void {
     this.enterGen++
     this.gen++
-    clearTimeout(this.timer ?? undefined)
+    clearTimeout(this.socketTimer ?? undefined)
     clearTimeout(this.sessionTimer ?? undefined)
     clearTimeout(this.startTimer ?? undefined)
-    this.timer = this.sessionTimer = this.startTimer = null
+    this.socketTimer = this.sessionTimer = this.startTimer = null
     this.backoff = 0
     this.failsBeforeHello = 0
     this.closeSocket()
@@ -144,8 +144,8 @@ export class RoomController {
     const room = this.room.value
     if (!room) return
     const gen = ++this.gen
-    clearTimeout(this.timer ?? undefined)
-    this.timer = null
+    clearTimeout(this.socketTimer ?? undefined)
+    this.socketTimer = null
     this.closeSocket()
 
     const proto = location.protocol === 'https:' ? 'wss' : 'ws'
@@ -163,6 +163,7 @@ export class RoomController {
     }
     this.ws = ws
     let gotHello = false
+    let heartbeatTimeoutMs = 0
 
     ws.onmessage = (ev: MessageEvent) => {
       if (this.gen !== gen || this.room.value !== room) return
@@ -173,6 +174,18 @@ export class RoomController {
         return
       }
       if (!frame || typeof frame.type !== 'string') return
+
+      if (frame.type === 'hello') heartbeatTimeoutMs = Number(frame.data?.heartbeat_timeout_ms)
+      if (heartbeatTimeoutMs > 0) {
+        clearTimeout(this.socketTimer ?? undefined)
+        this.socketTimer = setTimeout(() => {
+          if (this.ws !== ws) return
+          // NOTE: 网络中断时浏览器可能一直不触发 onclose，直接带原游标换连接。
+          RS.markDisconnected(room)
+          this.connect()
+        }, heartbeatTimeoutMs)
+      }
+      if (frame.type === 'heartbeat') return
 
       if (frame.type === 'hello') {
         gotHello = true
@@ -214,9 +227,9 @@ export class RoomController {
     if (this.room.value !== room) return
     const delay = BACKOFF[Math.min(this.backoff, BACKOFF.length - 1)]
     this.backoff++
-    clearTimeout(this.timer ?? undefined)
-    this.timer = setTimeout(() => {
-      this.timer = null
+    clearTimeout(this.socketTimer ?? undefined)
+    this.socketTimer = setTimeout(() => {
+      this.socketTimer = null
       if (this.room.value === room) this.connect()
     }, delay)
   }

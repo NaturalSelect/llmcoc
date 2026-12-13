@@ -24,9 +24,10 @@ import (
 var wsLog = logging.For("ws")
 
 const (
-	wsPingInterval = 30 * time.Second
-	wsReadTimeout  = 60 * time.Second // 必须大于 wsPingInterval，留出至少一次丢 pong 的余量
-	wsWriteTimeout = 10 * time.Second
+	wsPingInterval          = 30 * time.Second
+	wsReadTimeout           = 60 * time.Second
+	wsRoomHeartbeatInterval = wsReadTimeout / 4
+	wsWriteTimeout          = 10 * time.Second
 	// 客户端不应该发数据帧；限制很小的读上限，超限直接断开。
 	wsReadLimit = 1024
 )
@@ -56,8 +57,9 @@ func wsCheckOrigin(r *http.Request) bool {
 }
 
 type wsHelloData struct {
-	Epoch string `json:"epoch"`
-	Seq   uint64 `json:"seq"`
+	Epoch              string `json:"epoch"`
+	Seq                uint64 `json:"seq"`
+	HeartbeatTimeoutMS int64  `json:"heartbeat_timeout_ms"`
 }
 
 // WS 升级为 WebSocket 并订阅房间事件：GET /api/sessions/:id/ws?since=N&epoch=E。
@@ -108,7 +110,8 @@ func (h *SessionHandlers) WS(c *gin.Context) {
 	hub := hubFor(uint(sessionID))
 	sub, replay, gap := hub.SubscribeFor(since, userID, isAdminUser(c, userID))
 
-	initial := []roomEvent{{Type: "hello", Data: wsHelloData{Epoch: wsEpoch, Seq: sub.startSeq}}}
+	hello := wsHelloData{Epoch: wsEpoch, Seq: sub.startSeq, HeartbeatTimeoutMS: wsReadTimeout.Milliseconds()}
+	initial := []roomEvent{{Type: "hello", Data: hello}}
 	resync := gap || (clientEpoch != "" && clientEpoch != wsEpoch)
 	if resync {
 		initial = append(initial, roomEvent{Type: "resync", Data: struct{}{}})
@@ -125,7 +128,9 @@ func (h *SessionHandlers) WS(c *gin.Context) {
 	pumpDone := make(chan struct{})
 	go func() {
 		defer close(pumpDone)
-		wsWritePump(conn, sub, initial, sessionID, userID)
+		ticker := time.NewTicker(wsRoomHeartbeatInterval)
+		defer ticker.Stop()
+		wsWritePump(conn, sub, initial, ticker.C, sessionID, userID)
 	}()
 
 	wsReadLoop(conn)
@@ -150,9 +155,8 @@ func wsReadLoop(conn *websocket.Conn) {
 	}
 }
 
-// wsWritePump 是连接唯一的写者：先写 initial（hello / resync / replay），再转发实时事件并定时 ping。
-// 退出时关闭连接，读循环随之返回。
-func wsWritePump(conn *websocket.Conn, sub *subscriber, initial []roomEvent, sessionID uint64, userID uint) {
+// NOTE: 心跳也走唯一的写循环，不能插到 hello 和紧随其后的 resync 之间。
+func wsWritePump(conn *websocket.Conn, sub *subscriber, initial []roomEvent, heartbeat <-chan time.Time, sessionID uint64, userID uint) {
 	defer conn.Close()
 	for _, ev := range initial {
 		if !wsWriteEvent(conn, ev) {
@@ -160,16 +164,18 @@ func wsWritePump(conn *websocket.Conn, sub *subscriber, initial []roomEvent, ses
 		}
 	}
 
-	ticker := time.NewTicker(wsPingInterval)
-	defer ticker.Stop()
 	for {
 		select {
 		case ev := <-sub.ch:
 			if !wsWriteEvent(conn, ev) {
 				return
 			}
-		case <-ticker.C:
+		case <-heartbeat:
 			if err := conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(wsWriteTimeout)); err != nil {
+				return
+			}
+			// NOTE: 浏览器脚本看不到控制帧，另发一条不占房间序号的心跳供页面识别静默断线。
+			if !wsWriteEvent(conn, roomEvent{Type: "heartbeat", Data: struct{}{}}) {
 				return
 			}
 		case <-sub.done:

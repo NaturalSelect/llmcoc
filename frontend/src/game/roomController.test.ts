@@ -117,7 +117,7 @@ function harness({ isHost = false, spotlight = SPOT_ME, waiting = WAITING_ME, me
     // 进房并完成 hello -> 快照，使房间进入 live
     async enter({ epoch = 'E1', seq = 3 } = {}) {
       await ctl.enter(7)
-      h.ws().recv({ seq: 0, type: 'hello', data: { epoch, seq } })
+      h.ws().recv({ seq: 0, type: 'hello', data: { epoch, seq, heartbeat_timeout_ms: 60_000 } })
       await flush()
     },
     frame(seq: number, type: string, data: Record<string, unknown> = {}) {
@@ -348,6 +348,44 @@ describe('RoomController', () => {
     h.ws().recv({ seq: 0, type: 'hello', data: { epoch: 'E1', seq: 3 } })
     await flush()
     expect(h.synced).not.toHaveBeenCalled()
+  })
+
+  test('心跳和业务帧都能续期，心跳不更新页面或推进游标', async () => {
+    const h = harness()
+    await h.enter()
+    const calls = h.calls.length
+    vi.advanceTimersByTime(45_000)
+    h.frame(0, 'heartbeat')
+    vi.advanceTimersByTime(45_000)
+    expect(h.frames).toHaveLength(0)
+    expect(h.room().lastSeq).toBe(3)
+    expect(h.calls).toHaveLength(calls)
+
+    h.frame(4, 'floor_start', { floor: 1 })
+    vi.advanceTimersByTime(59_999)
+    expect(h.sockets).toHaveLength(1)
+    expect(h.room().conn).toBe('live')
+    expect(h.room().lastSeq).toBe(4)
+  })
+
+  test('静默超时不等 onclose 就带游标重连，旧连接的迟到回调不影响新连接', async () => {
+    const h = harness()
+    await h.enter()
+    const first = h.ws()
+    vi.advanceTimersByTime(60_000)
+    expect(first.closed).toBe(true)
+    expect(h.sockets).toHaveLength(2)
+    expect(h.ws().url).toMatch(/&since=3&epoch=E1$/)
+    expect(h.room().conn).toBe('reconnecting')
+    expect(gates(h.room()).canSpeak).toBe(false)
+
+    h.frame(0, 'hello', { epoch: 'E1', seq: 4, heartbeat_timeout_ms: 60_000 })
+    h.frame(4, 'floor_start', { floor: 1 })
+    first.drop()
+    vi.advanceTimersByTime(1000)
+    expect(h.sockets).toHaveLength(2)
+    expect(h.room().conn).toBe('live')
+    expect(h.room().lastSeq).toBe(4)
   })
 
   test('重连：断线期间错过的内容被补齐；旧连接的迟到帧被忽略', async () => {

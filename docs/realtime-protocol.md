@@ -61,11 +61,12 @@ GET /api/sessions/:id/ws?token=<JWT>&since=<N>&epoch=<E>
 升级成功后的**第一帧**一定是 `hello`：
 
 ```json
-{"seq": 0, "type": "hello", "data": {"epoch": "k3j9...", "seq": 42}}
+{"seq": 0, "type": "hello", "data": {"epoch": "k3j9...", "seq": 42, "heartbeat_timeout_ms": 60000}}
 ```
 
 - `epoch`：服务端进程启动时生成的随机串，**服务重启后会变**。重启会丢掉内存里的事件缓冲，旧 `seq` 不再可比。
 - `seq`：此刻房间已发布的最大持久事件序号。
+- `heartbeat_timeout_ms`：客户端等待下一帧的最长时间，单位为毫秒。
 
 ### resync
 
@@ -88,8 +89,9 @@ GET /api/sessions/:id/ws?token=<JWT>&since=<N>&epoch=<E>
 
 ### 保活
 
-- 服务端每 30 秒发一个 WebSocket ping，浏览器会自动回 pong，前端代码不用处理。
-- 服务端读超时 60 秒，每收到 pong 续期；连续丢失约两次心跳的连接会被断开。
+- 服务端每 15 秒发一个 WebSocket ping，浏览器自动回 pong。服务端连续 60 秒收不到 pong 就断开连接。
+- 浏览器脚本看不到 ping，所以服务端同时发送 `{"seq":0,"type":"heartbeat","data":{}}`。心跳只发给当前连接，不占房间序号，不补发，不触发页面更新。
+- 客户端从 `hello` 开始计时，收到心跳或业务帧都重新计时。超过 `heartbeat_timeout_ms` 没有收到任何帧时，主动关闭旧连接并带原游标重连，不等 `onclose`。
 - 客户端**不需要**发送任何应用层心跳。客户端发的文本/二进制帧会被丢弃，单帧超过 1 KiB 会被断开。
 - 服务端写每帧有 10 秒写超时。
 

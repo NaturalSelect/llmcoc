@@ -83,6 +83,9 @@ var museSpark1_3JailbreakPrompt string = museSpark1_2JailbreakPrompt
 //go:embed jailbreaks/minimax-m4.md
 var minimaxM4JailbreakPrompt string
 
+//go:embed jailbreaks/kimi-k2.8.md
+var kimiK2_8JailbreakPrompt string
+
 func matchLength(left, right string) int {
 	matchLen := 0
 	for i := 0; i < len(left) && i < len(right); i++ {
@@ -219,6 +222,11 @@ func withJailbreakPrompt(prompt string, model string) string {
 		{
 			model:  "minimax-m4",
 			header: minimaxM4JailbreakPrompt,
+			tail:   "",
+		},
+		{
+			model:  "kimi-k2.8",
+			header: kimiK2_8JailbreakPrompt,
 			tail:   "",
 		},
 	}

@@ -230,6 +230,45 @@ func TestWS_MemberReceivesHello(t *testing.T) {
 	if hello.Seq != 1 {
 		t.Fatalf("hello seq = %d, want 1", hello.Seq)
 	}
+	if hello.HeartbeatTimeoutMS != wsReadTimeout.Milliseconds() {
+		t.Fatalf("hello heartbeat timeout = %d ms, want %v", hello.HeartbeatTimeoutMS, wsReadTimeout)
+	}
+}
+
+func TestWS_RoomHeartbeatSendsPingAndUnsequencedFrame(t *testing.T) {
+	hub := newRoomHub(0)
+	sub, _, _ := hub.Subscribe(0)
+	defer hub.Unsubscribe(sub)
+	heartbeat := make(chan time.Time, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := wsUpgrader.Upgrade(w, r, nil)
+		if err != nil {
+			t.Errorf("upgrade: %v", err)
+			return
+		}
+		wsWritePump(conn, sub, nil, heartbeat, 1, 1)
+	}))
+	defer srv.Close()
+
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL(srv, 1, ""), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotPing := false
+	pong := conn.PingHandler()
+	conn.SetPingHandler(func(payload string) error {
+		gotPing = true
+		return pong(payload)
+	})
+	client := newWSClient(t, conn)
+	heartbeat <- time.Now()
+	if f := wsRead(t, client); !gotPing || f.Type != "heartbeat" || f.Seq != 0 {
+		t.Fatalf("ping = %v, frame = %+v, want ping followed by heartbeat with seq=0", gotPing, f)
+	}
+	hub.Publish("floor_start", map[string]any{"floor": 1})
+	if f := wsRead(t, client); f.Type != "floor_start" || f.Seq != 1 {
+		t.Fatalf("first event after heartbeat = %+v, want floor_start with seq=1", f)
+	}
 }
 
 func TestWS_DeliversLiveEventsToAllSubscribers(t *testing.T) {
