@@ -66,6 +66,9 @@ func TestPostgresImport(t *testing.T) {
 	execSQL(t, old, `INSERT INTO scenarios (id, name, content) VALUES (9, '测试', '{"content":{"game_start_time":"1923-10-15T18:00"}}')`)
 	execSQL(t, old, `INSERT INTO game_sessions (id, name, scenario_id, created_by, storyteller, status, turn_round) VALUES (10, '旧房间', 9, 7, ?, 'playing', 3)`, snapshot)
 	execSQL(t, old, `ALTER TABLE game_sessions DROP COLUMN game_time`)
+	npcText := strings.Repeat("旧档案", 80)
+	execSQL(t, old, `INSERT INTO session_npcs (session_id, name, race, occupation, attitude, goal, risk_pref, location, wound_state)
+		VALUES (10, ?, ?, ?, ?, ?, ?, ?, ?)`, npcText, npcText, npcText, npcText, npcText, npcText, npcText, npcText)
 	execSQL(t, old, `INSERT INTO llm_provider_configs (id, name, provider, api_key, is_active) VALUES (3, 'provider', 'custom', 'test-key', 0)`)
 	execSQL(t, old, `INSERT INTO agent_configs (role, provider_config_id, max_tokens) VALUES ('director', 3, 0)`)
 	execSQL(t, old, `ALTER TABLE agent_configs DROP COLUMN with_jailbreak`)
@@ -97,6 +100,15 @@ func TestPostgresImport(t *testing.T) {
 		var ok bool
 		if err := target.Raw(check).Row().Scan(&ok); err != nil || !ok {
 			t.Fatalf("check failed: %s: %v", check, err)
+		}
+	}
+	var npc models.SessionNPC
+	if err := target.Where("session_id = ?", 10).First(&npc).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{npc.Name, npc.Race, npc.Occupation, npc.Attitude, npc.Goal, npc.RiskPref, npc.Location, npc.WoundState} {
+		if field != npcText {
+			t.Fatal("NPC text changed during import")
 		}
 	}
 	var gotTime time.Time

@@ -509,22 +509,22 @@ type GameSession struct {
 type SessionNPC struct {
 	ID                 uint                      `gorm:"primaryKey;autoIncrement" json:"id"`
 	SessionID          uint                      `gorm:"not null;index" json:"session_id"`
-	Name               string                    `gorm:"not null;size:100" json:"name"`
-	Race               string                    `gorm:"size:50" json:"race"` // 新增种族字段
-	Occupation         string                    `gorm:"size:100" json:"occupation"`
+	Name               string                    `gorm:"not null;type:text" json:"name"`
+	Race               string                    `gorm:"type:text" json:"race"` // 新增种族字段
+	Occupation         string                    `gorm:"type:text" json:"occupation"`
 	Description        string                    `gorm:"type:text" json:"description"`
-	Attitude           string                    `gorm:"size:100" json:"attitude"`
-	Goal               string                    `gorm:"size:200" json:"goal"`
+	Attitude           string                    `gorm:"type:text" json:"attitude"`
+	Goal               string                    `gorm:"type:text" json:"goal"`
 	Secret             string                    `gorm:"type:text" json:"secret"`
-	RiskPref           string                    `gorm:"size:50" json:"risk_preference"`
-	Location           string                    `gorm:"size:200" json:"location"`
+	RiskPref           string                    `gorm:"type:text" json:"risk_preference"`
+	Location           string                    `gorm:"type:text" json:"location"`
 	SessionMemory      string                    `gorm:"column:llm_note;type:text" json:"session_memory"` // 会话记忆：KP需跨轮记住的隐藏动机/秘密进展等，非玩家可见
 	Stats              JSONField[map[string]int] `gorm:"type:text" json:"stats"`
 	Skills             JSONField[map[string]int] `gorm:"type:text" json:"skills"`
 	Spells             JSONField[[]string]       `gorm:"type:text" json:"spells"`
 	AgentCtx           JSONField[[]ChatMsg]      `gorm:"type:text" json:"agent_ctx"`
 	CthulhuMythosSkill int                       `gorm:"default:0" json:"cthulhu_mythos_skill"`
-	WoundState         string                    `gorm:"column:wound_state;size:20;default:'none'" json:"wound_state"`
+	WoundState         string                    `gorm:"column:wound_state;type:text;default:'none'" json:"wound_state"`
 	IsAlive            bool                      `gorm:"default:true" json:"is_alive"`
 	CreatedAt          time.Time                 `json:"created_at"`
 	UpdatedAt          time.Time                 `json:"updated_at"`
