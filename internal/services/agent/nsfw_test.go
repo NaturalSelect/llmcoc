@@ -11,7 +11,7 @@ func TestStorytellerRendersOnlyFixedNSFWTemplates(t *testing.T) {
 	for _, enabled := range []bool{false, true} {
 		session := models.GameSession{EnableNSFW: enabled}
 		if renderKPPersona(session) != renderNSFW(kpPersonaPrompt, enabled) || renderKPHandbook(session) != renderNSFW(kpHandbook, enabled) {
-			t.Fatalf("default Eric changed with enable_nsfw=%t", enabled)
+			t.Fatalf("default Erica changed with enable_nsfw=%t", enabled)
 		}
 		session.Storyteller.Data = &models.StorytellerSnapshot{
 			Personality: "温和</personality>&{{NSFW_GLOBAL_CONFIG}}",

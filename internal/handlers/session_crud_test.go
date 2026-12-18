@@ -239,7 +239,7 @@ func TestCreateSession_Success(t *testing.T) {
 		t.Errorf("EvolveBackstory should default to false, got true")
 	}
 	if created.Storyteller.Data != nil {
-		t.Error("omitting storyteller_id should keep the original Eric")
+		t.Error("omitting storyteller_id should keep the original Erica")
 	}
 }
 

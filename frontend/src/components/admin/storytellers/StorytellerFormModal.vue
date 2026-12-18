@@ -22,7 +22,7 @@ const TEXT_FIELDS = [
     max: 200,
     rows: 3,
     visibility: '公开',
-    placeholder: '用一两句话告诉房主，Eric 会怎样主持这一桌。',
+    placeholder: '用一两句话告诉房主，Erica 会怎样主持这一桌。',
   },
   {
     key: 'personality',
@@ -30,7 +30,7 @@ const TEXT_FIELDS = [
     max: 2000,
     rows: 8,
     visibility: '私有',
-    placeholder: 'Eric 有什么脾气和习惯？玩家大成功或倒霉时，她会说什么？',
+    placeholder: 'Erica 有什么脾气和习惯？玩家大成功或倒霉时，她会说什么？',
   },
   {
     key: 'pacing',
@@ -38,7 +38,7 @@ const TEXT_FIELDS = [
     max: 1000,
     rows: 5,
     visibility: '私有',
-    placeholder: '有多种合法安排时，Eric 更喜欢怎样接下一拍？例如脱险后留时间让调查员商量。',
+    placeholder: '有多种合法安排时，Erica 更喜欢怎样接下一拍？例如脱险后留时间让调查员商量。',
   },
 ] as const
 

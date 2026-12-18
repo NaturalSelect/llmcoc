@@ -81,7 +81,7 @@ watch(
       storytellers.value = options
       if (!storyteller.value) form.value.storyteller_id = 0
     } catch {
-      if (!stale) ui.toast('无法加载 Story Teller 预设，仍可使用原版 Eric', 'error')
+      if (!stale) ui.toast('无法加载 Story Teller 预设，仍可使用原版 Erica', 'error')
     }
   },
   { immediate: true },
@@ -188,10 +188,10 @@ async function submit() {
       </label>
 
       <FormField
-        label="Story Teller · Eric（创建后不可修改）"
-        :hint="storyteller?.description ?? 'Eric 面不改色地吐槽，跟骰子讨价还价。她跟着你们的行动调整节奏，真到吓人的时候就不说笑了。'"
+        label="Story Teller · Erica（创建后不可修改）"
+        :hint="storyteller?.description ?? 'Erica 面不改色地吐槽，跟骰子讨价还价。她跟着你们的行动调整节奏，真到吓人的时候就不说笑了。'"
       >
-        <BaseSelect v-model="form.storyteller_id" aria-label="Story Teller · Eric">
+        <BaseSelect v-model="form.storyteller_id" aria-label="Story Teller · Erica">
           <option :value="0">冷面吐槽（原版）</option>
           <option v-for="s in storytellers" :key="s.id" :value="s.id">{{ s.name }}{{ s.nsfw ? '（仅限 NSFW）' : '' }}</option>
         </BaseSelect>

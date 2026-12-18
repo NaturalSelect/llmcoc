@@ -86,7 +86,7 @@ describe('joinableCharacters', () => {
 })
 
 describe('创建房间表单', () => {
-  test('建房默认选原版 Eric', () => {
+  test('建房默认选原版 Erica', () => {
     expect(emptyCreateForm()).toEqual({ name: '', scenario_id: '', storyteller_id: 0, max_players: 4, password: '', enable_nsfw: false, evolve_backstory: false })
     expect(emptyJoinForm()).toEqual({ character_card_id: '', password: '' })
   })
