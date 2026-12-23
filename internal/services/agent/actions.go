@@ -362,20 +362,23 @@ type updateLocationAction struct{}
 
 func (updateLocationAction) Execute(call ToolCall, actx ActionContext) []ToolResult {
 	who := call.CharacterName
-	loc := strings.TrimSpace(call.NewLocation)
-	debugf("tool", "session=%d update_location char=%q location=%q", actx.Sid, who, loc)
-	for i := range actx.GCtx.Session.Players {
-		if actx.GCtx.Session.Players[i].CharacterCard.Name == who {
-			actx.GCtx.Session.Players[i].Location = loc
-			models.DB.Model(&actx.GCtx.Session.Players[i]).Update("location", loc)
+	session := &actx.GCtx.Session
+	debugf("tool", "session=%d update_location char=%q location=%q", actx.Sid, who, call.NewLocation)
+	for i := range session.Players {
+		player := &session.Players[i]
+		if player.CharacterCard.Name == who {
+			effect, err := moveInvestigator(session, player, call)
+			if err != nil {
+				return progressionReject(ToolUpdateLocation, err)
+			}
 			return []ToolResult{{
 				Action: ToolUpdateLocation,
-				Result: fmt.Sprintf("%s 当前位置已更新为: %s", who, loc),
-				Events: []models.GameEvent{{Type: "location", Character: who, Location: loc}},
+				Result: fmt.Sprintf("%s 当前位置已更新为: %s", xmlEscape(who), xmlEscape(player.Location)) + renderProgressionEffect(effect),
+				Events: []models.GameEvent{{Type: "location", Character: who, Location: player.Location}},
 			}}
 		}
 	}
-	return []ToolResult{{Action: ToolUpdateLocation, Result: fmt.Sprintf("找不到名为 %s 的调查员", who)}}
+	return []ToolResult{{Action: ToolUpdateLocation, Result: fmt.Sprintf("SYSTEM REJECT: 找不到名为 %s 的调查员", xmlEscape(who))}}
 }
 
 type updateNPCLocationAction struct{}
@@ -502,6 +505,9 @@ func (queryCluesAction) Execute(call ToolCall, actx ActionContext) []ToolResult 
 	sb.WriteString("<clues>\n")
 	for i, c := range clues {
 		sb.WriteString(fmt.Sprintf(`<clue idx="%d" nature="%s"`, i, xmlAttr(c.Nature)))
+		if c.OnReveal != nil {
+			sb.WriteString(` clue_id="` + xmlAttr(c.OnReveal.ID) + `"`)
+		}
 		for _, f := range []struct{ name, val string }{
 			{"source", c.Source},
 			{"check", c.SkillCheck},
@@ -534,31 +540,16 @@ func (revealClueAction) Execute(call ToolCall, actx ActionContext) []ToolResult 
 	if title == "" || content == "" {
 		return []ToolResult{{Action: ToolRevealClue, Result: "SYSTEM REJECT: reveal_clue 必须同时提供非空的 title 和 content。"}}
 	}
-	if models.DB != nil && actx.GCtx.Session.ID != 0 {
-		var existing models.SessionClue
-		// NOTE: 只合并 KP 自己登记的同名线索，不能改写玩家钉选的条目。
-		err := models.DB.Where("session_id = ? AND title = ? AND user_id IS NULL", actx.GCtx.Session.ID, title).First(&existing).Error
-		if err == nil {
-			updates := map[string]any{"content": content}
-			if source != "" {
-				updates["source"] = source
-			}
-			models.DB.Model(&existing).Updates(updates)
-		} else {
-			clue := models.SessionClue{
-				SessionID: actx.GCtx.Session.ID,
-				Title:     title,
-				Content:   content,
-				Source:    source,
-				AddedBy:   "KP",
-			}
-			models.DB.Create(&clue)
-		}
+	effect, err := recordKPClue(&actx.GCtx.Session, call.ClueID, models.SessionClue{
+		SessionID: actx.GCtx.Session.ID, Title: title, Content: content, Source: source, AddedBy: "KP",
+	})
+	if err != nil {
+		return progressionReject(ToolRevealClue, err)
 	}
 	debugf("tool", "session=%d reveal_clue title=%q source=%q", actx.Sid, title, source)
 	return []ToolResult{{
 		Action: ToolRevealClue,
-		Result: "已登记线索至全队线索板：" + title,
+		Result: "已登记线索至全队线索板：" + xmlEscape(title) + renderProgressionEffect(effect),
 		Events: []models.GameEvent{{Type: "clue", Name: title, Detail: content}},
 	}}
 }

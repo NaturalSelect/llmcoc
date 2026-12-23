@@ -172,9 +172,13 @@ func logicReviewSystemPrompt() string {
 // buildLogicReviewPayload 送审因果逻辑相关字段：比人写化审查多送core_truth/antagonist_dossier/mythos/win-lose，
 // 少送stats等与逻辑无关的噪音。
 func buildLogicReviewPayload(draft *ScenarioDraft) map[string]any {
-	scenes := make([]map[string]string, 0, len(draft.Content.Scenes))
+	scenes := make([]map[string]any, 0, len(draft.Content.Scenes))
 	for _, s := range draft.Content.Scenes {
-		scenes = append(scenes, map[string]string{"name": s.Name, "description": s.Description})
+		scene := map[string]any{"name": s.Name, "description": s.Description}
+		if s.OnEnter != nil {
+			scene["on_enter"] = s.OnEnter
+		}
+		scenes = append(scenes, scene)
 	}
 	npcs := make([]map[string]string, 0, len(draft.Content.NPCs))
 	for _, n := range draft.Content.NPCs {
@@ -239,6 +243,14 @@ func runLogicReview(ctx context.Context, room *scripterRoom, draft *ScenarioDraf
 // ---------------------------------------------------------------------------
 // Normalization
 // ---------------------------------------------------------------------------
+
+// NOTE: 有准入条件的场景不能再默认标为开局可进。
+func defaultSceneTriggers(s models.SceneData) []string {
+	if s.OnEnter != nil && len(s.OnEnter.RequiresAll) > 0 {
+		return []string{}
+	}
+	return []string{"available_from_start"}
+}
 
 func normalizeOneshotDraft(draft *ScenarioDraft, req ScenarioCreationRequest, author string, constraints ScripterConstraints, usedNPCNames map[string]bool, sessionIDs ...string) {
 	if draft == nil {
@@ -353,7 +365,7 @@ func normalizeOneshotDraft(draft *ScenarioDraft, req ScenarioCreationRequest, au
 			draft.Content.Scenes[i].Description = "调查员在此能看到当前局势的表面信息，主动调查能获得更多事实；调查员的行动会影响局势推进，拖延下去世界会继续变化；由此可以前往相关地点。"
 		}
 		if len(draft.Content.Scenes[i].Triggers) == 0 {
-			draft.Content.Scenes[i].Triggers = []string{"available_from_start"}
+			draft.Content.Scenes[i].Triggers = defaultSceneTriggers(draft.Content.Scenes[i])
 		}
 	}
 	if len(draft.Content.NPCs) == 0 {

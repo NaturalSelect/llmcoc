@@ -34,18 +34,12 @@ func loadStoryLines(actx ActionContext) ([]string, string) {
 	if scenarioID == 0 {
 		return nil, noStory
 	}
-	var rows []models.ScenarioGenerationLog
-	err := models.DB.Select("story_document").
-		Where("scenario_id = ?", scenarioID).
-		Order("id DESC").Limit(1).Find(&rows).Error
+	story, err := models.LoadScenarioStory(models.DB, scenarioID)
 	if err != nil {
 		alog.Warn("load story document failed", "session", actx.Sid, "scenario", scenarioID, "err", err)
 		return nil, "SYSTEM REJECT: 读取故事原文失败，请稍后再试，或只依据<scenario>里的资料。"
 	}
-	if len(rows) == 0 {
-		return nil, noStory
-	}
-	doc := strings.TrimRight(strings.ReplaceAll(rows[0].StoryDocument, "\r\n", "\n"), "\n")
+	doc := strings.TrimRight(strings.ReplaceAll(story, "\r\n", "\n"), "\n")
 	if strings.TrimSpace(doc) == "" {
 		return nil, noStory
 	}

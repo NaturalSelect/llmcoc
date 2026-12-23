@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -58,6 +59,12 @@ func TestCompileDraftToolsDefinitions(t *testing.T) {
 		toolNameUpsertClues, toolNameUpsertEndings, toolNameUpsertMechanics, toolNameSetTimeline,
 		toolNameRemoveEntries, toolNameViewDraft, toolNameAskLawyer, toolNameSubmitDraft,
 	}
+	type schemaNode struct {
+		Type       string                `json:"type"`
+		Properties map[string]schemaNode `json:"properties"`
+		Items      *schemaNode           `json:"items"`
+		Required   []string              `json:"required"`
+	}
 	tools := compileDraftTools()
 	got := make(map[string]scripterTool, len(tools))
 	for _, tool := range tools {
@@ -68,16 +75,30 @@ func TestCompileDraftToolsDefinitions(t *testing.T) {
 		if strings.TrimSpace(tool.def.Description) == "" {
 			t.Errorf("工具 %s 缺少描述", tool.def.Name)
 		}
-		var schema struct {
-			Type       string                     `json:"type"`
-			Properties map[string]json.RawMessage `json:"properties"`
-		}
+		var schema schemaNode
 		if err := json.Unmarshal(tool.def.Parameters, &schema); err != nil {
 			t.Errorf("工具 %s 的参数不是合法 JSON: %v", tool.def.Name, err)
 			continue
 		}
 		if schema.Type != "object" {
 			t.Errorf("工具 %s 的参数 type = %q，应为 object", tool.def.Name, schema.Type)
+		}
+		section := strings.TrimPrefix(tool.def.Name, "upsert_")
+		if name := map[string]string{"scenes": "on_enter", "clues": "on_reveal"}[section]; name != "" {
+			item := schema.Properties[section].Items
+			if item == nil || slices.Contains(item.Required, name) {
+				t.Fatalf("%s 条目应允许省略 %s", section, name)
+			}
+			rule := item.Properties[name]
+			if rule.Type != "object" || rule.Properties["set_flags"].Type != "array" || rule.Properties["kp_note"].Type != "string" {
+				t.Errorf("%s 未声明平铺的进度效果", name)
+			}
+			if name == "on_enter" && rule.Properties["requires_all"].Type != "array" {
+				t.Error("on_enter 缺少 requires_all")
+			}
+			if name == "on_reveal" && (rule.Properties["id"].Type != "string" || !slices.Contains(rule.Required, "id")) {
+				t.Error("on_reveal 必须声明独立的 id")
+			}
 		}
 	}
 	for _, name := range want {
@@ -189,6 +210,70 @@ func TestCompileDraftClueValidation(t *testing.T) {
 	mustReject(t, callDraftTool(d, toolNameUpsertClues, noKey), "缺少 key")
 	if len(d.draft.Content.Clues) != 0 || len(d.clueKeys) != 0 {
 		t.Errorf("被拒绝的调用不应写入线索: %d 条, %d 个键", len(d.draft.Content.Clues), len(d.clueKeys))
+	}
+}
+
+func progressionCompileDraft(t *testing.T) *compileDraft {
+	t.Helper()
+	d := filledCompileDraft(t)
+	// NOTE: 先写有前置的场景，标记来源由后一次调用补齐。
+	mustAccept(t, callDraftTool(d, toolNameUpsertScenes, `{"scenes":[{
+		"id":"archive","name":"档案室","description":"获知捐赠者身份后才能进入。窗台留有泥土。",
+		"on_enter":{"requires_all":["donor.known"],"set_flags":["到过档案室"],"kp_note":"注意窗台上的泥土。"}
+	}]}`))
+	mustAccept(t, callDraftTool(d, toolNameUpsertClues, `{"clues":[{
+		"key":"donor_books","summary":"失窃书目均由 Douglas 捐赠","nature":"真实",
+		"on_reveal":{"id":"识别捐赠者","set_flags":["donor.known"],"kp_note":"档案室已可进入。"}
+	}]}`))
+	return d
+}
+
+func TestCompileDraftProgressionViewAndGate(t *testing.T) {
+	d := progressionCompileDraft(t)
+	if issues := d.gateIssues(nil); len(issues) != 0 {
+		t.Fatalf("标记来源补齐后应能提交：%v", issues)
+	}
+	if slices.Contains(d.draft.Content.Scenes[1].Triggers, "available_from_start") {
+		t.Error("有前置标记的场景不应默认开局可进")
+	}
+	for section, fields := range map[string][]string{
+		"clues":  {`"key":"donor_books"`, `"on_reveal":`, `"id":"识别捐赠者"`, `"set_flags":["donor.known"]`},
+		"scenes": {`"on_enter":`, `"requires_all":["donor.known"]`, `"kp_note":"注意窗台上的泥土。"`},
+	} {
+		view := callDraftTool(d, toolNameViewDraft, map[string]string{"section": section})
+		mustAccept(t, view)
+		for _, field := range fields {
+			if !strings.Contains(view.result, field) {
+				t.Errorf("%s 视图缺少 %s：%s", section, field, view.result)
+			}
+		}
+	}
+	mustAccept(t, callDraftTool(d, toolNameUpsertClues, `{"clues":[{"key":"other","summary":"另一条","nature":"真实","on_reveal":{"id":"识别捐赠者","kp_note":"提示"}}]}`))
+	if issues := d.gateIssues(nil); len(issues) != 1 || !strings.Contains(issues[0], "识别捐赠者") {
+		t.Errorf("不同草稿键复用触发 ID 应被拒绝：%v", issues)
+	}
+	mustAccept(t, callDraftTool(d, toolNameUpsertClues, `{"clues":[{"key":"donor_books","summary":"仅保留文字","nature":"真实"}]}`))
+	view := callDraftTool(d, toolNameViewDraft, `{}`)
+	if !strings.Contains(view.result, "donor.known") {
+		t.Errorf("覆盖清除标记来源后概览应报错：%s", view.result)
+	}
+}
+
+func TestCompileDraftInvalidProgressionIsAtomic(t *testing.T) {
+	d := progressionCompileDraft(t)
+	before := d.clone()
+	for _, rule := range []string{`{}`, `{"requires_all":["错误 标记"]}`, `{"set_flags":["x","x"]}`} {
+		out := callDraftTool(d, toolNameUpsertScenes, `{"scenes":[{"id":"archive","name":"改写","description":"改写"},{"id":"b","name":"乙","description":"乙","on_enter":`+rule+`}]}`)
+		mustReject(t, out, "scenes[1].on_enter")
+	}
+	for _, rule := range []string{`{"id":"无效果"}`, `{"kp_note":"无触发ID"}`, `{"id":"bad id","kp_note":"提示"}`} {
+		out := callDraftTool(d, toolNameUpsertClues, `{"clues":[{"key":"donor_books","summary":"改写","nature":"真实"},{"key":"b","summary":"乙","nature":"真实","on_reveal":`+rule+`}]}`)
+		mustReject(t, out, "clues[1].on_reveal")
+	}
+	mustReject(t, callDraftTool(d, toolNameUpsertScenes, `{"scenes":[{"id":"x","name":"甲","description":"甲","on_enter":{"requires_any":["a"],"kp_note":"提示"}}]}`), "参数不合法")
+	mustReject(t, callDraftTool(d, toolNameUpsertClues, `{"clues":[{"key":"x","summary":"甲","nature":"真实","on_reveal":{"id":"a","effect":{"kp_note":"提示"}}}]}`), "参数不合法")
+	if !reflect.DeepEqual(before, d) {
+		t.Error("非法进度规则不应导致整批中的其他条目被写入")
 	}
 }
 
@@ -385,7 +470,7 @@ func TestCompileDraftBannedKeywordsGate(t *testing.T) {
 }
 
 func TestCompileDraftCloneIsDeep(t *testing.T) {
-	d := filledCompileDraft(t)
+	d := progressionCompileDraft(t)
 	mustAccept(t, callDraftTool(d, toolNameUpsertMechanics, map[string]any{"mechanics": []map[string]any{
 		{"name": "腐蚀", "type": "clock", "stages": []map[string]any{{"label": "一阶段"}}},
 	}}))
@@ -400,6 +485,11 @@ func TestCompileDraftCloneIsDeep(t *testing.T) {
 	c.fixedToneTags[0] = "changed"
 	c.draft.Content.ToneTags[0] = "changed"
 	c.draft.Content.Scenes[0].Triggers[0] = "changed"
+	c.draft.Content.Scenes[1].OnEnter.RequiresAll[0] = "changed"
+	c.draft.Content.Scenes[1].OnEnter.SetFlags[0] = "changed"
+	c.draft.Content.Scenes[1].OnEnter.KPNote = "changed"
+	c.draft.Content.Clues[0].OnReveal.ID = "changed"
+	c.draft.Content.Clues[0].OnReveal.SetFlags[0] = "changed"
 	c.draft.Content.NPCs[0].Stats["STR"] = 1
 	c.draft.Content.NPCs[0].Skills["侦查"] = 1
 	c.draft.Content.NPCs[0].Spells = append(c.draft.Content.NPCs[0].Spells, "changed")

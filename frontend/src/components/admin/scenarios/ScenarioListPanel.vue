@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Eye, ScrollText, Trash2 } from '@lucide/vue'
+import { Eye, Pencil, ScrollText, Trash2 } from '@lucide/vue'
 import type { AdminScenario } from '@/api/adminTypesContent'
 import { splitTags } from '@/components/scenario/scenarioFormat'
 import BaseButton from '@/components/base/BaseButton.vue'
@@ -18,6 +18,7 @@ const emit = defineEmits<{
   clear: []
   pageSize: [size: number]
   view: [scenario: AdminScenario]
+  edit: [scenario: AdminScenario]
   log: [scenario: AdminScenario]
   delete: [id: number]
 }>()
@@ -45,7 +46,7 @@ const emit = defineEmits<{
 
     <EmptyState v-if="items.length === 0">暂无模组</EmptyState>
     <ul v-else class="space-y-2">
-      <li v-for="s in items" :key="s.id" class="flex items-center gap-3 rounded-lg bg-surface-2 px-3 py-2">
+      <li v-for="s in items" :key="s.id" class="flex flex-col gap-3 rounded-lg bg-surface-2 px-3 py-2 md:flex-row md:items-center">
         <div class="min-w-0 flex-1">
           <div class="flex flex-wrap items-center gap-2">
             <p class="truncate text-sm text-fg">{{ s.name }}</p>
@@ -53,10 +54,14 @@ const emit = defineEmits<{
           </div>
           <p class="mt-0.5 text-xs tabular-nums text-fg-subtle">{{ scenarioMeta(s) }}</p>
         </div>
-        <div class="flex shrink-0 items-center gap-2">
+        <div class="flex shrink-0 flex-wrap items-center gap-2">
           <BaseButton variant="ghost" size="sm" @click="emit('view', s)">
             <Eye :size="16" :stroke-width="1.75" />
             查看
+          </BaseButton>
+          <BaseButton variant="ghost" size="sm" @click="emit('edit', s)">
+            <Pencil :size="16" :stroke-width="1.75" />
+            编辑
           </BaseButton>
           <BaseButton variant="ghost" size="sm" @click="emit('log', s)">
             <ScrollText :size="16" :stroke-width="1.75" />

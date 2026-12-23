@@ -21,9 +21,10 @@ import (
 // pendingActions 是本次run收到的玩家声明集合，用于RULE 5判断"未行动者是否可推进"
 // ——按批次收集后，不在当前批次的PC不会有声明，不能因为它们未行动就卡住narrate。
 // emitProgress 用于在拒绝分支保留原有的 SSE 提示文案。
-func directorBatchPolicy(combat **models.CombatState, chase **models.ChaseState, roundClosed *bool, pendingActions []PlayerAction, emitProgress func(string)) toolBatchPolicy {
+func directorBatchPolicy(combat **models.CombatState, chase **models.ChaseState, roundClosed *bool, pendingActions []PlayerAction, hasProgression bool, emitProgress func(string)) toolBatchPolicy {
 	return func(calls []llm.ToolCall) string {
 		hasResponse := false
+		changesProgression, publishesProse := false, false
 		hasNonCompatible := false
 		respStr := ""
 		narrateCalls, askCalls := 0, 0
@@ -34,6 +35,10 @@ func directorBatchPolicy(combat **models.CombatState, chase **models.ChaseState,
 				narrateCalls++
 			case ToolAskPlayers:
 				askCalls++
+			case ToolUpdateLocation, ToolRevealClue:
+				changesProgression = true
+			case ToolWrite, ToolWhisper:
+				publishesProse = true
 			}
 			if action == ToolNarrate || action == ToolEndGame || action == ToolAskPlayers {
 				hasResponse = true
@@ -50,6 +55,10 @@ func directorBatchPolicy(combat **models.CombatState, chase **models.ChaseState,
 			if !narrateCompatibleActions[action] {
 				hasNonCompatible = true
 			}
+		}
+		if hasProgression && changesProgression && (hasResponse || publishesProse) {
+			emitProgress(progressThinking)
+			return "SYSTEM REJECT: 本模组有自动进度规则，整批未执行。请先用 reveal_clue 或 update_location 登记，读到回执后再调用 write、narrate、whisper、ask_players 或 end_game。"
 		}
 		if hasResponse && hasNonCompatible {
 			emitProgress(progressThinking)

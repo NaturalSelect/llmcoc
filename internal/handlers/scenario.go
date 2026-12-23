@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,16 +11,20 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 	"github.com/llmcoc/server/internal/logging"
 	"github.com/llmcoc/server/internal/models"
 	"github.com/llmcoc/server/internal/services/agent"
 	"github.com/llmcoc/server/internal/services/rulebook"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 var scenarioLog = logging.For("scenario")
@@ -106,38 +111,34 @@ func populateScenarioPreview(s *models.Scenario) {
 	s.RecommendedSkills = extractRecommendedSkills(s.Content.Data.Clues)
 }
 
-// sanitizeScenarioHandouts 对非管理员清空预设 HO 的秘密正文，只保留编号、标题与公开钩子供选角。
-// NOTE: 深拷贝切片，避免改写 GORM 读出的共享底层数组或缓存对象。
-func sanitizeScenarioHandouts(s *models.Scenario, isAdmin bool) {
-	if s == nil || isAdmin || len(s.Content.Data.Handouts) == 0 {
+// NOTE: 房间预加载的模组可能共享切片，裁剪只改响应副本。
+func sanitizeScenarioPrivateFields(s *models.Scenario, isAdmin bool) {
+	if s == nil || isAdmin {
 		return
 	}
-	hs := make([]models.ScenarioHandout, len(s.Content.Data.Handouts))
-	copy(hs, s.Content.Data.Handouts)
-	for i := range hs {
-		hs[i].Secret = ""
+	sc := &s.Content.Data
+	sc.Handouts = slices.Clone(sc.Handouts)
+	for i := range sc.Handouts {
+		sc.Handouts[i].Secret = ""
 	}
-	s.Content.Data.Handouts = hs
-	// NOTE: 接口同时返回原始模组 JSON（data 字段），里面也带着 HO 秘密，需要一并剥离。
-	s.Data.Data = stripHandoutSecretsRaw(s.Data.Data)
+	if sc.HasProgression() {
+		sc.ClearProgression()
+	}
+	s.Data.Data = publicScenarioData(s.Data.Data)
 }
 
-// stripHandoutSecretsRaw 从原始模组 JSON 中删除 handouts[].secret，兼容带 content 包装与旧版直接存内容两种格式。
-// NOTE: 解析失败时返回空对象，宁可丢数据也不泄露秘密。
-func stripHandoutSecretsRaw(raw json.RawMessage) json.RawMessage {
-	if len(raw) == 0 || !strings.Contains(string(raw), "handouts") {
+// NOTE: 原始 data 可能是扁平旧格式，也可能保留了解码后看不到的大小写变体。
+func publicScenarioData(raw json.RawMessage) json.RawMessage {
+	if len(raw) == 0 {
 		return raw
 	}
-	dec := json.NewDecoder(strings.NewReader(string(raw)))
+	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
 	var root map[string]any
 	if err := dec.Decode(&root); err != nil {
 		return json.RawMessage("{}")
 	}
-	stripHandoutSecretsMap(root)
-	if content, ok := root["content"].(map[string]any); ok {
-		stripHandoutSecretsMap(content)
-	}
+	stripScenarioPrivateKeys(root)
 	buf, err := json.Marshal(root)
 	if err != nil {
 		return json.RawMessage("{}")
@@ -145,14 +146,19 @@ func stripHandoutSecretsRaw(raw json.RawMessage) json.RawMessage {
 	return json.RawMessage(buf)
 }
 
-func stripHandoutSecretsMap(m map[string]any) {
-	list, ok := m["handouts"].([]any)
-	if !ok {
-		return
-	}
-	for _, item := range list {
-		if h, ok := item.(map[string]any); ok {
-			delete(h, "secret")
+func stripScenarioPrivateKeys(value any) {
+	switch v := value.(type) {
+	case map[string]any:
+		for key, child := range v {
+			if strings.EqualFold(key, "secret") || strings.EqualFold(key, "on_reveal") || strings.EqualFold(key, "on_enter") {
+				delete(v, key)
+				continue
+			}
+			stripScenarioPrivateKeys(child)
+		}
+	case []any:
+		for _, child := range v {
+			stripScenarioPrivateKeys(child)
 		}
 	}
 }
@@ -188,7 +194,7 @@ func ListScenarios(c *gin.Context) {
 	}
 	for i := range scenarios {
 		populateScenarioPreview(&scenarios[i])
-		sanitizeScenarioHandouts(&scenarios[i], admin)
+		sanitizeScenarioPrivateFields(&scenarios[i], admin)
 	}
 
 	c.JSON(http.StatusOK, newPaginatedResponse(scenarios, page, pageSize, total))
@@ -202,7 +208,7 @@ func GetScenario(c *gin.Context) {
 		return
 	}
 	populateScenarioPreview(&scenario)
-	sanitizeScenarioHandouts(&scenario, isAdminUser(c, c.GetUint("user_id")))
+	sanitizeScenarioPrivateFields(&scenario, isAdminUser(c, c.GetUint("user_id")))
 	c.JSON(http.StatusOK, scenario)
 }
 
@@ -215,7 +221,7 @@ func GetScenarioModule(c *gin.Context) {
 		return
 	}
 
-	sanitizeScenarioHandouts(&scenario, isAdminUser(c, c.GetUint("user_id")))
+	sanitizeScenarioPrivateFields(&scenario, isAdminUser(c, c.GetUint("user_id")))
 
 	var module any
 	if len(scenario.Data.Data) > 0 {
@@ -259,14 +265,14 @@ func ClearScenarios(c *gin.Context) {
 }
 
 type CreateScenarioReq struct {
-	Name        string                 `json:"name" binding:"required,max=200"`
-	Description string                 `json:"description"`
-	Author      string                 `json:"author"`
-	Tags        string                 `json:"tags"`
-	MinPlayers  int                    `json:"min_players"`
-	MaxPlayers  int                    `json:"max_players"`
-	Difficulty  string                 `json:"difficulty"`
-	Content     models.ScenarioContent `json:"content" binding:"required"`
+	Name        string                  `json:"name"`
+	Description string                  `json:"description"`
+	Author      string                  `json:"author"`
+	Tags        string                  `json:"tags"`
+	MinPlayers  int                     `json:"min_players"`
+	MaxPlayers  int                     `json:"max_players"`
+	Difficulty  string                  `json:"difficulty"`
+	Content     *models.ScenarioContent `json:"content"`
 }
 
 type GenerateScenarioReq struct {
@@ -301,37 +307,54 @@ type scenarioBatchResult struct {
 	Error      string `json:"error,omitempty"`
 }
 
-type importScenarioFile struct {
-	Name        string                 `json:"name"`
-	Description string                 `json:"description"`
-	Author      string                 `json:"author"`
-	Tags        string                 `json:"tags"`
-	MinPlayers  int                    `json:"min_players"`
-	MaxPlayers  int                    `json:"max_players"`
-	Difficulty  string                 `json:"difficulty"`
-	Content     models.ScenarioContent `json:"content"`
+func decodeScenarioJSON(r io.Reader, dst any, strict bool) error {
+	dec := json.NewDecoder(r)
+	if strict {
+		dec.DisallowUnknownFields()
+	}
+	if err := dec.Decode(dst); err != nil {
+		var syntax *json.SyntaxError
+		if errors.As(err, &syntax) {
+			return fmt.Errorf("JSON 第 %d 字节格式无效: %w", syntax.Offset, err)
+		}
+		return fmt.Errorf("JSON 格式无效: %w", err)
+	}
+	if err := dec.Decode(new(json.RawMessage)); err != io.EOF {
+		return errors.New("JSON 只能包含一个模组对象")
+	}
+	return nil
 }
 
-func CreateScenario(c *gin.Context) {
-	var req CreateScenarioReq
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-		return
+func validateScenarioName(name string) error {
+	if name == "" || utf8.RuneCountInString(name) > 200 {
+		return errors.New("name 须为 1 至 200 字的模组名")
 	}
-	if req.MinPlayers == 0 {
+	return nil
+}
+
+func readScenarioInput(r io.Reader) (*models.Scenario, error) {
+	var req CreateScenarioReq
+	if err := decodeScenarioJSON(r, &req, false); err != nil {
+		return nil, err
+	}
+	req.Name = strings.TrimSpace(req.Name)
+	if err := validateScenarioName(req.Name); err != nil {
+		return nil, err
+	}
+	if req.Content == nil {
+		return nil, errors.New("content 必须是模组正文对象")
+	}
+	if req.MinPlayers <= 0 {
 		req.MinPlayers = 1
 	}
-	if req.MaxPlayers == 0 {
-		req.MaxPlayers = 4
-	}
-	if req.MaxPlayers > 4 {
+	if req.MaxPlayers <= 0 || req.MaxPlayers > 4 {
 		req.MaxPlayers = 4
 	}
 	if req.Difficulty == "" {
 		req.Difficulty = "normal"
 	}
 
-	scenario := models.Scenario{
+	return &models.Scenario{
 		Name:        req.Name,
 		Description: req.Description,
 		Author:      req.Author,
@@ -340,10 +363,55 @@ func CreateScenario(c *gin.Context) {
 		MaxPlayers:  req.MaxPlayers,
 		Difficulty:  req.Difficulty,
 		IsActive:    true,
-		Content:     models.JSONField[models.ScenarioContent]{Data: req.Content},
+		Content:     models.JSONField[models.ScenarioContent]{Data: *req.Content},
+	}, nil
+}
+
+var (
+	errInvalidScenario      = errors.New("模组配置无效")
+	errScenarioNameConflict = errors.New("已存在同名模组")
+)
+
+// NOTE: 手工创建、上传和修订都按原始输入顺序校验，编码时线索才会重排。
+func insertManualScenario(tx *gorm.DB, scenario *models.Scenario) error {
+	if err := scenario.Content.Data.ValidateProgression(); err != nil {
+		return fmt.Errorf("%w: %w", errInvalidScenario, err)
 	}
-	if err := models.DB.Create(&scenario).Error; err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "创建剧本失败"})
+	result := tx.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "name"}},
+		DoNothing: true,
+	}).Create(scenario)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return errScenarioNameConflict
+	}
+	return nil
+}
+
+func respondScenarioWriteError(c *gin.Context, err error) {
+	switch {
+	case errors.Is(err, errInvalidScenario):
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	case errors.Is(err, errScenarioNameConflict):
+		c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+	case errors.Is(err, gorm.ErrRecordNotFound):
+		c.JSON(http.StatusNotFound, gin.H{"error": "模组不存在"})
+	default:
+		scenarioLog.Error("save scenario failed", "err", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "保存模组失败"})
+	}
+}
+
+func CreateScenario(c *gin.Context) {
+	scenario, err := readScenarioInput(c.Request.Body)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	if err := insertManualScenario(models.DB, scenario); err != nil {
+		respondScenarioWriteError(c, err)
 		return
 	}
 	c.JSON(http.StatusCreated, scenario)
@@ -563,61 +631,18 @@ func UploadScenario(c *gin.Context) {
 	}
 	defer f.Close()
 
-	data, err := io.ReadAll(f)
+	scenario, err := readScenarioInput(f)
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "读取上传文件失败"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-
-	var in importScenarioFile
-	if err := json.Unmarshal(data, &in); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "JSON 格式无效: " + err.Error()})
-		return
-	}
-
-	in.Name = strings.TrimSpace(in.Name)
-	if in.Name == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "模组名不能为空"})
-		return
-	}
-	if in.MinPlayers <= 0 {
-		in.MinPlayers = 1
-	}
-	if in.MaxPlayers <= 0 {
-		in.MaxPlayers = 4
-	}
-	if in.MaxPlayers > 4 {
-		in.MaxPlayers = 4
-	}
-	if in.Difficulty == "" {
-		in.Difficulty = "normal"
-	}
-	if in.MaxPlayers < in.MinPlayers {
+	if scenario.MaxPlayers < scenario.MinPlayers {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "max_players 不能小于 min_players"})
 		return
 	}
 
-	var count int64
-	models.DB.Model(&models.Scenario{}).Where("name = ?", in.Name).Count(&count)
-	if count > 0 {
-		c.JSON(http.StatusConflict, gin.H{"error": "已存在同名模组"})
-		return
-	}
-
-	scenario := models.Scenario{
-		Name:        in.Name,
-		Description: in.Description,
-		Author:      in.Author,
-		Tags:        in.Tags,
-		MinPlayers:  in.MinPlayers,
-		MaxPlayers:  in.MaxPlayers,
-		Difficulty:  in.Difficulty,
-		Content:     models.JSONField[models.ScenarioContent]{Data: in.Content},
-		IsActive:    true,
-	}
-
-	if err := models.DB.Create(&scenario).Error; err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "导入模组失败: " + err.Error()})
+	if err := insertManualScenario(models.DB, scenario); err != nil {
+		respondScenarioWriteError(c, err)
 		return
 	}
 
@@ -626,7 +651,7 @@ func UploadScenario(c *gin.Context) {
 
 // DownloadScenarioTemplate returns a JSON template for module creation/import.
 func DownloadScenarioTemplate(c *gin.Context) {
-	tmpl := importScenarioFile{
+	tmpl := CreateScenarioReq{
 		Name:        "新模组名称",
 		Description: "模组简介",
 		Author:      "your-name",
@@ -634,7 +659,7 @@ func DownloadScenarioTemplate(c *gin.Context) {
 		MinPlayers:  1,
 		MaxPlayers:  4,
 		Difficulty:  "normal",
-		Content: models.ScenarioContent{
+		Content: &models.ScenarioContent{
 			Setting:       "时代与地点背景",
 			Intro:         "具体年月日+时刻，调查员在具体场所遇到的开场情境，把要达成的那件事自然写进叙事句子里",
 			GameStartTime: "1924-09-03T18:00",
@@ -693,7 +718,7 @@ func SeedScenarios(dir string) {
 		}
 
 		var obj map[string]json.RawMessage
-		if err := json.Unmarshal(data, &obj); err != nil {
+		if err := json.Unmarshal(data, &obj); err != nil || obj == nil {
 			continue
 		}
 
@@ -717,7 +742,9 @@ func SeedScenarios(dir string) {
 			IsActive: true,
 			Data:     models.JSONField[json.RawMessage]{Data: json.RawMessage(payload)},
 		}
-		models.DB.Create(&scenario)
+		if err := models.DB.Create(&scenario).Error; err != nil {
+			scenarioLog.Error("seed scenario failed", "file", entry.Name(), "err", err)
+		}
 	}
 }
 

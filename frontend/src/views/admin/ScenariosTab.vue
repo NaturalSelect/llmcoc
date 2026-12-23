@@ -5,6 +5,7 @@ import { api } from '@/api/client'
 import ScenarioCreateCard from '@/components/admin/scenarios/ScenarioCreateCard.vue'
 import ScenarioGenerationLogModal from '@/components/admin/scenarios/ScenarioGenerationLogModal.vue'
 import ScenarioListPanel from '@/components/admin/scenarios/ScenarioListPanel.vue'
+import ScenarioProgressionModal from '@/components/admin/scenarios/ScenarioProgressionModal.vue'
 import { errMsg } from '@/components/admin/shared/errMsg'
 import { usePagedList } from '@/components/admin/shared/pagedList'
 import { useToastRun } from '@/components/admin/shared/useToastRun'
@@ -15,6 +16,7 @@ const ui = useUiStore()
 const run = useToastRun()
 const list = usePagedList<AdminScenario>('/api/admin/scenarios')
 
+const editing = ref<AdminScenario | null>(null)
 const viewing = ref<AdminScenario | null>(null)
 const detailOpen = ref(false)
 
@@ -24,8 +26,13 @@ const genLog = ref<ScenarioGenerationLog | null>(null)
 
 onMounted(() => run(() => list.load()))
 
-// NOTE: 生成/导入/编译成功后旧前端一律回到第 1 页（新模组按创建时间倒序排在最前）
+// NOTE: 新模组按创建时间倒序排在最前，生成、导入、编译和另存后都回到第 1 页。
 const reloadFirstPage = () => list.load(1)
+
+function onRevisionSaved() {
+  editing.value = null
+  return run(reloadFirstPage)
+}
 
 function view(s: AdminScenario) {
   viewing.value = s
@@ -91,12 +98,14 @@ async function clearAll() {
       @page-size="(n) => run(() => list.changePageSize(n))"
       @clear="clearAll"
       @view="view"
+      @edit="editing = $event"
       @log="viewLog"
       @delete="remove"
     />
     <ScenarioCreateCard :reload="reloadFirstPage" />
 
     <ScenarioDetailModal :open="detailOpen" :scenario="viewing" @close="detailOpen = false" />
+    <ScenarioProgressionModal :open="editing !== null" :scenario="editing" @close="editing = null" @saved="onRevisionSaved" />
     <ScenarioGenerationLogModal :open="logOpen" :loading="logLoading" :log="genLog" @close="logOpen = false" />
   </div>
 </template>

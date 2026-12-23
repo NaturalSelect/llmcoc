@@ -443,11 +443,12 @@ func revealClueTool() scripterTool {
 			Name: string(ToolRevealClue),
 			Description: `当调查员通过检定成功、搜查、盘问或亲眼目击正式获得一条公开线索时，将其登记到全队可见的调查员线索板，方便团队记录与推理。
 严禁在 content 中泄露未赚取的真相或隐藏谜底；只写调查员此刻实际获知的信息。同名 title 会覆盖更新已有条目。私密情报（仅单人得知）请改用 whisper 而非本工具。
-【批次规则】可与 narrate/write/ask_players 和状态更新工具同批，但查询/掷骰类工具的结果必须先在更早的一轮读到。
+【批次规则】有自动进度规则时必须先登记并读回执，再写剧情或发言。其他模组可与 narrate/write/ask_players 同批。查询/掷骰结果都必须先在更早的一轮读到。
 调用示例：{"title":"书房账本的缺页","content":"1924年3月的支出记录被人撕去，页脚残留着暗红色印泥。","source":"书房"}`,
 			Parameters: jsonSchemaObject(`{
 				"type": "object",
 				"properties": {
+					"clue_id": {"type": "string", "description": "query_clues 返回的 clue_id，揭示对应公开线索时必须原样填写；没有 ID 或临场线索省略，不能用序号或标题代替"},
 					"title": {"type": "string", "description": "线索简短标题"},
 					"content": {"type": "string", "description": "调查员已获知的线索正文，不得泄露未赚取的谜底"},
 					"source": {"type": "string", "description": "可选：发现地点、人物或物件来源"}
@@ -659,13 +660,15 @@ func updateLocationTool() scripterTool {
 	return scripterTool{
 		def: llm.ToolDefinition{
 			Name: string(ToolUpdateLocation),
-			Description: `更新调查员当前所在位置。
+			Description: `更新调查员当前所在位置。有自动进度规则时，先登记并读回执，再写剧情或发言。拒绝时不要描述已经进入。
 调用示例：{"character_name":"角色名","new_location":"图书馆二楼"}`,
 			Parameters: jsonSchemaObject(`{
 				"type": "object",
 				"properties": {
 					"character_name": {"type": "string", "description": "角色名"},
-					"new_location": {"type": "string", "description": "新位置"}
+					"new_location": {"type": "string", "description": "新位置，模组场景使用场景原名"},
+					"scene_id": {"type": "string", "description": "手册中对应的场景 ID，临时地点省略"},
+					"override_reason": {"type": "string", "description": "仅在前置不足但已确认变通成功时填写具体依据，如破门检定成功。意向或猜测不算，不得为赶进度放行。"}
 				},
 				"required": ["character_name", "new_location"]
 			}`),

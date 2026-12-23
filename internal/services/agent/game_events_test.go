@@ -289,6 +289,9 @@ func TestSceneAndMadnessEvents(t *testing.T) {
 	initAgentTestDB(t)
 	players := eventTestPlayers()
 	actx := eventTestActx(players)
+	if err := models.DB.Create(&actx.GCtx.Session).Error; err != nil {
+		t.Fatal(err)
+	}
 	actx.GCtx.Session.GameStartTime = "1924-09-03T08:00"
 	actx.GCtx.Session.GameTime = "1924-09-03T08:00"
 

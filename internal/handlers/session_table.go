@@ -747,6 +747,7 @@ func GetSessionDebrief(c *gin.Context) {
 		})
 	}
 
+	sanitizeScenarioPrivateFields(&session.Scenario, isAdminUser(c, userID))
 	sc := session.Scenario.Content.Data
 	clocks := append([]models.SessionClock(nil), session.Clocks.Data...)
 	if clocks == nil {

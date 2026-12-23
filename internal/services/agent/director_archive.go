@@ -92,7 +92,7 @@ func publicSettlementLog(messages []models.Message) string {
 // NOTE: 结算也会生成玩家可见文字，不能将被查阅的私记和密讯抄进这些请求。
 func (a directorArchive) forSettlement() *directorArchive {
 	a.prefix = slices.Clone(a.prefix)
-	redactNPCDiaries(a.prefix)
+	redactKeeperContext(a.prefix)
 	for i := range a.prefix {
 		m := &a.prefix[i]
 		for j, call := range m.ToolCalls {

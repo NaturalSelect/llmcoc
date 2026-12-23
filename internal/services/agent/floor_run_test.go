@@ -718,7 +718,12 @@ func TestFloor_EventsOnlyRoundsStillStall(t *testing.T) {
 	setFloorHandles(t, sid, prov)
 
 	var published []RoundOutputs
-	out, err := run(context.Background(), floorGctx(sid, &published))
+	gctx := floorGctx(sid, &published)
+	gctx.Session.Players[0].SessionID = sid
+	if err := models.DB.Create(&gctx.Session.Players[0]).Error; err != nil {
+		t.Fatal(err)
+	}
+	out, err := run(context.Background(), gctx)
 	if err != nil {
 		t.Fatalf("run(): %v", err)
 	}

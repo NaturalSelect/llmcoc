@@ -186,7 +186,7 @@ func ListSessions(c *gin.Context) {
 
 	for i := range sessions {
 		populateScenarioPreview(&sessions[i].Scenario)
-		sanitizeScenarioHandouts(&sessions[i].Scenario, admin)
+		sanitizeScenarioPrivateFields(&sessions[i].Scenario, admin)
 	}
 	c.JSON(http.StatusOK, newPaginatedResponse(sessions, page, pageSize, total))
 }
@@ -227,7 +227,7 @@ func ListMyHistorySessions(c *gin.Context) {
 	historyAdmin := isAdminUser(c, userID)
 	for i := range sessions {
 		populateScenarioPreview(&sessions[i].Scenario)
-		sanitizeScenarioHandouts(&sessions[i].Scenario, historyAdmin)
+		sanitizeScenarioPrivateFields(&sessions[i].Scenario, historyAdmin)
 	}
 	c.JSON(http.StatusOK, newPaginatedResponse(sessions, page, pageSize, total))
 }
@@ -247,7 +247,7 @@ func GetSession(c *gin.Context) {
 	}
 	viewerAdmin := isAdminUser(c, viewerID)
 	populateScenarioPreview(&session.Scenario)
-	sanitizeScenarioHandouts(&session.Scenario, viewerAdmin)
+	sanitizeScenarioPrivateFields(&session.Scenario, viewerAdmin)
 	c.JSON(http.StatusOK, session)
 }
 
@@ -333,7 +333,7 @@ func CreateSession(c *gin.Context) {
 	models.DB.Create(&systemMsg)
 
 	models.DB.Preload("Scenario").Preload("Creator").First(&session, session.ID)
-	sanitizeScenarioHandouts(&session.Scenario, isAdminUser(c, userID))
+	sanitizeScenarioPrivateFields(&session.Scenario, isAdminUser(c, userID))
 	c.JSON(http.StatusCreated, session)
 }
 
@@ -1694,7 +1694,7 @@ func ListMyFavoriteSessions(c *gin.Context) {
 
 	favAdmin := isAdminUser(c, userID)
 	for i := range sessions {
-		sanitizeScenarioHandouts(&sessions[i].Scenario, favAdmin)
+		sanitizeScenarioPrivateFields(&sessions[i].Scenario, favAdmin)
 	}
 	c.JSON(http.StatusOK, newPaginatedResponse(sessions, page, pageSize, total))
 }

@@ -61,17 +61,14 @@ func newCompileDraft(story StoryOutput, constraints ScripterConstraints) *compil
 func (d *compileDraft) clone() *compileDraft {
 	c := d.draft.Content
 	c.ToneTags = slices.Clone(c.ToneTags)
-	c.Scenes = cloneWith(c.Scenes, func(s models.SceneData) models.SceneData {
-		s.Triggers = slices.Clone(s.Triggers)
-		return s
-	})
+	c.Scenes = cloneWith(c.Scenes, models.SceneData.Clone)
 	c.NPCs = cloneWith(c.NPCs, func(n models.NPCData) models.NPCData {
 		n.Stats = maps.Clone(n.Stats)
 		n.Skills = maps.Clone(n.Skills)
 		n.Spells = slices.Clone(n.Spells)
 		return n
 	})
-	c.Clues = slices.Clone(c.Clues)
+	c.Clues = cloneWith(c.Clues, models.ClueData.Clone)
 	c.Endings = slices.Clone(c.Endings)
 	c.Timeline = slices.Clone(c.Timeline)
 	c.Mechanics = cloneWith(c.Mechanics, func(m models.MechanicData) models.MechanicData {
@@ -167,7 +164,16 @@ func compileDraftTools() []scripterTool {
 							"id": {"type": "string", "description": "snake_case 英文标识"},
 							"name": {"type": "string"},
 							"description": {"type": "string", "description": "合并该地点在文中散落的全部信息：直接可见与可感知的、深查才能发现的（含所需检定）、成败后果、可能的危险、通往哪些地方；规则数值与遭遇步骤要保留"},
-							"triggers": {"type": "array", "items": {"type": "string"}, "description": "默认 [\"available_from_start\"]；仅当文中明确需要先获得某个发现或完成某个行动才会来到此处时才使用条件触发"}
+							"triggers": {"type": "array", "items": {"type": "string"}, "description": "无前置时默认 [\"available_from_start\"]；仅当文中明确需要先获得某个发现或完成某个行动才会来到此处时才使用条件触发"},
+							"on_enter": {
+								"type": "object", "additionalProperties": false,
+								"description": "可选，仅限原文明示的首次进入条件或效果，三项至少填一项",
+								"properties": {
+									"requires_all": {"type": "array", "maxItems": 64, "uniqueItems": true, "items": {"type": "string", "minLength": 1, "maxLength": 64}, "description": "进入前必须全部具备的标记，须有可达的 set_flags 来源"},
+									"set_flags": {"type": "array", "maxItems": 64, "uniqueItems": true, "items": {"type": "string", "minLength": 1, "maxLength": 64}, "description": "首次进入后新增的全队共享标记"},
+									"kp_note": {"type": "string", "maxLength": 1000, "description": "首次进入时给 KP 的提醒"}
+								}
+							}
 						},
 						"required": ["id", "name", "description"]
 					}}
@@ -212,6 +218,16 @@ func compileDraftTools() []scripterTool {
 							"skill_check": {"type": "string", "description": "文中写明的检定名与难度，未写明可留空"},
 							"on_success": {"type": "string"},
 							"on_failure": {"type": "string"},
+							"on_reveal": {
+								"type": "object", "additionalProperties": false,
+								"description": "可选，仅限原文明示的首次揭示效果，set_flags 和 kp_note 至少填一项",
+								"properties": {
+									"id": {"type": "string", "minLength": 1, "maxLength": 64, "description": "稳定且唯一的线索触发 ID，独立于草稿 key 和条目顺序"},
+									"set_flags": {"type": "array", "maxItems": 64, "uniqueItems": true, "items": {"type": "string", "minLength": 1, "maxLength": 64}, "description": "首次揭示后新增的全队共享标记"},
+									"kp_note": {"type": "string", "maxLength": 1000, "description": "首次揭示时给 KP 的提醒"}
+								},
+								"required": ["id"]
+							},
 							"nature": {"type": "string", "enum": ["真实", "隐藏", "误导"], "description": "真实：可直接查证、指向主线；隐藏：揭示神话存在本身的发现；误导：本身真实却被某人给出看似合理的错误解释"}
 						},
 						"required": ["key", "summary", "nature"]
@@ -658,8 +674,13 @@ func (d *compileDraft) upsertScenes(raw string) toolOutcome {
 		if p := missingFields(fmt.Sprintf("scenes[%d]", i), [2]string{"id", s.ID}, [2]string{"name", s.Name}, [2]string{"description", s.Description}); p != "" {
 			problems = append(problems, p)
 		}
+		if s.OnEnter != nil {
+			if err := s.OnEnter.Validate(); err != nil {
+				problems = append(problems, fmt.Sprintf("scenes[%d].on_enter：%v", i, err))
+			}
+		}
 		if len(trimmedNonEmpty(s.Triggers)) == 0 {
-			s.Triggers = []string{"available_from_start"}
+			s.Triggers = defaultSceneTriggers(*s)
 		}
 	}
 	problems = append(problems, duplicateKeyProblems("scenes", keys)...)
@@ -730,6 +751,11 @@ func (d *compileDraft) upsertClues(raw string) toolOutcome {
 		items[i] = cl.ClueData
 		if p := missingFields(fmt.Sprintf("clues[%d]", i), [2]string{"key", cl.Key}, [2]string{"summary", cl.Summary}); p != "" {
 			problems = append(problems, p)
+		}
+		if cl.OnReveal != nil {
+			if err := cl.OnReveal.Validate(); err != nil {
+				problems = append(problems, fmt.Sprintf("clues[%d].on_reveal：%v", i, err))
+			}
 		}
 		if !slices.Contains(validClueNature, cl.Nature) {
 			problems = append(problems, fmt.Sprintf("clues[%d] 的 nature 必须是 真实/隐藏/误导 之一", i))
@@ -1019,6 +1045,9 @@ func (d *compileDraft) sectionJSON(section string) string {
 // gateIssues 汇总此刻提交会遇到的全部问题；为空表示可以通过。
 func (d *compileDraft) gateIssues(tagsBlacklist []string) []string {
 	issues := validateDraftCompatibility(d.draft)
+	if err := d.draft.Content.ValidateProgression(); err != nil {
+		issues = append(issues, "模组进度规则无效："+err.Error()+"。对照原文修正，无法准确表达时只保留文字，不补造条件。")
+	}
 	issues = append(issues, checkScenarioTagsOverlap(d.draft.Tags, tagsBlacklist)...)
 	if strings.TrimSpace(d.rewardConcept) == "" {
 		issues = append(issues, "reward_concept 为空：请从故事文档已有的施动者、地点、人物与 mythos_anchor 中指认或合成一件调查员通关后能带走的实体载体（典籍/手稿/器物），写成一句话叙事概念（它是什么、原属谁或存于何处、与核心真相的关系），用 set_overview 填写；不得新增人物或地点、不得改动结局、不写规则数值")

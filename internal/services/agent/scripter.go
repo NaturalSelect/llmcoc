@@ -494,6 +494,12 @@ func (r *scripterRoom) compileAndFinalize(ctx context.Context, story StoryOutput
 	r.emitProgress("normalize", "start", "规范化与收尾…")
 	normalizeOneshotDraft(&draft, r.req, r.architectModelName(), constraints, r.usedNPCNames, sessionID)
 	applyGuardrails(&draft, r.req, r.architectModelName(), sessionID)
+	// NOTE: 提交重试耗尽会放行有问题的草稿，不能让残缺的规则锁死场景。
+	if err := draft.Content.ValidateProgression(); err != nil {
+		draft.Content.ClearProgression()
+		alog.Warn("scripter invalid progression cleared", "session", sessionID, "err", err)
+		r.emitProgress("normalize", "warning", "警告：模组进度规则校验失败，已清除全部进度规则，保留文字模组。原因："+err.Error())
+	}
 	alog.Debug("scripter stage done", "session", sessionID, "stage", "normalize", "name", draft.Name, "players", fmt.Sprintf("%d-%d", draft.MinPlayers, draft.MaxPlayers), "start_time", draft.Content.GameStartTime, "scenes", len(draft.Content.Scenes), "npcs", len(draft.Content.NPCs), "clues", len(draft.Content.Clues), "endings", len(draft.Content.Endings))
 	r.emitProgress("normalize", "done", fmt.Sprintf("规范化完成：《%s》，准备入库", draft.Name))
 

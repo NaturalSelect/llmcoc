@@ -56,7 +56,7 @@ var directorSummaryFormat = &summaryFormat{
 	messages: func(c *ContextManager, turns []models.TranscriptTurn) []llm.ChatMessage {
 		msgs := c.messagesWithHistory(turns, llm.ChatMessage{Role: "user", Content: directorSummaryPrompt})
 		// NOTE: 总结也会转给 Writer，不能让私记绕过工具结果的隔离。
-		redactNPCDiaries(msgs)
+		redactKeeperContext(msgs)
 		return msgs
 	},
 	wrap: func(turns []models.TranscriptTurn, text string) string {

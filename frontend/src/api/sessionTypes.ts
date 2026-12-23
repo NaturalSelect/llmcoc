@@ -94,11 +94,25 @@ export interface MessageResponse {
 
 // ── 模组 content 的细分结构（Scenario.content 在 scenarioTypes.ts 里是宽松 Record，这里给渲染用的窄类型）──
 
+interface ProgressionEffect {
+  set_flags?: string[]
+  kp_note?: string
+}
+
+export interface SceneEnterRule extends ProgressionEffect {
+  requires_all?: string[]
+}
+
+export interface ClueRevealRule extends ProgressionEffect {
+  id: string
+}
+
 export interface ScenarioScene {
   id?: string
   name?: string
   description?: string
   triggers?: string[] | null
+  on_enter?: SceneEnterRule | null
 }
 
 export interface ScenarioNpc {
@@ -120,6 +134,7 @@ export interface ScenarioClue {
   on_success?: string
   on_failure?: string
   nature?: string
+  on_reveal?: ClueRevealRule | null
 }
 
 export interface ScenarioEnding {

@@ -336,6 +336,7 @@ func main() {
 		admin.POST("/storytellers", handlers.AdminCreateStoryteller)
 		admin.PUT("/storytellers/:id", handlers.AdminUpdateStoryteller)
 		admin.GET("/scenarios", handlers.AdminListScenarios)
+		admin.POST("/scenarios/:id/revisions", handlers.AdminCreateScenarioRevision)
 		admin.GET("/scenarios/:id/generation-log", handlers.AdminGetScenarioGenerationLog)
 		// Online modules (cnmods)
 		admin.GET("/online-modules/browse", handlers.OnlineModuleBrowse)

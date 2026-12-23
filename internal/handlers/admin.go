@@ -2,7 +2,9 @@ package handlers
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -86,6 +88,104 @@ func AdminListScenarios(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, newPaginatedResponse(scenarios, page, pageSize, total))
+}
+
+type scenarioRevisionReq struct {
+	Name      string                   `json:"name"`
+	Scenes    []models.SceneData       `json:"scenes"`
+	ClueRules []*models.ClueRevealRule `json:"clue_rules"`
+}
+
+func (req *scenarioRevisionReq) validate() error {
+	req.Name = strings.TrimSpace(req.Name)
+	if err := validateScenarioName(req.Name); err != nil {
+		return err
+	}
+	if req.Scenes == nil {
+		return errors.New("scenes 必须是数组，无场景请传 []")
+	}
+	if req.ClueRules == nil {
+		return errors.New("clue_rules 必须是数组，线索无规则请填 null，没线索请传 []")
+	}
+	// NOTE: 旧版无规则模组不校验场景 ID，修订时即使移除全部规则也要校验。
+	if err := models.ValidateSceneIDs(req.Scenes); err != nil {
+		return err
+	}
+	for i, scene := range req.Scenes {
+		if strings.TrimSpace(scene.Name) == "" {
+			return fmt.Errorf("scenes[%d].name 不能为空", i)
+		}
+	}
+	return nil
+}
+
+func AdminCreateScenarioRevision(c *gin.Context) {
+	id, err := strconv.ParseUint(c.Param("id"), 10, 63)
+	if err != nil || id == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "模组 id 无效"})
+		return
+	}
+	var req scenarioRevisionReq
+	if err := decodeScenarioJSON(c.Request.Body, &req, true); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	if err := req.validate(); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
+	var revision models.Scenario
+	err = models.DB.WithContext(c.Request.Context()).Transaction(func(tx *gorm.DB) error {
+		var source models.Scenario
+		if err := tx.First(&source, id).Error; err != nil {
+			return err
+		}
+		// NOTE: AfterFind 已按性质稳定排序；不能按原始 Data 的顺序挂规则。
+		content := source.Content.Data
+		if len(req.ClueRules) != len(content.Clues) {
+			return fmt.Errorf("%w: clue_rules 应与原模组的 %d 条线索一一对应", errInvalidScenario, len(content.Clues))
+		}
+		content.Scenes = req.Scenes
+		content.Clues = slices.Clone(content.Clues)
+		for i, rule := range req.ClueRules {
+			content.Clues[i].OnReveal = rule
+		}
+		revision = models.Scenario{
+			Name:        req.Name,
+			IsActive:    true,
+			AdminOnly:   source.AdminOnly,
+			Description: source.Description,
+			Author:      source.Author,
+			Tags:        source.Tags,
+			MinPlayers:  source.MinPlayers,
+			MaxPlayers:  source.MaxPlayers,
+			Difficulty:  source.Difficulty,
+			Content:     models.JSONField[models.ScenarioContent]{Data: content},
+		}
+		if err := insertManualScenario(tx, &revision); err != nil {
+			return err
+		}
+		return copyScenarioStory(tx, source.ID, &revision)
+	})
+	if err != nil {
+		respondScenarioWriteError(c, err)
+		return
+	}
+	c.JSON(http.StatusCreated, revision)
+}
+
+func copyScenarioStory(tx *gorm.DB, sourceID uint, revision *models.Scenario) error {
+	story, err := models.LoadScenarioStory(tx, sourceID)
+	if err != nil || strings.TrimSpace(story) == "" {
+		return err
+	}
+	return tx.Create(&models.ScenarioGenerationLog{
+		ScenarioID:    revision.ID,
+		ScenarioName:  revision.Name,
+		StoryDocument: story,
+		LogText:       fmt.Sprintf("管理员手工修订，沿用模组 #%d 的故事原文，未调用 LLM。", sourceID),
+	}).Error
 }
 
 func AdminGetScenarioGenerationLog(c *gin.Context) {

@@ -280,6 +280,11 @@ func NextDirectorFloor(sessionID uint) int {
 // 回调置空——Director 继续原地修改原 gctx 时不会与异步读取产生数据竞争。
 func snapshotGameContext(g GameContext) GameContext {
 	g.Session.Players = append([]models.SessionPlayer(nil), g.Session.Players...)
+	g.Session.Progression.Data = nil
+	if content := &g.Session.Scenario.Content.Data; content.HasProgression() {
+		content.ClearProgression()
+		g.Session.Scenario.Data.Data = nil
+	}
 	g.Progress = nil
 	g.Publish = nil
 	g.RecordClassifierLog = nil
@@ -360,7 +365,7 @@ func run(ctx context.Context, gctx GameContext) (RunOutput, error) {
 		tools:            archive.tools,
 		cacheKeyOverride: archive.cacheKey,
 		maxRounds:        0,
-		batchPolicy:      directorBatchPolicy(&fr.combat, &fr.chase, &fr.roundClosed, gctx.PendingActions, emitProgress),
+		batchPolicy:      directorBatchPolicy(&fr.combat, &fr.chase, &fr.roundClosed, gctx.PendingActions, gctx.Session.Scenario.Content.Data.HasProgression(), emitProgress),
 		batchDispatch:    fr.guard.wrapDispatch(directorBatchDispatch(st)),
 		afterCall:        fr.afterCall,
 		afterDispatch:    fr.afterDispatch,

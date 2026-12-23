@@ -68,17 +68,23 @@ func directorSummaryPrefix(turns []models.TranscriptTurn) string {
 			if carriesDiaryContext(m.Role, m.Content) {
 				return diarySummaryPrefix
 			}
+			if carriesProgressionContext(m.Role, m.Content) {
+				return progressionSummaryPrefix
+			}
 		}
 	}
 	return "<story_so_far "
 }
 
 // NOTE: 只在请求副本上改，保留工具配对和公开部分。
-func redactNPCDiaries(msgs []llm.ChatMessage) {
-	readDiary := false
+func redactKeeperContext(msgs []llm.ChatMessage) {
+	readPrivate := false
 	for i := range msgs {
 		m := &msgs[i]
-		if readDiary && m.Role == "assistant" {
+		if redactProgression(m) {
+			readPrivate = true
+		}
+		if readPrivate && m.Role == "assistant" {
 			m.Reasoning, m.ReasoningBlocks = "", nil
 			m.Content = ""
 			if len(m.ToolCalls) == 0 {
@@ -88,7 +94,7 @@ func redactNPCDiaries(msgs []llm.ChatMessage) {
 		if !carriesDiaryContext(m.Role, m.Content) {
 			continue
 		}
-		readDiary = true
+		readPrivate = true
 		if m.Role == "tool" {
 			before, rest, _ := strings.Cut(m.Content, npcDiaryOpen)
 			_, after, _ := strings.Cut(rest, npcDiaryClose)

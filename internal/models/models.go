@@ -235,6 +235,7 @@ type ClueData struct {
 	OnSuccess  string `json:"on_success,omitempty"`  // 成功获得的信息或效果
 	OnFailure  string `json:"on_failure,omitempty"`  // 失败时的推进（不卡关设计）
 	Nature     string `json:"nature"`                // 真实 | 隐藏 | 误导
+	OnReveal   *ClueRevealRule `json:"on_reveal,omitempty"`
 }
 
 // NOTE: EndingData 是命名结局，替代旧的 win/lose/partial 三字段，支持任意数量的分支结局。
@@ -300,6 +301,7 @@ type SceneData struct {
 	Name        string   `json:"name"`
 	Description string   `json:"description"`
 	Triggers    []string `json:"triggers"`
+	OnEnter     *SceneEnterRule `json:"on_enter,omitempty"`
 }
 
 // NOTE: NPCData provides a template for a non-player character within a scenario.
@@ -500,6 +502,7 @@ type GameSession struct {
 	ChaseState       JSONField[*ChaseState]    `gorm:"type:text" json:"-"`
 	// NOTE: Clocks 记录本局进行中的危机时钟与模组机制进度；json:"-" 避免 GET /sessions/:id 把暗钟(Visible=false)泄露给普通玩家。
 	Clocks           JSONField[[]SessionClock] `gorm:"type:text" json:"-"`
+	Progression      JSONField[*SessionProgression] `gorm:"type:text" json:"-"`
 	// NOTE: 房主创建时决定；开启后胜利结算会改写存活调查员的个人经历，改写不可撤销，所以默认关闭。
 	EvolveBackstory bool `gorm:"default:false" json:"evolve_backstory"`
 	// NOTE: 旧房间和原版 Erica 都留空；自选预设仅在建房时写入，提示词不对玩家公开。

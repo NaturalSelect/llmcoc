@@ -411,6 +411,31 @@ describe('ScenariosTab', () => {
     expect(wrapper.text()).toContain('共 1 个 · 第 1 / 1 页')
   })
 
+  test('从列表编辑无场景、线索的模组，另存后关窗并刷新第一页', async () => {
+    const pages = {
+      'GET /api/admin/scenarios': page([{ id: 5, name: '雨夜' }], { page: 2, total_pages: 2 }),
+      'POST /api/admin/scenarios/5/revisions': { id: 6 },
+    }
+    const calls = stubApi(pages)
+    const wrapper = mount(ScenariosTab, { attachTo: document.body, global: { stubs: { teleport: true } } })
+    await flushPromises()
+    expect(wrapper.text()).toContain('第 2 / 2 页')
+    await buttonByText(wrapper, '编辑').trigger('click')
+    const dialog = wrapper.get('[role="dialog"]')
+    expect(dialog.text()).toContain('暂无场景')
+    await dialog.get('#revision-name').setValue('雨夜再临')
+    pages['GET /api/admin/scenarios'] = page([{ id: 6, name: '雨夜再临' }])
+    await buttonByText(dialog, '另存新版').trigger('click')
+    await flushPromises()
+    expect(calls.slice(1)).toStrictEqual([
+      { method: 'POST', url: '/api/admin/scenarios/5/revisions', body: { name: '雨夜再临', scenes: [], clue_rules: [] } },
+      { method: 'GET', url: '/api/admin/scenarios?page=1&page_size=20', body: undefined },
+    ])
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('雨夜再临')
+    wrapper.unmount()
+  })
+
   test('LLM 记录：打开弹窗加载后显示「没有故事原文」提示，切到对话日志页显示正文', async () => {
     const calls = stubApi(routes)
     const wrapper = mount(ScenariosTab, { attachTo: document.body })

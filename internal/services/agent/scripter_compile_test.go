@@ -6,6 +6,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -16,7 +17,7 @@ import (
 // TestCompilerSystemPromptContainsKey 验证编译器 system prompt 明确声明"只做格式转换、不改写事实"。
 func TestCompilerSystemPromptContainsKey(t *testing.T) {
 	prompt := compilerSystemPrompt()
-	for _, keyword := range []string{"不改写", "忠实", "格式编译", "submit_draft", "mythos_core"} {
+	for _, keyword := range []string{"不改写", "忠实", "格式编译", "submit_draft", "mythos_core", "on_reveal", "on_enter", "requires_all", "只增不减", "变通"} {
 		if !strings.Contains(prompt, keyword) {
 			t.Errorf("compilerSystemPrompt() 缺少关键约束语句 %q", keyword)
 		}
@@ -258,9 +259,12 @@ func TestCompileAndFinalize_SkipLogicReview(t *testing.T) {
 	var stages []string
 	room.progressFn = func(stage, status, _ string) { stages = append(stages, stage+":"+status) }
 
-	_, iterations, err := room.compileAndFinalize(context.Background(), compileTestStory(), ScripterConstraints{})
+	draft, iterations, err := room.compileAndFinalize(context.Background(), compileTestStory(), ScripterConstraints{})
 	if err != nil {
 		t.Fatalf("compileAndFinalize failed: %v", err)
+	}
+	if raw := mustJSON(draft.Content); strings.Contains(raw, `"on_enter"`) || strings.Contains(raw, `"on_reveal"`) {
+		t.Error("无进度规则的模组应保留旧格式")
 	}
 	if iterations != 0 {
 		t.Errorf("跳过审查就没有修复轮, iterations = %d, want 0", iterations)
@@ -275,6 +279,72 @@ func TestCompileAndFinalize_SkipLogicReview(t *testing.T) {
 		if strings.HasPrefix(s, "logic_review:") {
 			t.Errorf("不应有 logic_review 进度事件, got %v", stages)
 		}
+	}
+}
+
+func TestCompileAndFinalize_Progression(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		etl        bool
+		invalidReq string
+	}{
+		{"生成保留规则", false, ""}, {"上传保留规则", true, ""},
+		{"生成拒绝无入口循环", false, "到过档案室"}, {"上传拒绝无来源标记", true, "missing.flag"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			want := progressionCompileDraft(t).draft
+			if tc.invalidReq != "" {
+				want.Content.Scenes[1].OnEnter.RequiresAll = []string{tc.invalidReq}
+			}
+			responses := compileToolResponses(want, compileFixtureConcept)
+			if tc.invalidReq != "" {
+				for range compileMaxRejects {
+					responses = append(responses, llm.ToolChatResult{ToolCalls: []llm.ToolCall{compileSubmitCall("retry")}})
+				}
+			}
+			room := compilerRoom(&sequentialFakeProvider{callerName: "compiler", toolResponses: responses})
+			qa := qaReportFake()
+			room.qa = agentHandle{provider: qa, config: &models.AgentConfig{Role: models.AgentRoleQAGuard, IsActive: true}, enabled: true}
+			room.req = ScenarioCreationRequest{Name: "指定标题"}
+			if tc.etl {
+				room.markETL()
+			}
+			var warning string
+			room.progressFn = func(stage, status, detail string) {
+				if stage == "normalize" && status == "warning" {
+					warning = detail
+				}
+			}
+			draft, iterations, err := room.compileAndFinalize(context.Background(), compileTestStory(), ScripterConstraints{})
+			if err != nil {
+				t.Fatalf("编译不应失败：%v", err)
+			}
+			if tc.etl && len(qa.recordedMessages) != 0 {
+				t.Error("上传编译不应执行 QA")
+			}
+			if !tc.etl {
+				if len(qa.recordedMessages) != 1 || len(qa.recordedMessages[0]) < 2 {
+					t.Fatal("生成路径应执行 QA")
+				}
+				payload := qa.recordedMessages[0][1].Content
+				if !strings.Contains(payload, `"on_enter"`) || !strings.Contains(payload, `"on_reveal"`) {
+					t.Error("生成路径应将场景与线索进度规则一并送审")
+				}
+			}
+			if tc.invalidReq != "" {
+				issue := want.Content.ValidateProgression()
+				if iterations != compileMaxRejects || !strings.Contains(warning, "清除全部进度规则") || issue == nil || !strings.Contains(warning, issue.Error()) {
+					t.Errorf("应先拒绝到上限再警告，iterations=%d warning=%q", iterations, warning)
+				}
+				want.Content.Scenes[1].OnEnter = nil
+				want.Content.Clues[0].OnReveal = nil
+			} else if warning != "" || iterations != 0 {
+				t.Errorf("合法规则应一次通过，iterations=%d warning=%q", iterations, warning)
+			}
+			if !reflect.DeepEqual(draft.Content.Clues, want.Content.Clues) || !reflect.DeepEqual(draft.Content.Scenes, want.Content.Scenes) {
+				t.Errorf("收尾后线索或场景不符：%s / %s", mustJSON(draft.Content.Clues), mustJSON(draft.Content.Scenes))
+			}
+		})
 	}
 }
 
@@ -387,9 +457,12 @@ func TestCompileSessionFixFailureRestoresDraft(t *testing.T) {
 	initSiteSettingTestDB(t)
 	fake := &sequentialFakeProvider{
 		callerName: "compiler",
-		toolResponses: append(compileToolResponses(compileFixtureDraft, compileFixtureConcept),
-			// 修复轮：先改坏一个场景，然后序列耗尽，驱动器因连续空轮报错
-			llm.ToolChatResult{ToolCalls: []llm.ToolCall{{ID: "f1", Name: toolNameRemoveEntries, Arguments: `{"section":"scenes","keys":["library_main"]}`}}},
+		toolResponses: append(compileToolResponses(progressionCompileDraft(t).draft, compileFixtureConcept),
+			// NOTE: 删去带规则的场景和线索后耗尽响应，触发回滚。
+			llm.ToolChatResult{ToolCalls: []llm.ToolCall{
+				{ID: "f1", Name: toolNameRemoveEntries, Arguments: `{"section":"scenes","keys":["archive"]}`},
+				{ID: "f2", Name: toolNameRemoveEntries, Arguments: `{"section":"clues","keys":["donor_books"]}`},
+			}},
 		),
 	}
 	s, err := startCompile(context.Background(), compilerRoom(fake), compileTestStory(), ScripterConstraints{})
@@ -401,8 +474,8 @@ func TestCompileSessionFixFailureRestoresDraft(t *testing.T) {
 		t.Fatal("修复轮没有提交时应返回错误")
 	}
 	after, _ := s.result()
-	if len(after.Content.Scenes) != len(before.Content.Scenes) {
-		t.Errorf("修复失败后草稿应回到修复前: scenes before=%d after=%d", len(before.Content.Scenes), len(after.Content.Scenes))
+	if !reflect.DeepEqual(before, after) || !reflect.DeepEqual(s.draft.clueKeys, compileFixtureClueKeys) {
+		t.Error("修复失败后应恢复原草稿、进度规则及草稿键")
 	}
 }
 

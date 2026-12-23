@@ -87,7 +87,11 @@ func (c *ScenarioContent) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	if len(aux.Clues) > 0 {
-		c.Clues = decodeCluesCompat(aux.Clues)
+		clues, err := decodeCluesCompat(aux.Clues)
+		if err != nil {
+			return fmt.Errorf("clues: %w", err)
+		}
+		c.Clues = clues
 	}
 	// 旧结局字段迁移：仅在新 endings 缺省时回填，避免覆盖新数据
 	if len(c.Endings) == 0 {
@@ -101,20 +105,21 @@ func (c *ScenarioContent) UnmarshalJSON(data []byte) error {
 }
 
 // decodeCluesCompat 先按新结构 []ClueData 解析，失败再退回旧 []string 逐条转换。
-func decodeCluesCompat(raw json.RawMessage) []ClueData {
+func decodeCluesCompat(raw json.RawMessage) ([]ClueData, error) {
 	var structured []ClueData
-	if err := json.Unmarshal(raw, &structured); err == nil {
-		return structured
+	decodeErr := json.Unmarshal(raw, &structured)
+	if decodeErr == nil {
+		return structured, nil
 	}
 	var legacy []string
 	if err := json.Unmarshal(raw, &legacy); err != nil {
-		return nil
+		return nil, decodeErr
 	}
 	out := make([]ClueData, 0, len(legacy))
 	for _, s := range legacy {
 		out = append(out, legacyClue(s))
 	}
-	return out
+	return out, nil
 }
 
 // legacyClue 把旧的"[性质]内容"字符串拆为 ClueData；无前缀时性质默认"真实"。
@@ -153,19 +158,17 @@ func (s *Scenario) DecodeData() error {
 	raw := strings.TrimSpace(string(s.Data.Data))
 	if raw != "" {
 		if err := json.Unmarshal(s.Data.Data, &payload); err != nil {
-			// Backward compatibility: legacy rows stored ScenarioContent directly.
+			return err
+		}
+		// NOTE: 只有顶层是旧正文时才回退，不能把包装内的解码错误当成空模组。
+		if !hasScenarioContent(payload.Content) {
 			var legacyContent ScenarioContent
-			if err2 := json.Unmarshal(s.Data.Data, &legacyContent); err2 != nil {
+			if err := json.Unmarshal(s.Data.Data, &legacyContent); err != nil {
 				return err
 			}
-			payload.Content = legacyContent
-		}
-	}
-	if !hasScenarioContent(payload.Content) {
-		// Another compatibility path: JSON parsed but without payload wrapper.
-		var legacyContent ScenarioContent
-		if err := json.Unmarshal(s.Data.Data, &legacyContent); err == nil && hasScenarioContent(legacyContent) {
-			payload.Content = legacyContent
+			if hasScenarioContent(legacyContent) {
+				payload.Content = legacyContent
+			}
 		}
 	}
 
@@ -205,15 +208,27 @@ func (s *Scenario) EncodeData() error {
 }
 
 func (s *Scenario) BeforeSave(tx *gorm.DB) error {
+	if len(s.Data.Data) != 0 {
+		return s.DecodeData()
+	}
 	if strings.TrimSpace(s.Name) == "" {
 		return nil
 	}
-	if len(s.Data.Data) == 0 {
-		return s.EncodeData()
-	}
-	return s.DecodeData()
+	return s.EncodeData()
+}
+
+func (s *Scenario) BeforeCreate(tx *gorm.DB) error {
+	return s.Content.Data.ValidateProgression()
 }
 
 func (s *Scenario) AfterFind(tx *gorm.DB) error {
 	return s.DecodeData()
+}
+
+// NOTE: 主持和另存都只取最新记录的原文，原文为空时不回退到旧稿。
+func LoadScenarioStory(db *gorm.DB, scenarioID uint) (string, error) {
+	var record ScenarioGenerationLog
+	err := db.Select("story_document").Where("scenario_id = ?", scenarioID).
+		Order("id DESC").Limit(1).Find(&record).Error
+	return record.StoryDocument, err
 }

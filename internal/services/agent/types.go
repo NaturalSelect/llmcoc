@@ -140,6 +140,7 @@ type ToolCall struct {
 	IsHallucination bool                   `json:"is_hallucination"` // whisper: 是否为潜伏疯狂幻觉耳语(对局中对玩家保密,仅管理员及结团复盘可见)
 	Reason          string                 `json:"reason"`           // reality_check: 触发现实检定的疑点简述(可选)
 	Source          string                 `json:"source"`           // reveal_clue: 线索来源(地点/NPC/物件)
+	ClueID          string                 `json:"clue_id,omitempty"`
 	Operate         string                 `json:"operate"`          // 通用操作: add/remove(manage_inventory 另有 update; update_clock 为 advance/set/remove)
 	ClockName       string                 `json:"clock_name"`       // update_clock: 时钟/机制名称
 	ClockDelta      *int                   `json:"delta"`            // update_clock(advance): 推进/回退格数(省略默认+1)
@@ -165,6 +166,8 @@ type ToolCall struct {
 	Keyword         string                 `json:"keyword"`          // query_clues: 已废弃(保留仅为兼容旧输出)
 	SessionMemory   string                 `json:"session_memory"`   // update_session_memory: 会话记忆内容(整体覆盖,非追加)
 	NewLocation     string                 `json:"new_location"`     // update_location/update_npc_location: 新位置名称
+	SceneID         string                 `json:"scene_id,omitempty"`
+	OverrideReason  string                 `json:"override_reason,omitempty"`
 	ArmorValue      int                    `json:"armor_value"`      // update_armor: 新护甲值(0=无护甲)
 	Hint            string                 `json:"hint"`             // hit: KP当前场景高密度提示
 	NSFW            bool                   `json:"nsfw"`             // write: 该段描写是否含色情/性描写内容(必填),仅在房间NSFW开关开启时生效
