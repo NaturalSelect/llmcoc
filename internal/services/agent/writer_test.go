@@ -635,15 +635,13 @@ func TestBuildWriterInstruction(t *testing.T) {
 	}
 }
 
-// TestBuildWriterInstructionCarriesTailReminder 验证续写指令末尾提醒逐字读导演指令，配图清点只在能配图时出现，
-// 并且提醒排在 NSFW 后缀之前、仍然跟在“不要输出任何标签”之后。
 func TestBuildWriterInstructionCarriesTailReminder(t *testing.T) {
 	gctx := GameContext{Session: models.GameSession{ID: 1}}
 	noPaint := buildWriterInstruction(WriterRequest{Direction: "继续描述"}, gctx, false, false).Content
 	withPaint := buildWriterInstruction(WriterRequest{Direction: "继续描述"}, gctx, false, true).Content
 
 	for name, got := range map[string]string{"no paint": noPaint, "paint": withPaint} {
-		for _, want := range []string{"动笔之前先逐字读一遍导演指令", "必写项一条不漏", "指令没写明的不脑补"} {
+		for _, want := range []string{"动笔之前先逐字读一遍导演指令", "必写项一条不漏", "指令没写明的不脑补", "不复演玩家发言", "简单回应一句也够"} {
 			if !strings.Contains(got, want) {
 				t.Errorf("%s instruction missing %q:\n%s", name, want, got)
 			}
@@ -655,14 +653,14 @@ func TestBuildWriterInstructionCarriesTailReminder(t *testing.T) {
 	if strings.Contains(noPaint, "paint") || strings.Contains(noPaint, "画图") {
 		t.Errorf("instruction without paint must not mention painting:\n%s", noPaint)
 	}
-	for _, want := range []string{"没有漏掉必要的画图请求", "清点不等于先画"} {
+	for _, want := range []string{"普通对话不必配图", "不为配图重写正文", "调用前必须先写出这张图所描绘的那段正文"} {
 		if !strings.Contains(withPaint, want) {
 			t.Errorf("paint instruction missing %q:\n%s", want, withPaint)
 		}
 	}
 
 	nsfw := buildWriterInstruction(WriterRequest{Direction: "继续描述"}, gctx, true, true).Content
-	if strings.Index(nsfw, "没有漏掉必要的画图请求") > strings.Index(nsfw, "explicit_scene_requirements") {
+	if pos := strings.Index(nsfw, "普通对话不必配图"); pos < 0 || pos > strings.Index(nsfw, "explicit_scene_requirements") {
 		t.Errorf("tail reminder should come before the NSFW suffix:\n%s", nsfw)
 	}
 }
@@ -759,38 +757,33 @@ func TestRunWriterStream_SendsDirectorContextAndTools(t *testing.T) {
 	}
 }
 
-// TestWriterPromptAllowsParaphraseAndRequiresInvestigatorSpeech 验证Writer提示词允许对人物发言
-// 做同义改写(但不得编造发言)，并要求导演指令里的调查员台词必须在正文里开口说出。
-func TestWriterPromptAllowsParaphraseAndRequiresInvestigatorSpeech(t *testing.T) {
+func TestWriterPreservesPlayerVoiceWithoutReplay(t *testing.T) {
 	for _, want := range []string{
-		"允许同义改写",
-		"不得借改写增添、删减或反转发言里的事实",
-		"必须在正文里让该调查员开口说出来",
-		"调查员的台词必须做同义转写",
-		"转写只改说法不改内容",
-		"适当使用“哈”“嗯”“啊”",
-		"不能单独构成一句新发言",
+		"不复演玩家发言",
+		"只有指令明确要求引用玩家某句话时才逐字引用",
+		"不按人物卡改写措辞、笑话或口气",
+		"不据此补调查员的微笑、眼神、姿势或情绪",
+		"不得给任何人编造发言",
+		"保留原意、立场、承诺和信息量",
 	} {
 		if !strings.Contains(writerDefaultPrompt, want) {
 			t.Errorf("writer prompt should contain %q", want)
 		}
 	}
-	if strings.Contains(writerDefaultPrompt, "原话直接引用") {
-		t.Error("writer prompt should no longer require quoting speech verbatim")
+	if strings.Contains(writerDefaultPrompt, "必须做同义转写") {
+		t.Error("writer must not rephrase the player's words")
 	}
 }
 
-// TestWriteToolAsksDirectorToCarryInvestigatorSpeech 验证write工具说明要求导演把玩家声明的
-// 调查员台词搬进direction，导演系统提示词也没有把这类台词一并禁掉。
-func TestWriteToolAsksDirectorToCarryInvestigatorSpeech(t *testing.T) {
+func TestWriteToolStartsAfterInvestigatorSpeech(t *testing.T) {
 	desc := writeTool().def.Description
-	for _, want := range []string{"【调查员台词】", "只会把direction里写明的内容写成正文", "必须搬进direction"} {
+	for _, want := range []string{"【调查员台词】", "不把原话搬进direction重演", "逐字引用", "不替玩家补表情、动作或发言"} {
 		if !strings.Contains(desc, want) {
 			t.Errorf("write tool description should contain %q", want)
 		}
 	}
-	if !strings.Contains(kpHandbook, "玩家本轮已用「」声明的台词不属于虚构") {
-		t.Error("kp system prompt should exempt player-declared speech from the write no-fabrication rule")
+	if !strings.Contains(kpHandbook, "让听见的NPC接住玩家的具体用词") {
+		t.Error("the Keeper should respond to the specific words the player chose")
 	}
 }
 
@@ -804,7 +797,7 @@ func TestWriterPromptForbidsEchoingControlTags(t *testing.T) {
 		"角色扮演(role play)文本写手",
 		"只输出这一段 role play 文本本身",
 		"不生成 ask_players 点名或提问、不列推荐行动",
-		"不点名玩家、不提问、不给推荐行动",
+		"不点名玩家、不向玩家提问、不给推荐行动",
 	} {
 		if !strings.Contains(writerDefaultPrompt, want) {
 			t.Errorf("writer prompt should contain %q", want)
@@ -901,12 +894,15 @@ func TestWriterPromptStaysWithinDirection(t *testing.T) {
 		"不得借细节新增未授权的事件",
 		"必写项也不得漏写",
 		"篇幅用来展开必写项，不用来增加必写项之外的内容",
+		"相关的必写项可以合在一句或一段里",
+		"普通接话可以只有一句对白",
+		"不重复交代没变的陈设",
 	} {
 		if !strings.Contains(writerDefaultPrompt, want) {
 			t.Errorf("writer prompt should contain %q", want)
 		}
 	}
-	for _, banned := range []string{"充分发挥想象力", "进行想象让人物的动作更生动具体", "宁可多写一层感官细节", "导演指令是要点式的"} {
+	for _, banned := range []string{"充分发挥想象力", "进行想象让人物的动作更生动具体", "宁可多写一层感官细节", "导演指令是要点式的", "每条必写项写成有画面感的完整段落", "通常应写成多个自然段"} {
 		if strings.Contains(writerDefaultPrompt, banned) {
 			t.Errorf("writer prompt should no longer contain %q", banned)
 		}
@@ -924,7 +920,7 @@ func TestWriterPromptStaysWithinDirection(t *testing.T) {
 // KP 消息放在必写下面，且清掉内部标签；空消息不补写。
 func TestFallbackWriterDirectionUsesTaskSheet(t *testing.T) {
 	got := fallbackWriterDirection("门开了。")
-	for _, want := range []string{"任务：", "必写：\n门开了。", "可补：", "禁止：", "停在："} {
+	for _, want := range []string{"任务：只写这次裁定造成的可见变化", "必写：\n门开了。", "可补：", "禁止：", "停在："} {
 		if !strings.Contains(got, want) {
 			t.Errorf("fallback direction should contain %q:\n%s", want, got)
 		}
@@ -942,7 +938,8 @@ func TestWriterPromptKeepsThirdPersonAndExplainsNewProps(t *testing.T) {
 		"不得用“你”指代调查员",
 		"不要在段末向读者发问",
 		"用一句过渡写明他在哪里、东西从哪来",
-		"一个问题对应一句回答",
+		"NPC 回答要写成对白，说清说话人",
+		"不能漏掉具体答案",
 	} {
 		if !strings.Contains(writerDefaultPrompt, want) {
 			t.Errorf("writer prompt should contain %q", want)
@@ -955,14 +952,14 @@ func TestWriterPromptCarriesAntiLiteraryGuide(t *testing.T) {
 	for _, want := range []string{
 		"<anti_literary>",
 		"以那些规则为准",
-		"叙述里不用描述心理状态的词",
-		"只写身体症状",
+		"只写指令授权的可见反应",
+		"不凭空补身体症状",
 		"不概括事件，不解释“为什么”",
 		"必写项仍要一条条写出来，不能用一句概括代替",
 		"必写项里的事实、结果、数字和说话人不能因此被改掉或漏掉",
-		"句子要短、要碎",
+		"断句跟着说话人和场面的节奏走",
 		"明说看不懂",
-		"文化不高的人",
+		"不按固定顺序堆叠",
 	} {
 		if !strings.Contains(writerDefaultPrompt, want) {
 			t.Errorf("writer prompt should contain %q", want)

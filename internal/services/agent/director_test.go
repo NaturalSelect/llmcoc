@@ -163,24 +163,22 @@ func TestPlayerInputAndOptionsAreRP(t *testing.T) {
 	}
 }
 
-// TestWriteToolAlignsWithResponse 验证 write 被定义为 narrate.reply 的 RP 化衍生，
-// 且两者内容不得分叉的约束写在 write 工具说明（单一权威来源），系统提示词只做交叉引用。
-func TestWriteToolAlignsWithResponse(t *testing.T) {
+func TestWriteToolComplementsPublicRuling(t *testing.T) {
 	desc := writeTool().def.Description
 	for _, want := range []string{
 		"与narrate对齐",
-		"RP",
-		"不得出现reply里没有的事件",
-		"以reply为准",
+		"不重复列出同一批事件",
+		"重叠的事实必须一致",
+		"不得改写已确认的成败、数值与因果",
+		"留给ask_players接话的末句不在正文里先说",
 	} {
 		if !strings.Contains(desc, want) {
 			t.Errorf("write tool description should contain %q", want)
 		}
 	}
 
-	// 系统提示词里保留一句指针，避免模型只在选工具时才看到这条约束。
-	if !strings.Contains(kpHandbook, "write是narrate.reply的RP化衍生") {
-		t.Error("kp system prompt should cross-reference the write/narrate alignment rule")
+	if !strings.Contains(kpHandbook, "write与narrate互补") || strings.Contains(desc, "不得出现reply里没有的事件") {
+		t.Error("the handbook and tool must not force a second telling of the same scene")
 	}
 }
 
@@ -338,8 +336,6 @@ func TestDirectorOmitsRetiredTools(t *testing.T) {
 	}
 }
 
-// TestDirectorHasNoNPCAgent 验证 NPC 由 Director 亲自扮演：工具列表、注册表、提示词和每轮清单里
-// 不再出现 act_npc 和 AI 玩家的说法，NPC 台词通过 write 的必写项交给 Writer。
 func TestDirectorHasNoNPCAgent(t *testing.T) {
 	removed := []string{"act_npc", "AI玩家", "npc_declaration"}
 	for _, tool := range directorTools() {
@@ -363,7 +359,7 @@ func TestDirectorHasNoNPCAgent(t *testing.T) {
 			t.Errorf("turn reminder should not mention %s", name)
 		}
 	}
-	for _, want := range []string{"由你亲自扮演", "写进write的direction", "不要在narrate里替NPC开口"} {
+	for _, want := range []string{"由你亲自扮演", "短对白直接写在ask_players的question里", "写进write的direction", "不要在narrate里替NPC开口"} {
 		if !strings.Contains(kpHandbook, want) {
 			t.Errorf("kp system prompt should contain %q", want)
 		}
@@ -421,12 +417,8 @@ func TestBuildKPTurnOpening_SendVersionEqualsArchiveVersion(t *testing.T) {
 			t.Errorf("第2条应包含%q, got %q", want, msgs[1].Content)
 		}
 	}
-	// NOTE: 只数闭合标签"</system-reminder>"，不数开标签——正文里DEBUG/Intent分类
-	// 提示会以说明性文字提到"<system-reminder>"这个标签名(告诉模型忽略历史里旧的
-	// system-reminder块)，这不构成真正的"嵌套两层包裹"，只有闭合标签的出现次数才能
-	// 准确反映实际包裹了几层。
-	if strings.Count(msgs[1].Content, "</system-reminder>") != 1 {
-		t.Errorf("system-reminder不应嵌套两层, 闭合标签出现%d次: %q", strings.Count(msgs[1].Content, "</system-reminder>"), msgs[1].Content)
+	if strings.Count(msgs[1].Content, "<system-reminder>") != 1 || strings.Count(msgs[1].Content, "</system-reminder>") != 1 {
+		t.Error("system-reminder 不应嵌套两层")
 	}
 	if strings.Contains(msgs[1].Content, "<current>") || strings.Contains(msgs[1].Content, "<past_turn") {
 		t.Error("新设计不应再出现<current>/<past_turn>标签")
@@ -948,7 +940,7 @@ func TestKPSystemPromptCarriesNarrativeConsistencyRules(t *testing.T) {
 		"NPC出手的骰子必须在reply里点明是谁",
 		// 未登场人物
 		"[CAST-CONTINUITY]",
-		"Writer看不到<scenario>",
+		"本轮首次登场并交代来历",
 		// 时间不只在赶路时流逝
 		"时间不只在赶路时流逝",
 		"不要逐战斗轮推进",
@@ -977,7 +969,7 @@ func TestKPSystemPromptCarriesNarrativeConsistencyRules(t *testing.T) {
 // 因为 Director 选工具时看到的是工具说明，不一定回头读系统提示词。
 func TestKPToolDescriptionsCarryNarrativeConsistencyRules(t *testing.T) {
 	write := writeTool().def.Description
-	for _, want := range []string{"【失败与数字】", "没有达成", "Writer看不到<scenario>"} {
+	for _, want := range []string{"【失败与数字】", "没有达成", "首次出现的人名要同时写明他是谁、此刻在做什么"} {
 		if !strings.Contains(write, want) {
 			t.Errorf("write tool description should contain %q", want)
 		}
@@ -1088,7 +1080,9 @@ func TestDirectorPromptKeepsReplyFromRepeatingProse(t *testing.T) {
 	for _, want := range []string{
 		"reply只交代write里没有的新增事实",
 		"失败的检定只给失败应得的那一部分情报",
-		"一个问题对应一句回答",
+		"该答的内容不要漏",
+		"暗骰不报点、不公开成败",
+		"点名只决定谁能接话",
 	} {
 		if !strings.Contains(kpHandbook, want) {
 			t.Errorf("kp system prompt should contain %q", want)
@@ -1097,8 +1091,14 @@ func TestDirectorPromptKeepsReplyFromRepeatingProse(t *testing.T) {
 	if desc := narrateTool().def.Description; !strings.Contains(desc, "reply里不要写“你接下来打算做什么”这类提问") {
 		t.Error("narrate tool should forbid putting the follow-up question in reply")
 	}
-	if desc := askPlayersTool().def.Description; !strings.Contains(desc, "question 只问现在要决定什么") {
-		t.Error("ask_players tool should keep question to the next decision only")
+	ask := askPlayersTool().def
+	for _, want := range []string{"全桌可见", "用whisper", "标明说话人的NPC原话", "不要复述玩家发言", "不把自由行动框成二选一"} {
+		if !strings.Contains(ask.Description, want) {
+			t.Errorf("ask_players description should contain %q", want)
+		}
+	}
+	if !strings.Contains(string(ask.Parameters), "不必有问号") {
+		t.Error("the question schema must allow a direct reply")
 	}
 }
 
@@ -1114,15 +1114,13 @@ func TestDirectorPromptCarriesAntiLiteraryRule(t *testing.T) {
 	for _, want := range []string{
 		"reply、ask_players的question、write的direction，以及你替NPC写下的每一句台词和动作",
 		"以那些规则为准",
-		"不用描述心理状态的词",
-		"只写身体症状和看得见的动作",
-		"不让他说“我很害怕”",
+		"不替人读心",
+		"不替玩家补动作、补心理",
 		"不概括事件，不解释为什么",
 		"必写项仍要一条一条写出来，不能用一句概括代替",
 		"看不懂就明说看不懂",
-		"一句一个动作或一样东西",
-		"没读过多少书的普通人",
-		"不因为“没文化”就少答",
+		"按自己的身份、关系和处境说话",
+		"口吻不改变他知道什么、愿意透露什么",
 	} {
 		if !strings.Contains(rule, want) {
 			t.Errorf("[ANTI-LITERARY] should contain %q", want)

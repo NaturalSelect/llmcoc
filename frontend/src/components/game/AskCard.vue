@@ -127,15 +127,15 @@ function insertItem(name: string) {
 <template>
   <section
     v-if="view === 'card'"
-    class="space-y-3 rounded-2xl border border-accent/40 bg-surface p-4 shadow-panel"
+    class="space-y-2 rounded-xl border border-line bg-surface p-3 focus-within:border-accent/50"
     :class="locked ? 'opacity-80' : ''"
     aria-label="KP 点名"
   >
-    <div class="flex items-center gap-2 text-sm font-medium text-accent">
+    <div v-if="showQuestion" class="flex items-center gap-2 text-sm font-medium text-accent">
       <Hand :size="16" :stroke-width="1.75" class="shrink-0" />
       {{ askTag(room) }}
     </div>
-    <p v-if="showQuestion" class="line-clamp-3 whitespace-pre-wrap text-sm text-fg-muted">{{ room.spotlight.question || '请写下你的行动' }}</p>
+    <p v-if="showQuestion" class="whitespace-pre-wrap break-words text-sm text-fg-muted">{{ room.spotlight.question || '请写下你的行动' }}</p>
     <p v-if="locked" class="text-xs text-fg-subtle">{{ askLockNote(room) }}</p>
 
     <div v-if="burnable" class="space-y-2 rounded-xl border border-line bg-surface-2 p-3">
@@ -208,13 +208,10 @@ function insertItem(name: string) {
       ref="input"
       v-model="draft.input"
       rows="2"
+      aria-label="行动或台词"
       :disabled="locked"
-      :placeholder="
-        options.length
-          ? '补充或自己写下行动 (Ctrl+Enter 提交)'
-          : '以角色身份写下你的行动或台词，如：我推开门，「有人在吗？」 (Ctrl+Enter 提交)'
-      "
-      class="min-h-20 w-full resize-none rounded-lg border border-line bg-surface-2 px-3 py-2 text-sm leading-relaxed text-fg outline-none transition placeholder:text-fg-subtle focus:border-accent focus:ring-2 focus:ring-accent/30 disabled:cursor-not-allowed disabled:opacity-60"
+      :placeholder="options.length ? '也可以自己写行动或台词（Ctrl+Enter 提交）' : '「说句话」或做个动作…（Ctrl+Enter 提交）'"
+      class="block min-h-16 w-full resize-y rounded-lg border border-line bg-surface-2 px-3 py-2 text-sm leading-relaxed text-fg outline-none transition placeholder:text-fg-subtle focus:border-accent focus:ring-2 focus:ring-accent/30 disabled:cursor-not-allowed disabled:opacity-60"
       @keydown.ctrl.enter.prevent="submit"
     />
 

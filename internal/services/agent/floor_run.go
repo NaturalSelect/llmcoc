@@ -44,6 +44,7 @@ type floorRun struct {
 	idleRounds      int // 自上次产生任何消息以来的轮数
 	beatRounds      int // 自上一条 kp/ask 消息以来的轮数
 	beatStart       time.Time
+	openingBeat     bool
 	beatNeedsWriter bool // 本拍内出现过需要白字叙事的可见动作
 	beatHasWriter   bool // 本拍内已经发布过 writer 消息
 	// proseSeen 是已经投递给 Director（或已随回填进入历史）的最大 writer 消息 id；初值取 transcript 里的水位。
@@ -52,14 +53,15 @@ type floorRun struct {
 
 func newFloorRun(ctx context.Context, gctx *GameContext, cm *ContextManager, floor int, summarize summarizeFunc, progress func(string)) *floorRun {
 	return &floorRun{
-		gctx:      gctx,
-		cm:        cm,
-		guard:     newLoopGuard(),
-		floor:     floor,
-		ctx:       ctx,
-		summarize: summarize,
-		progress:  progress,
-		beatStart: time.Now(),
+		gctx:        gctx,
+		cm:          cm,
+		guard:       newLoopGuard(),
+		floor:       floor,
+		ctx:         ctx,
+		summarize:   summarize,
+		progress:    progress,
+		openingBeat: gctx.KPFloor == KPFloorOpening,
+		beatStart:   time.Now(),
 	}
 }
 
@@ -190,15 +192,11 @@ func (f *floorRun) flush(round int, msgs []llm.ChatMessage) error {
 			publicKPs = append(publicKPs, it)
 		}
 	}
-	if len(publicKPs)+len(asks) > 0 && len(writers) == 0 && !f.beatHasWriter && f.beatNeedsWriter {
-		source, sourceCallID := "", ""
-		if len(publicKPs) > 0 {
-			source, sourceCallID = publicKPs[0].Text, publicKPs[0].CallID
-		} else {
-			source, sourceCallID = asks[0].Text, asks[0].CallID
-		}
-		if dir := fallbackWriterDirection(source); dir != "" {
-			writers = append(writers, Output{Kind: OutputWriter, Text: dir, Auto: true, CallID: sourceCallID})
+	// NOTE: 开场旁白已交代起始地点和背景；点名也可能只是一句接话，都不应再改写成一段剧情。
+	if !f.openingBeat && len(publicKPs) > 0 && len(writers) == 0 && !f.beatHasWriter && f.beatNeedsWriter {
+		source := publicKPs[0]
+		if dir := fallbackWriterDirection(source.Text); dir != "" {
+			writers = append(writers, Output{Kind: OutputWriter, Text: dir, Auto: true, CallID: source.CallID})
 		}
 	}
 
@@ -245,6 +243,7 @@ func (f *floorRun) flush(round int, msgs []llm.ChatMessage) error {
 	if closesBeat {
 		f.beatRounds = 0
 		f.beatStart = time.Now()
+		f.openingBeat = false
 		f.beatNeedsWriter = false
 		f.beatHasWriter = false
 	} else if len(writers) > 0 {
@@ -391,9 +390,6 @@ func run(ctx context.Context, gctx GameContext) (RunOutput, error) {
 	natural := loopErr == nil
 	if natural || fr.published > 0 {
 		clearConsumedTurnActions(gctx, fr.combat, fr.chase)
-	}
-	if natural {
-		emitProgress("KP主流程裁定完成")
 	}
 	debugf("run", "session=%d floor=%d done stop=%q published=%d rounds=%d", sid, floor, stop, fr.published, round)
 

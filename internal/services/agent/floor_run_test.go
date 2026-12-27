@@ -212,8 +212,14 @@ func TestFloor_RoundOutputsOrderedWriterKPAsk(t *testing.T) {
 	setFloorHandles(t, sid, prov)
 
 	var published []RoundOutputs
-	if _, err := run(context.Background(), floorGctx(sid, &published)); err != nil {
+	gctx := floorGctx(sid, &published)
+	var progress string
+	gctx.Progress = func(phase string) { progress = phase }
+	if _, err := run(t.Context(), gctx); err != nil {
 		t.Fatalf("run(): %v", err)
+	}
+	if progress != progressWriting {
+		t.Errorf("正文仍可能排队，最后的进度应为撰写叙事，实际为 %q", progress)
 	}
 	if len(published) != 1 {
 		t.Fatalf("Publish 次数 = %d, want 1", len(published))
@@ -322,6 +328,89 @@ func TestFloor_WriteNSFWIsIndependentPerCall(t *testing.T) {
 	}
 	if !published[0].Items[0].NSFW || published[0].Items[1].NSFW {
 		t.Errorf("两条write的NSFW应各自独立: got [%v, %v], want [true, false]", published[0].Items[0].NSFW, published[0].Items[1].NSFW)
+	}
+}
+
+func TestFloor_OpeningAndHandoffsDoNotGenerateExtraProse(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		reason  string
+		outputs []Output
+	}{
+		{"开场登记地点后旁白并点名", KPFloorOpening, []Output{{Kind: OutputKP, Text: "报社里只剩老周还在赶稿。"}, {Kind: OutputAsk, Text: "你找谁？"}}},
+		{"只剩玩家回应", "", []Output{{Kind: OutputAsk, Text: "老周：「登报？这话我可没说过。」"}}},
+		{"密讯与公开交接同轮", "", []Output{{Kind: OutputKP, Text: "只有你听见了低语。", VisibleTo: []uint{1}}, {Kind: OutputAsk, Text: "轮到你了。"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var published []RoundOutputs
+			gctx := floorGctx(205, &published)
+			gctx.KPFloor = tc.reason
+			fr := newFloorRun(t.Context(), &gctx, &ContextManager{}, 1, nil, nil)
+			fr.beatNeedsWriter = true
+			fr.outbox = tc.outputs
+			if err := fr.flush(1, nil); err != nil {
+				t.Fatal(err)
+			}
+			if len(published) != 1 {
+				t.Fatalf("发布次数 = %d，期望 1", len(published))
+			}
+			if got := outputKinds(published[0].Items); !equalKinds(got, outputKinds(tc.outputs)) {
+				t.Fatalf("不应自动重写开场或点名：%v", got)
+			}
+		})
+	}
+}
+
+func TestFloor_OnlyFirstPublicBeatIsTheOpening(t *testing.T) {
+	var published []RoundOutputs
+	gctx := floorGctx(205, &published)
+	gctx.KPFloor = KPFloorOpening
+	fr := newFloorRun(t.Context(), &gctx, &ContextManager{}, 1, nil, nil)
+	publish := func(msg Output) {
+		t.Helper()
+		fr.outbox = []Output{msg}
+		if err := fr.flush(len(published)+1, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fr.noteVisibleActions([]llm.ToolCall{floorCall("loc", "update_location", nil)}, nil)
+	publish(Output{Kind: OutputKP, Text: "你认得这个人。", VisibleTo: []uint{1}})
+	publish(Output{Kind: OutputKP, Text: "码头只剩最后一班船。"})
+	fr.noteVisibleActions([]llm.ToolCall{floorCall("roll", "roll_dice", nil)}, nil)
+	publish(Output{Kind: OutputKP, Text: "缆绳断了。"})
+	if len(published) != 3 || len(published[0].Items) != 1 || len(published[1].Items) != 1 {
+		t.Fatal("密讯不应让开场旁白触发补写")
+	}
+	if got := outputKinds(published[2].Items); !equalKinds(got, []OutputKind{OutputWriter, OutputKP}) {
+		t.Fatalf("开场后的检定仍应补写：%v", got)
+	}
+}
+
+func TestFloor_ShortExchangeHandsBackInOneCall(t *testing.T) {
+	const sid = 206
+	newFloorSession(t, sid)
+	const line = "老周：「稿子能等，船可不等人。」"
+	prov := &scriptedDirectorProvider{script: func(_ int, _ []llm.ChatMessage) (llm.ToolChatResult, error) {
+		return toolRound(floorCall("ask", "ask_players", map[string]any{"targets": []string{"甲"}, "question": line})), nil
+	}}
+	setFloorHandles(t, sid, prov)
+	var published []RoundOutputs
+	gctx := floorGctx(sid, &published)
+	gctx.UserInput = "「等我交完稿再走？」"
+	out, err := run(t.Context(), gctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Stop != StopNone || prov.callCount() != 1 || len(published) != 1 || !equalKinds(outputKinds(published[0].Items), []OutputKind{OutputAsk}) {
+		t.Fatalf("短对话应只点名一次：stop=%q calls=%d rounds=%d", out.Stop, prov.callCount(), len(published))
+	}
+	msgs := prov.calls[0]
+	reminder := msgs[len(msgs)-1].Content
+	if !strings.Contains(reminder, "只用ask_players") || !strings.Contains(reminder, "不复演玩家原话") || strings.Contains(reminder, "RolePlay-words into write") {
+		t.Error("发给模型的本轮提醒应允许直接接话，不能强制重演玩家台词")
+	}
+	if out.Ask == nil || out.Ask.Question != line || published[0].Items[0].Text != line || len(out.Ask.Names) != 1 || out.Ask.Names[0] != "甲" {
+		t.Fatalf("原话和发言权应一起交给甲：%+v", out.Ask)
 	}
 }
 

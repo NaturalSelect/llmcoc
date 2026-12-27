@@ -99,7 +99,7 @@ const recipientName = computed(() => String((props.msg.meta as { recipient_name?
 const showPinButton = computed(() => {
   if (!props.canPinClue || isPrivate.value || props.msg.status !== 'done') return false
   if (kind.value === 'writer') return Boolean(text.value.trim())
-  if (kind.value === 'kp') return Boolean((props.msg.content || '').trim())
+  if (kind.value === 'kp' || kind.value === 'ask') return Boolean((props.msg.content || '').trim())
   return false
 })
 const images = computed(() => (props.msg.status === 'done' ? props.msg.images || [] : []))
@@ -194,10 +194,19 @@ const EVENT_TONES: Record<EventTone, string> = {
           class="inline-flex items-center gap-1 font-medium"
           :class="isPrivate ? 'text-info' : kind === 'kp' || kind === 'ask' ? 'text-accent' : ''"
         >
-          <BookOpenText v-if="kind === 'writer'" :size="16" :stroke-width="1.75" class="shrink-0" />
-          <Lock v-else-if="isPrivate" :size="14" :stroke-width="1.75" class="shrink-0" />
-          <MessageSquareQuote v-else-if="kind === 'kp' || kind === 'ask'" :size="16" :stroke-width="1.75" class="shrink-0" />
-          {{ isPrivate ? `密讯 · 仅 ${recipientName || '你'} 可见` : msgLabel(msg) }}
+          <template v-if="isPrivate">
+            <Lock :size="14" :stroke-width="1.75" class="shrink-0" />
+            密讯 · 仅 {{ recipientName || '你' }} 可见
+          </template>
+          <template v-else-if="kind === 'ask' && names.length">
+            <Hand :size="16" :stroke-width="1.75" class="shrink-0" />
+            点名：{{ names.join('、') }}
+          </template>
+          <template v-else>
+            <BookOpenText v-if="kind === 'writer'" :size="16" :stroke-width="1.75" class="shrink-0" />
+            <MessageSquareQuote v-else-if="kind === 'kp' || kind === 'ask'" :size="16" :stroke-width="1.75" class="shrink-0" />
+            {{ msgLabel(msg) }}
+          </template>
         </span>
         <span
           v-if="isHallucination"
@@ -311,13 +320,6 @@ const EVENT_TONES: Record<EventTone, string> = {
       <div v-else-if="kind === 'kp' || kind === 'ask'">
         <!-- NOTE: 旁白同样是 AI 生成的不可信文字，和 writer 正文走同一个 renderProse，没有配图，所以不传 illustrations -->
         <div class="narration-md text-base leading-relaxed text-fg" v-html="renderProse(msg.content)" />
-        <p
-          v-if="kind === 'ask' && names.length"
-          class="mt-3 inline-flex items-center gap-1.5 rounded-full bg-accent/20 px-2.5 py-1 text-xs font-medium text-accent"
-        >
-          <Hand :size="16" :stroke-width="1.75" class="shrink-0" />
-          点名：{{ names.join('、') }}
-        </p>
         <p v-if="isEndedMessage(msg)" class="mt-3 text-sm font-medium text-accent">— 游戏结束 —</p>
         <div v-if="dice.length" class="mt-3 flex flex-wrap gap-2">
           <span

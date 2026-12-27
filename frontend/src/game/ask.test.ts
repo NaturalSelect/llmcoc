@@ -218,12 +218,12 @@ describe('ask', () => {
     expect(askLockNote(room)).toMatch(/同步/)
   })
 
-  test('标签：多人点名列出所有名字，单人是向你提问', () => {
+  test('标签：多人点名列出所有名字，单人提示轮到自己', () => {
     const room = askingRoom()
-    expect(askTag(room)).toBe('KP 向你提问')
+    expect(askTag(room)).toBe('轮到你了')
     room.spotlight.names = ['爱丽丝', '鲍勃']
     expect(askTag(room)).toBe('KP 点名：爱丽丝、鲍勃，请各自回应')
-    expect(askTag(null)).toBe('KP 向你提问')
+    expect(askTag(null)).toBe('轮到你了')
   })
 
   test('新周期开始：清掉上一个问题残留的勾选、修改状态和草稿，其他帧不动', () => {

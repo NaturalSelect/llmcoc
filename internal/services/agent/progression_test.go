@@ -83,7 +83,8 @@ func TestFloor_Progression(t *testing.T) {
 			if isToolRejected(last) || strings.Contains(last, "密记乙") {
 				t.Fatal(last)
 			}
-			return toolRound(ask), nil
+			write := fakeToolCall("scene", "write", `{"direction":"甲和乙进入地窖。","nsfw":false}`)
+			return toolRound(write, ask), nil
 		default:
 			t.Fatalf("意外轮次 %d", n)
 			return llm.ToolChatResult{}, nil

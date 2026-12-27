@@ -229,7 +229,7 @@ type WriterState struct {
 type WriterRequest struct {
 	Direction string
 	NSFW      bool              // 已经过房间开关过滤
-	CallID    string            // 对应的 write 调用；自动补写时是来源 narrate/ask 调用
+	CallID    string            // NOTE: 自动补写时使用来源公开 KP 消息的调用 ID。
 	Director  []llm.ChatMessage // 为空时 Writer 只带 system 和指令
 	// MessageID 是这条 writer 消息的 id，ProseAfter 是发布时 Director 快照里已投递到的最大 writer id：
 	// id 落在 (ProseAfter, MessageID) 之间、已写完的 writer 正文不在快照里，Writer 视图要补上，不然看不到前一条写了什么。
@@ -259,7 +259,7 @@ type Output struct {
 	VisibleTo     []uint     // whisper: 非空时仅列表中的用户可见
 	RecipientName string     // whisper: 密讯接收调查员姓名
 	Hallucination bool       // whisper: 幻觉耳语标记，仅管理员和结团后复盘可见
-	// CallID: writer 是对应的 write 调用；自动补写的是来源 narrate/ask 调用；kp/ask 是它们自己的调用。
+	// NOTE: 自动补写的 writer 与来源公开 KP 消息共用调用 ID。
 	CallID string
 }
 

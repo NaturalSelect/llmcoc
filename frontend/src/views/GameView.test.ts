@@ -228,7 +228,7 @@ describe('GameView', () => {
     expect(text).toContain('游戏中')
     expect(text).toContain('爱丽丝')
     expect(text).toContain('雨夜里，门廊的灯忽明忽暗。')
-    expect(text).toContain('KP 向你提问')
+    expect(text).not.toContain('轮到你了')
     expect(text).toContain('你要怎么做？')
     expect(text).toContain('推门进去')
     expect(wrapper.find('[role="status"]').text()).toContain('KP 在等你回应')
@@ -432,6 +432,31 @@ describe('GameView', () => {
     await flushPromises()
     const done = log.findAll('section').find((s) => s.text().includes('已提交你的行动'))!
     expect(askArticle.element.nextElementSibling).toBe(done.element)
+    wrapper.unmount()
+  })
+
+  test('短对白就是交接：只出现一次，能摘录，下面直接接输入框', async () => {
+    const line = '老周：「稿子能等，船可不等人。」'
+    const { wrapper } = await setup({
+      spotlight: { ...SPOT_ME, question: line },
+      extraMessages: [playerMessage(4, 2), { ...askMessage, id: 5, floor: 2, content: line, meta: { ask: askMessage.meta.ask } }],
+    })
+    const log = wrapper.get('[role="log"]')
+    expect(log.text().split(line)).toHaveLength(2)
+    const reply = log.findAll('article').find((a) => a.text().includes(line))!
+    expect(reply.element.nextElementSibling?.querySelector('textarea')).toBeTruthy()
+    expect(log.get('textarea').attributes('aria-label')).toBe('行动或台词')
+    await reply.get('button[title="收入线索板"]').trigger('click')
+    expect((document.querySelector('#pin-clue-content') as HTMLTextAreaElement).value).toBe(line)
+    wrapper.unmount()
+  })
+
+  test('没有对应点名消息时，输入框上方保留完整的交接内容', async () => {
+    const line = '信封正面一个字也没有。'
+    const { wrapper } = await setup({ spotlight: { ...SPOT_ME, question: line }, extraMessages: [playerMessage(4, 2)] })
+    const card = wrapper.get('section[aria-label="KP 点名"]')
+    expect(card.text()).toContain('轮到你了')
+    expect(card.text()).toContain(line)
     wrapper.unmount()
   })
 

@@ -258,7 +258,7 @@ func fallbackWriterDirection(kpReply string) string {
 	if reply == "" {
 		return ""
 	}
-	return "任务：把下面这条KP消息已经交代的可见事实写成白字场景描述。\n必写：\n" + reply + "\n可补：这些事实所涉环境和NPC反应的过渡与感官层面。\n禁止：替玩家决定后续行动，新增KP消息之外的事实。\n停在：玩家的选择点。"
+	return "任务：只写这次裁定造成的可见变化。KP消息会单独展示，不复述报点、规则或桌边评论。\n必写：\n" + reply + "\n可补：仅限上述变化的必要衔接。\n禁止：重演玩家发言、替玩家决定后续行动，新增KP消息之外的事实。\n停在：后果出现的那一刻。"
 }
 
 func cleanPlayerVisibleText(text string) string {

@@ -390,9 +390,14 @@ func TestRenderWriterPaint(t *testing.T) {
 	if strings.Contains(off, "paint") || strings.Contains(off, "<illustration>") || strings.Contains(off, "reset_text") {
 		t.Error("off prompt must not mention paint")
 	}
-	for _, want := range []string{"<illustration>", "可用的工具只有 paint", "![一句话说明](地址)", "不要一开篇就配图", "一次只调用一个 paint", "主动配图", "调用之前不要写图片行", "已经写入的内容会被保留", "<revision>", "reset_text 之后玩家只会看到重写后的正文", "输出任何文字之前先清点配图", "不等于先画", "收笔之前再核对一次"} {
+	for _, want := range []string{"<illustration>", "可用的工具只有 paint", "![一句话说明](地址)", "不要一开篇就配图", "一次只调用一个 paint", "主动配图", "调用之前不要写图片行", "已经写入的内容会被保留", "<revision>", "reset_text 之后玩家只会看到重写后的正文", "不要为配图扩写正文", "相邻两张图之间至少隔一段正文"} {
 		if !strings.Contains(on, want) {
 			t.Errorf("on prompt missing %q", want)
+		}
+	}
+	for _, prompt := range []string{on, writerPaintTool().Description} {
+		if !strings.Contains(prompt, "关键发现") || !strings.Contains(prompt, "普通对话、玩笑、一个眼神或已见物件不必配图") {
+			t.Error("save illustrations for distinct visual moments, not routine exchanges")
 		}
 	}
 	if strings.Contains(on, "不要调用任何工具") {
@@ -436,7 +441,7 @@ func TestRunWriterStream_OffersPaintWhenAvailable(t *testing.T) {
 	if system := prov.reqs[0][0].Content; !strings.Contains(system, "<illustration>") {
 		t.Errorf("system prompt should carry the illustration rules:\n%s", system)
 	}
-	if last := prov.reqs[0][len(prov.reqs[0])-1].Content; !strings.Contains(last, "只有 paint 和 reset_text 可以调用") || !strings.Contains(last, "不要一上来就配图") || !strings.Contains(last, "没有漏掉必要的画图请求") {
+	if last := prov.reqs[0][len(prov.reqs[0])-1].Content; !strings.Contains(last, "只有 paint 和 reset_text 可以调用") || !strings.Contains(last, "不要一上来就配图") || !strings.Contains(last, "普通对话不必配图") {
 		t.Errorf("continuation instruction should allow paint:\n%s", last)
 	}
 }

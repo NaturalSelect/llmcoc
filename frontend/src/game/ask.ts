@@ -87,7 +87,7 @@ export function askLockNote(room: Room | null): string {
 
 export function askTag(room: Room | null): string {
   const names = room?.spotlight.names || []
-  return names.length > 1 ? 'KP 点名：' + names.join('、') + '，请各自回应' : 'KP 向你提问'
+  return names.length > 1 ? 'KP 点名：' + names.join('、') + '，请各自回应' : '轮到你了'
 }
 
 // 推荐行动取最近一条点名消息里的选项（KP 只在玩家问过建议时才给）；之后出现过玩家行动就不再推荐
