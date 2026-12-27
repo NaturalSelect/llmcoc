@@ -163,6 +163,7 @@ async function setup({ hostId = 1, spotlight = SPOT_ME, extraMessages = [], play
     vi.fn(async (path: string, init?: RequestInit) => {
       const method = init?.method || 'GET'
       fetchCalls.push({ method, path })
+      if (path === '/api/auth/me') return json({ id: 2, username: 'alice', role: 'user', coins: 667 })
       if (path === '/api/sessions/7') return json(structuredClone(session))
       // NOTE: 8 号房只给「切换房间」的用例用：能进房、有一条消息
       if (path === '/api/sessions/8') return json({ ...structuredClone(session), id: 8, name: '另一个房间' })
@@ -232,6 +233,27 @@ describe('GameView', () => {
     expect(text).toContain('你要怎么做？')
     expect(text).toContain('推门进去')
     expect(wrapper.find('[role="status"]').text()).toContain('KP 在等你回应')
+    wrapper.unmount()
+  })
+
+  test('结团时刷新一次账户余额，不按全桌结算事件累加', async () => {
+    const { wrapper, ws, session, fetchCalls } = await setup({ hostId: 2 })
+    const auth = useAuthStore()
+    auth.user!.coins = 600
+    ws.recv(4, 'floor_start', { floor: 2 })
+    ws.recv(5, 'session', { status: 'playing', reason: 'cards' })
+    await flushPromises()
+    expect(auth.user?.coins).toBe(600)
+    session.status = 'ended'
+    ws.recv(6, 'floor_end', { floor: 2, reason: 'end_game' })
+    ws.recv(7, 'session', { status: 'ended', reason: 'cards' })
+    await flushPromises()
+    ws.recv(8, 'session', { status: 'ended', reason: 'cards' })
+    await flushPromises()
+    expect(auth.user?.coins).toBe(667)
+    expect(fetchCalls.filter((c) => c.path === '/api/auth/me')).toHaveLength(1)
+    expect(wrapper.text()).not.toContain('打断 KP')
+    expect(wrapper.text()).not.toContain('已等待')
     wrapper.unmount()
   })
 

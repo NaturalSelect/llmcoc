@@ -271,8 +271,9 @@ func (c ScenarioContent) resolveScene(id, location string) (*SceneData, error) {
 		if selected == nil {
 			return nil, fmt.Errorf("未知的 scene_id %q", id)
 		}
-		if location != selected.ID && location != strings.TrimSpace(selected.Name) {
-			return nil, fmt.Errorf("scene_id %q 与 new_location 不符，请填写该场景名称或 ID", id)
+		// NOTE: 公开地标可以与含秘密的场景原名不同，但不能指向另一个已知场景。
+		if matched != nil && location != selected.ID && location != strings.TrimSpace(selected.Name) {
+			return nil, fmt.Errorf("scene_id %q 与 new_location 指向不同场景，请核对场景 ID 和公开地标", id)
 		}
 		return selected, nil
 	}

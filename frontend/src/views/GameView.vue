@@ -224,17 +224,29 @@ async function loadClassifierLogs() {
   }
 }
 
+watch(
+  () => room.value?.status,
+  (status, previous) => {
+    if (status === 'ended' && previous === 'playing') {
+      void auth.loadMe().catch(() => ui.toast('结算后刷新账户余额失败，请刷新页面', 'error'))
+    }
+  },
+)
+
+let handbookLoadGen = 0
 async function loadHandbook() {
   const sid = session.value?.id
   if (!sid) return
+  const gen = ++handbookLoadGen
   handbookLoading.value = true
   try {
     const res = await api<unknown>('GET', `/api/sessions/${sid}/handbook`)
+    if (gen !== handbookLoadGen || sid !== session.value?.id) return
     handbook.value = normalizeHandbook(res)
   } catch {
     // NOTE: 后台同步失败时不打扰玩家阅读，保留上一次有效手册数据
   } finally {
-    handbookLoading.value = false
+    if (gen === handbookLoadGen) handbookLoading.value = false
   }
 }
 

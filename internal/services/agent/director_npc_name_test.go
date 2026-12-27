@@ -27,7 +27,7 @@ func TestDirectorToolsIncludeGenerateNPCName(t *testing.T) {
 func TestKPSystemPromptEncouragesCustomNPCs(t *testing.T) {
 	for _, want := range []string{
 		"主动引入自定义NPC",
-		"generate_npc_name抽名字 → create_npc建卡 → 在write的必写里让他登场开口",
+		"generate_npc_name抽名字 → create_npc建卡 → 用具体行动或一句对白让他登场",
 		"自定义NPC是气氛、压力、误导和人情的来源，不是新线索的来源",
 	} {
 		if !strings.Contains(kpHandbook, want) {

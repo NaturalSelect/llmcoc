@@ -533,6 +533,16 @@ describe('RoomController', () => {
     expect(h.deps.onRoomGone).toHaveBeenCalledTimes(1)
   })
 
+  test('结团前发出的刷新迟到时不能把房间改回进行中', async () => {
+    const h = harness({ isHost: true })
+    await h.enter()
+    const pending = h.ctl.refreshSession()
+    h.frame(4, 'session', { status: 'ended', reason: 'cards' })
+    await pending
+    expect(h.room().status).toBe('ended')
+    expect(gates(h.room()).canContinue).toBe(false)
+  })
+
   test('房主：继续与打断的门控、命令和启动中状态', async () => {
     const h = harness({ isHost: true, spotlight: SPOT_KP, waiting: { pending: 0, total: 0 } })
     await h.enter()

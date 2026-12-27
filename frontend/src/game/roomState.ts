@@ -612,7 +612,7 @@ export function gates(room: Room): Gates {
   return {
     canSpeak: playing && live && idle && !!room.spotlight.askedMe,
     canContinue: !!room.isHost && playing && live && idle && !room.floor.starting,
-    canStop: !!room.isHost && live && !!room.floor.running,
+    canStop: !!room.isHost && playing && live && !idle,
     live,
   }
 }

@@ -163,6 +163,31 @@ func TestPlayerInputAndOptionsAreRP(t *testing.T) {
 	}
 }
 
+func TestDirectorDirectConsequencesAndPlayerChoices(t *testing.T) {
+	for _, tc := range []struct {
+		prompt string
+		want   []string
+	}{
+		{kpHandbook, []string{"默认不用write", "直接放进ask_players.question", "承诺以后交付不等于已经交付", "若到场本身就触发", "递出不等于接下", "天色", "已交给Writer的内容即使还在排队也不再发"}},
+		{kpTurnReminder, []string{"默认不用write", "只拿一件就留下其余", "未决定的最后一句话留给玩家", "必须调用 end_game", "行动者、成败与后果"}},
+		{writeTool().def.Description, []string{"默认不用write", "同一幕只交一次", "异常逐步显形"}},
+		{askPlayersTool().def.Description, []string{"公开检定与状态变化也可直接交代具体后果", "全桌可见"}},
+		{manageInventoryTool().def.Description, []string{"递出不等于接下", "逐件操作", "规则强制的得失"}},
+		{endGameTool().def.Description, []string{"先让NPC回应", "已确认触发就立即结束", "结尾只讲一次"}},
+		{revealClueTool().def.Description, []string{"title、content、source 全队可见", "不能让线索板先讲出答案"}},
+		{updateLocationTool().def.Description, []string{"scene_id 登记", "new_location 是公开地标"}},
+	} {
+		for _, want := range tc.want {
+			if !strings.Contains(tc.prompt, want) {
+				t.Errorf("缺少主持约束：%s", want)
+			}
+		}
+	}
+	if !strings.Contains(string(endGameTool().def.Parameters), `"reply"`) {
+		t.Error("结束语和结算依据应使用不同字段")
+	}
+}
+
 func TestWriteToolComplementsPublicRuling(t *testing.T) {
 	desc := writeTool().def.Description
 	for _, want := range []string{
@@ -937,7 +962,7 @@ func TestKPSystemPromptCarriesNarrativeConsistencyRules(t *testing.T) {
 		"每一次检定都交代",
 		"数字只有一个版本",
 		"状态变化讲来源",
-		"NPC出手的骰子必须在reply里点明是谁",
+		"尤其要点明出手的NPC和对抗结果",
 		// 未登场人物
 		"[CAST-CONTINUITY]",
 		"本轮首次登场并交代来历",
@@ -1081,7 +1106,7 @@ func TestDirectorPromptKeepsReplyFromRepeatingProse(t *testing.T) {
 		"reply只交代write里没有的新增事实",
 		"失败的检定只给失败应得的那一部分情报",
 		"该答的内容不要漏",
-		"暗骰不报点、不公开成败",
+		"暗骰不报点、不公开成败，也不点明掷骰者",
 		"点名只决定谁能接话",
 	} {
 		if !strings.Contains(kpHandbook, want) {
@@ -1372,6 +1397,9 @@ func TestDirectorPromptCarriesMapRule(t *testing.T) {
 	for _, want := range []string{
 		"只放在narrate.reply里",
 		"地图不能交给Writer",
+		"不为画图调用write",
+		"仅在玩家明确索要地图",
+		"不自动重画",
 		"代码块不计入[KP-REPLY]和[ANTI-LITERARY]的1–4句",
 		"只画调查员此刻已经知道的",
 		"连轮廓、空白格和问号占位都不要",

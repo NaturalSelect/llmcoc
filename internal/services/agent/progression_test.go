@@ -132,6 +132,45 @@ func TestFloor_Progression(t *testing.T) {
 	}
 }
 
+func TestProgressionPublicLocationKeepsSceneGate(t *testing.T) {
+	initAgentTestDB(t)
+	s := progressionRoom(t, 53)
+	s.Scenario.Content.Data.Scenes[0].Name = "山坡与密室入口"
+	actx := ActionContext{GCtx: &GameContext{Session: s}}
+	call := ToolCall{CharacterName: "甲", SceneID: "cellar", NewLocation: "山坡"}
+	move := func() ToolResult { return updateLocationAction{}.Execute(call, actx)[0] }
+	if r := move(); !isToolRejected(r.Result) || !strings.Contains(r.Result, "key_found") || len(r.Events) != 0 {
+		t.Fatalf("公开别名不应绕过首访门槛：%+v", r)
+	}
+	if _, err := recordKPClue(&actx.GCtx.Session, "brass_key", models.SessionClue{SessionID: s.ID, Title: "钥匙"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, invalid := range []string{"cellar", "金库"} {
+		call.NewLocation = invalid
+		if r := move(); !isToolRejected(r.Result) || len(r.Events) != 0 {
+			t.Fatalf("不能公开内部 ID 或冒用其他地点：%+v", r)
+		}
+	}
+	npcs := []models.SessionNPC{{Name: "老杨", Location: "门外"}}
+	actx.TempNPCs = &npcs
+	npcResult := updateNPCLocationAction{}.Execute(ToolCall{NPCName: "老杨", NewLocation: "cellar"}, actx)[0]
+	if !isToolRejected(npcResult.Result) || npcs[0].Location != "门外" {
+		t.Fatalf("NPC 手册也不能显示内部 ID：%+v", npcResult)
+	}
+	call.NewLocation = "山坡"
+	r := move()
+	if len(r.Events) != 1 || r.Events[0].Location != "山坡" || !strings.Contains(r.Result, "密记乙") {
+		t.Fatalf("公开地标和内部回执错误：%+v", r)
+	}
+	var saved models.SessionPlayer
+	if err := models.DB.First(&saved, s.Players[0].ID).Error; err != nil || saved.Location != "山坡" {
+		t.Fatalf("重连应看到公开地标：%v %q", err, saved.Location)
+	}
+	if _, visited := actx.GCtx.Session.Progression.Data.Visited["cellar"]; !visited {
+		t.Fatal("应以场景 ID 而非公开别名记录首访")
+	}
+}
+
 func TestProgressionOverrideAndRollback(t *testing.T) {
 	initAgentTestDB(t)
 	s := progressionRoom(t, 52)

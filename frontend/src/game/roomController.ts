@@ -62,6 +62,7 @@ export class RoomController {
   private backoff = 0
   private failsBeforeHello = 0
   private sessionTimer: Timer | null = null
+  private sessionFetchGen = 0
   private startTimer: Timer | null = null
   private wake: (() => void) | null = null
 
@@ -97,6 +98,7 @@ export class RoomController {
   }
 
   leave(): void {
+    this.sessionFetchGen++
     this.enterGen++
     this.gen++
     clearTimeout(this.socketTimer ?? undefined)
@@ -286,6 +288,7 @@ export class RoomController {
       ])
       // NOTE: 拉取期间换了房间或重连过，这份快照已经过期，丢弃；新连接的 hello 会重新触发快照
       if (this.room.value !== room || this.gen !== gen) return
+      this.sessionFetchGen++
       this.session.value = session
       const effects = RS.applySnapshot(room, { session, messages: messages || [], chatStatus })
       this.runEffects(room, effects, gen)
@@ -316,6 +319,8 @@ export class RoomController {
   }
 
   private scheduleSessionFetch(room: Room): void {
+    // NOTE: 结团等新状态已送达，之前的刷新响应不能把房间改回进行中。
+    this.sessionFetchGen++
     if (this.sessionTimer) return
     this.sessionTimer = setTimeout(() => {
       this.sessionTimer = null
@@ -326,13 +331,15 @@ export class RoomController {
   async refreshSession(silent = true): Promise<void> {
     const id = this.session.value?.id
     if (!id) return
+    const gen = ++this.sessionFetchGen
     try {
       const session = await this.deps.api<Session>('GET', '/api/sessions/' + id)
-      if (this.session.value?.id !== id) return
+      if (gen !== this.sessionFetchGen || this.session.value?.id !== id) return
       this.session.value = session
       const room = this.room.value
       if (room && STATUSES.includes(session.status)) room.status = session.status as RoomStatus
     } catch (e) {
+      if (gen !== this.sessionFetchGen) return
       if (!silent) this.deps.toast(errMessage(e), 'error')
       else if (errStatus(e) === 404 && this.room.value && this.session.value?.id === id) {
         this.deps.toast('房间已不存在', 'error')

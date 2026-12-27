@@ -234,7 +234,7 @@ export function describeEvent(ev: GameEvent): EventView {
     case 'backstory':
       return { icon: 'backstory', tone: 'plain', text: who(ev) + '个人经历有了新的篇章', note: ev.detail }
     case 'clue':
-      return { icon: 'clue', tone: 'plain', text: '发现线索：' + (ev.name || '新线索'), note: ev.detail || undefined }
+      return { icon: 'clue', tone: 'plain', text: '线索板已更新：' + (ev.name || '新线索') }
     case 'clock': {
       const name = ev.name || '危机时钟'
       if (ev.op === 'remove') return { icon: 'clock', tone: 'plain', text: `危机时钟「${name}」已解除` }

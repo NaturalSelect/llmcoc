@@ -757,10 +757,18 @@ func TestRunWriterStream_SendsDirectorContextAndTools(t *testing.T) {
 	}
 }
 
+func TestWriterUsesSettledTime(t *testing.T) {
+	g := GameContext{Session: models.GameSession{GameTime: "1924-09-03T00:05"}}
+	msg := buildWriterInstruction(WriterRequest{Direction: "灯熄灭。"}, g, false, false)
+	if !strings.Contains(msg.Content, g.Session.GameTime) || !strings.Contains(msg.Content, "天色与时刻一致") {
+		t.Fatal("Writer 未收到本拍结算后的时间")
+	}
+}
+
 func TestWriterPreservesPlayerVoiceWithoutReplay(t *testing.T) {
 	for _, want := range []string{
 		"不复演玩家发言",
-		"只有指令明确要求引用玩家某句话时才逐字引用",
+		"只有新反应确实依赖某个用词且指令明确要求时，才逐字引用该词",
 		"不按人物卡改写措辞、笑话或口气",
 		"不据此补调查员的微笑、眼神、姿势或情绪",
 		"不得给任何人编造发言",
@@ -809,7 +817,7 @@ func TestWriterPromptForbidsEchoingControlTags(t *testing.T) {
 }
 
 // TestWriterPromptKeepsNarrativeConsistent 验证 Writer 提示词不让它编造精确数字、不把失败写成半成功、
-// 新人名要带出来历、时刻以导演指令为准。这几条对应测试反馈里正文与摘要数字矛盾、
+// 新人名要带出来历、时刻以结算为准。这几条对应测试反馈里正文与摘要数字矛盾、
 // 急救失败却写成“勉强止住血”、从未介绍过的人物突然出现、状态栏与叙述时间不一致。
 func TestWriterPromptKeepsNarrativeConsistent(t *testing.T) {
 	for _, want := range []string{
@@ -818,7 +826,7 @@ func TestWriterPromptKeepsNarrativeConsistent(t *testing.T) {
 		"失败就写成失败",
 		"不得用“勉强”“总算”",
 		"人物首次出场要有交代",
-		"时刻与天色以导演指令为准",
+		"时刻与天色以本拍已结算的剧中时间为准",
 	} {
 		if !strings.Contains(writerDefaultPrompt, want) {
 			t.Errorf("writer prompt should contain %q", want)
@@ -913,20 +921,6 @@ func TestWriterPromptStaysWithinDirection(t *testing.T) {
 		if !strings.Contains(inst.Content, want) {
 			t.Errorf("writer instruction should contain %q:\n%s", want, inst.Content)
 		}
-	}
-}
-
-// TestFallbackWriterDirectionUsesTaskSheet 验证自动补写的兜底指令和 write 的 direction 用同一套分段，
-// KP 消息放在必写下面，且清掉内部标签；空消息不补写。
-func TestFallbackWriterDirectionUsesTaskSheet(t *testing.T) {
-	got := fallbackWriterDirection("门开了。")
-	for _, want := range []string{"任务：只写这次裁定造成的可见变化", "必写：\n门开了。", "可补：", "禁止：", "停在："} {
-		if !strings.Contains(got, want) {
-			t.Errorf("fallback direction should contain %q:\n%s", want, got)
-		}
-	}
-	if fallbackWriterDirection("  ") != "" {
-		t.Error("empty KP message should not produce a fallback direction")
 	}
 }
 

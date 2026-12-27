@@ -365,7 +365,7 @@ func TestWhisperAction(t *testing.T) {
 	}
 }
 
-func TestFallbackWriterIgnoresPrivateWhisper(t *testing.T) {
+func TestPrivateWhisperDoesNotClosePublicBeat(t *testing.T) {
 	var published []RoundOutputs
 	gctx := &GameContext{
 		Publish: func(ro RoundOutputs) error {
@@ -374,7 +374,7 @@ func TestFallbackWriterIgnoresPrivateWhisper(t *testing.T) {
 		},
 	}
 	fr := newFloorRun(t.Context(), gctx, &ContextManager{}, 1, nil, nil)
-	fr.beatNeedsWriter = true
+	fr.beatRounds = 2
 	fr.outbox = []Output{{
 		Kind:          OutputKP,
 		Text:          "只有你听见了低语。",
@@ -387,8 +387,8 @@ func TestFallbackWriterIgnoresPrivateWhisper(t *testing.T) {
 	if len(published) != 1 || len(published[0].Items) != 1 || published[0].Items[0].Kind != OutputKP {
 		t.Fatalf("whisper-only flush should not synthesize public writer, got %+v", published)
 	}
-	if !fr.beatNeedsWriter {
-		t.Error("whisper-only flush should preserve beatNeedsWriter for subsequent public beat")
+	if fr.beatRounds != 2 || published[0].Steps != 0 || len(published[0].Items[0].VisibleTo) != 1 {
+		t.Error("密讯不应公开或结束当前拍")
 	}
 
 	published = nil
@@ -402,17 +402,11 @@ func TestFallbackWriterIgnoresPrivateWhisper(t *testing.T) {
 	if len(published) != 1 {
 		t.Fatalf("expected 1 round output, got %d", len(published))
 	}
-	var writerFound bool
-	for _, it := range published[0].Items {
-		if it.Kind == OutputWriter {
-			writerFound = true
-			if strings.Contains(it.Text, "只有你听见了低语") || !strings.Contains(it.Text, "大厅吊灯突然熄灭") {
-				t.Fatalf("fallback writer leaked whisper or missed public kp: %q", it.Text)
-			}
-		}
+	items := published[0].Items
+	if len(items) != 2 || len(items[0].VisibleTo) != 1 || len(items[1].VisibleTo) != 0 || items[1].Text != "大厅吊灯突然熄灭，一片漆黑。" {
+		t.Fatalf("密讯与公开旁白应各自独立：%+v", items)
 	}
-	if !writerFound {
-		t.Fatal("expected fallback public writer for public kp output")
+	if published[0].Steps != 2 || fr.beatRounds != 0 {
+		t.Error("公开旁白应结算整拍轮数")
 	}
 }
-

@@ -11,6 +11,17 @@ function playingRoom(userId = 2): Room {
 }
 
 describe('waitedLabel', () => {
+  test('结团优先于残留的周期计时与打断按钮', () => {
+    const room = playingRoom()
+    room.isHost = true
+    room.floor.running = true
+    room.floor.startedAt = 1000
+    room.status = 'ended'
+    expect(waitedLabel(room, 91_000)).toBe('')
+    expect(RS.gates(room).canStop).toBe(false)
+    expect(roomBanner(room).text).toBe('游戏已结束')
+  })
+
   test('周期运行中按 mm:ss 显示，没有开始时间或周期未运行时为空', () => {
     const room = playingRoom()
     expect(waitedLabel(room, 1_000_000)).toBe('')

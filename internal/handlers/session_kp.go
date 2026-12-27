@@ -45,12 +45,15 @@ func (s kpSegment) reason() string {
 
 // activeFloor 是一个正在跑的周期，kp-stop 和关机通过它取消 ctx。
 type activeFloor struct {
-	sessionID uint
-	startedAt time.Time
-	cancel    context.CancelCauseFunc
-	done      chan struct{}
-	floor     atomic.Int32
-	beats     atomic.Int32 // 已经发布的 kp/ask 消息数
+	sessionID   uint
+	startedAt   time.Time
+	cancel      context.CancelCauseFunc
+	done        chan struct{}
+	floor       atomic.Int32
+	beats       atomic.Int32 // 已经发布的 kp/ask 消息数
+	visible     *atomic.Pointer[tableDiscoveries]
+	discoveries []models.GameEvent
+	publishing  sync.Mutex
 }
 
 var activeFloors = struct {
@@ -372,6 +375,7 @@ func (h *SessionHandlers) startFloor(seg kpSegment) error {
 	af := &activeFloor{sessionID: sessionID, startedAt: time.Now(), cancel: cancel, done: make(chan struct{})}
 	af.floor.Store(int32(floor))
 	// NOTE: 先登记再广播：客户端收到 floor_start 立刻调用 kp-stop 时，周期必须已经可以被取消。
+	af.holdDiscoveries(seg.gctx.Session)
 	registerFloor(af)
 
 	hub := hubFor(sessionID)
@@ -438,11 +442,26 @@ func (h *SessionHandlers) runFloor(ctx context.Context, af *activeFloor, seg kpS
 		af.floor.Store(int32(floor))
 		hubFor(sessionID).Publish("floor_start", gin.H{"floor": floor, "reason": seg.reason()})
 	}
+	// NOTE: 强制结束或发布失败时，也要交付已生效的记录。自动续跑不截断这次发现。
+	if len(af.discoveries) != 0 {
+		pending := agent.RoundOutputs{Floor: int(af.floor.Load()), Events: af.discoveries}
+		msg, _ := roundEventMessage(sessionID, pending)
+		view := captureDiscoveries(seg.gctx.Session)
+		if err := h.persistRound(af, pending, []roundItem{{msg: msg}}, view); err != nil {
+			chatLog.Error("kp pending events failed", "session", sessionID, "err", err)
+			out.Stop = agent.StopError
+		}
+	}
+
 	// NOTE: 自然结束(ask/end_game)时先等出站队列放完：ask 之前的叙事还在写时，不能先交出发言权。
 	// 强制结束(打断、防循环等)不等，被扣住的消息之后照常按顺序放出。
-	if out.Stop == agent.StopNone {
+	if out.Ended {
+		// NOTE: 结算已生效，取消 Director 不能让结局越过仍在写的正文。
+		waitOutboxIdle(context.WithoutCancel(ctx), sessionID)
+	} else if out.Stop == agent.StopNone {
 		waitOutboxIdle(ctx, sessionID)
 	}
+	h.releaseDiscoveries(af)
 	h.finishFloor(af, out)
 }
 
@@ -518,7 +537,7 @@ func (h *SessionHandlers) finishFloor(af *activeFloor, out agent.RunOutput) {
 	}
 	hub.Publish("floor_end", floorEndPayload(int(af.floor.Load()), out))
 
-	// NOTE: end_game 在周期内已把房间改成 ended；周期结束后再发一次，客户端据此刷新状态和人物卡。
+	// NOTE: end_game 已完成结算，等最后的正文和奖励送达后才通知客户端刷新。
 	status := models.SessionStatusPlaying
 	if out.Ended {
 		status = models.SessionStatusEnded
@@ -537,23 +556,20 @@ type roundItem struct {
 	item agent.Output
 }
 
-// publishRound 是注入给 Director 的 gctx.Publish：同步把一轮产生的消息在一个事务里落库，再交给会话出站队列，立即返回，
-// Director 不等 Writer。消息的 id 顺序是 event → writer → kp → ask；出站队列按这个顺序广播，writer 写完才轮到后面的消息，
-// 玩家先读到叙事，再看到 KP 的话和提问。
-// 落库失败时返回 err，周期随之以 StopError 结束。
+// NOTE: 公开骰等照常即时发；发现排在正文或交接之后，重连按消息 ID 读到的顺序也相同。
 func (h *SessionHandlers) publishRound(af *activeFloor, ro agent.RoundOutputs) error {
 	sessionID := af.sessionID
 	var items []roundItem
-	// NOTE: 事件消息先落库，id 比同轮其他消息小，前端按 id 排序时就排在这一轮叙事前面。
-	if msg, ok := roundEventMessage(sessionID, ro); ok {
-		items = append(items, roundItem{msg: msg})
-	}
 	beats := 0
+	public, terminal, ending := false, false, false
 	for _, it := range ro.Items {
 		msg, ok := roundMessage(sessionID, ro, it)
 		if !ok {
 			continue
 		}
+		public = public || len(msg.VisibleTo.Data) == 0
+		ending = ending || it.Ended
+		terminal = terminal || ending || it.Kind == agent.OutputAsk
 		if msg.Kind == models.MessageKindKP || msg.Kind == models.MessageKindAsk {
 			beats++
 			// NOTE: 耗时和轮数只属于这一轮的第一条 kp/ask，后面的不重复记。
@@ -561,10 +577,38 @@ func (h *SessionHandlers) publishRound(af *activeFloor, ro agent.RoundOutputs) e
 		}
 		items = append(items, roundItem{msg: msg, item: it})
 	}
+	ro.Events = af.deferDiscoveries(ro.Events, ending)
+	if msg, ok := roundEventMessage(sessionID, ro); ok {
+		items = append([]roundItem{{msg: msg}}, items...)
+	}
+	if public {
+		ro.Events = af.discoveries
+		if msg, ok := roundEventMessage(sessionID, ro); ok {
+			items = append(items, roundItem{msg: msg})
+		}
+	}
 	if len(items) == 0 {
 		return nil
 	}
+	var view *tableDiscoveries
+	if public && !terminal {
+		view = captureDiscoveries(ro.WriterCtx.Session)
+	}
 
+	if err := h.persistRound(af, ro, items, view); err != nil {
+		return err
+	}
+	af.beats.Add(int32(beats))
+	if public {
+		af.discoveries = nil
+	}
+	return nil
+}
+
+func (h *SessionHandlers) persistRound(af *activeFloor, ro agent.RoundOutputs, items []roundItem, view *tableDiscoveries) error {
+	sessionID := af.sessionID
+	af.publishing.Lock()
+	defer af.publishing.Unlock()
 	err := models.DB.Transaction(func(tx *gorm.DB) error {
 		for i := range items {
 			if err := tx.Create(&items[i].msg).Error; err != nil {
@@ -576,7 +620,6 @@ func (h *SessionHandlers) publishRound(af *activeFloor, ro agent.RoundOutputs) e
 	if err != nil {
 		return fmt.Errorf("save round messages: %w", err)
 	}
-	af.beats.Add(int32(beats))
 
 	// NOTE: 连续的非 writer 消息合成一个广播任务，每条 writer 单独一个任务；
 	// 含 kp/ask 的任务广播后通知客户端刷新人物卡（每一拍结算后 HP/SAN 等可能已变化）。
@@ -584,15 +627,19 @@ func (h *SessionHandlers) publishRound(af *activeFloor, ro agent.RoundOutputs) e
 	groupCards := false
 	groupHandbook := false
 	groupEncounter := false
-	flushGroup := func() {
-		if len(group) == 0 {
+	flushGroup := func(last bool) {
+		if len(group) == 0 && !(last && view != nil) {
 			return
 		}
 		task := outboxTask{msgs: group}
 		cards, handbook, encounter := groupCards, groupHandbook, groupEncounter
-		if cards || handbook || encounter {
+		advance := last && view != nil
+		if cards || handbook || encounter || advance {
 			task.after = func() {
-				if cards {
+				if advance {
+					af.visible.Store(view)
+				}
+				if cards || advance {
 					publishCardsChanged(sessionID)
 				}
 				if handbook {
@@ -609,7 +656,7 @@ func (h *SessionHandlers) publishRound(af *activeFloor, ro agent.RoundOutputs) e
 	for _, p := range items {
 		switch p.msg.Kind {
 		case models.MessageKindWriter:
-			flushGroup()
+			flushGroup(false)
 			h.enqueueOutbox(sessionID, outboxTask{msgs: []models.Message{p.msg}, writer: &writerTask{
 				messageID: p.msg.ID, gctx: ro.WriterCtx,
 				req: agent.WriterRequest{
@@ -626,12 +673,13 @@ func (h *SessionHandlers) publishRound(af *activeFloor, ro agent.RoundOutputs) e
 			groupCards = true
 		default:
 			group = append(group, p.msg)
-			groupCards = groupCards || eventsTouchCards(ro.Events)
-			groupHandbook = groupHandbook || eventsTouchHandbook(ro.Events)
-			groupEncounter = groupEncounter || eventsTouchEncounter(ro.Events)
+			events := p.msg.Meta.Data.Events
+			groupCards = groupCards || eventsTouchCards(events)
+			groupHandbook = groupHandbook || eventsTouchHandbook(events)
+			groupEncounter = groupEncounter || eventsTouchEncounter(events)
 		}
 	}
-	flushGroup()
+	flushGroup(true)
 	return nil
 }
 
@@ -648,11 +696,14 @@ func waitOutboxIdle(ctx context.Context, sessionID uint) {
 	}
 }
 
-// publishCardsChanged 通知客户端刷新人物卡。end_game 的工具在发布前已把房间改成 ended，所以状态从库里读，不能写死 playing。
+// NOTE: 结局要等出站队列放完，由 finishFloor 在 floor_end 后统一通知。
 func publishCardsChanged(sessionID uint) {
 	var status models.SessionStatus
 	if err := models.DB.Model(&models.GameSession{}).Where("id = ?", sessionID).Select("status").Scan(&status).Error; err != nil || status == "" {
 		status = models.SessionStatusPlaying
+	}
+	if status == models.SessionStatusEnded && getActiveFloor(sessionID) != nil {
+		return
 	}
 	publishSessionChanged(sessionID, status, "cards")
 }
@@ -675,7 +726,7 @@ func roundMessage(sessionID uint, ro agent.RoundOutputs, it agent.Output) (model
 		msg.Kind = models.MessageKindWriter
 		msg.Status = models.MessageStatusPending
 		msg.WriterDirection = strings.TrimSpace(it.Text)
-		meta.NSFW, meta.Auto, meta.CallID = it.NSFW, it.Auto, it.CallID
+		meta.NSFW, meta.CallID = it.NSFW, it.CallID
 	case agent.OutputKP:
 		msg.Kind = models.MessageKindKP
 		msg.Content = strings.TrimSpace(it.Text)

@@ -144,6 +144,22 @@ func hideAdminOnlySessions(db *gorm.DB) *gorm.DB {
 		models.DB.Model(&models.Scenario{}).Select("id").Where("admin_only = ?", true))
 }
 
+// NOTE: 进行中的房间只需公开预览，不能把未到访的场景名、隐藏线索和结局随快照发给玩家。
+func prepareSessionPreview(session *models.GameSession, admin bool) {
+	visibleSession(session)
+	s := &session.Scenario
+	populateScenarioPreview(s)
+	if !admin && session.Status == models.SessionStatusPlaying {
+		c := s.Content.Data
+		s.Data.Data = nil
+		s.Content.Data = models.ScenarioContent{
+			Setting: c.Setting, ToneTags: c.ToneTags, InvestFocus: c.InvestFocus,
+			Intro: c.Intro, GameStartTime: c.GameStartTime, Handouts: c.Handouts,
+		}
+	}
+	sanitizeScenarioPrivateFields(s, admin)
+}
+
 func ListSessions(c *gin.Context) {
 	page, pageSize, ok := parseAdminPagination(c)
 	if !ok {
@@ -185,8 +201,7 @@ func ListSessions(c *gin.Context) {
 	}
 
 	for i := range sessions {
-		populateScenarioPreview(&sessions[i].Scenario)
-		sanitizeScenarioPrivateFields(&sessions[i].Scenario, admin)
+		prepareSessionPreview(&sessions[i], admin)
 	}
 	c.JSON(http.StatusOK, newPaginatedResponse(sessions, page, pageSize, total))
 }
@@ -226,8 +241,7 @@ func ListMyHistorySessions(c *gin.Context) {
 
 	historyAdmin := isAdminUser(c, userID)
 	for i := range sessions {
-		populateScenarioPreview(&sessions[i].Scenario)
-		sanitizeScenarioPrivateFields(&sessions[i].Scenario, historyAdmin)
+		prepareSessionPreview(&sessions[i], historyAdmin)
 	}
 	c.JSON(http.StatusOK, newPaginatedResponse(sessions, page, pageSize, total))
 }
@@ -245,9 +259,7 @@ func GetSession(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "房间不存在"})
 		return
 	}
-	viewerAdmin := isAdminUser(c, viewerID)
-	populateScenarioPreview(&session.Scenario)
-	sanitizeScenarioPrivateFields(&session.Scenario, viewerAdmin)
+	prepareSessionPreview(&session, isAdminUser(c, viewerID))
 	c.JSON(http.StatusOK, session)
 }
 
@@ -801,11 +813,9 @@ func GetMessages(c *gin.Context) {
 
 	var messages []models.Message
 	q := models.DB.Where("session_id = ? AND (role != ? OR content LIKE ?)", sessionID, models.MessageRoleSystem, "管理员「%」复活了房间，游戏继续。")
-	// NOTE: 排在未写完的 writer 之后、还没广播的消息不能出现在快照里，否则重连的客户端会先读到 KP 的话。
-	if held := heldMessageIDs(uint(sessionID)); len(held) > 0 {
-		q = q.Where("id NOT IN ?", held)
-	}
 	q.Order("created_at ASC, id ASC").Find(&messages)
+	visibleSession(&session)
+	messages = publishedMessages(session.ID, messages)
 	isAdmin := isAdminUser(c, userID)
 	visible := make([]models.Message, 0, len(messages))
 	for _, m := range messages {
@@ -1024,6 +1034,7 @@ func (h *SessionHandlers) GetChatStatus(c *gin.Context) {
 		return
 	}
 
+	visibleSession(&session)
 	_, running := getSessionProcessing(session.ID)
 	collect := agent.BuildTurnCollection(session)
 	waiting, err := buildWaitingPayload(models.DB, session, collect)
@@ -1599,10 +1610,10 @@ func EndSession(c *gin.Context) {
 
 	cancelCompanion(session.ID, errCompanionSkipped)
 	models.DB.Model(&session).Update("status", models.SessionStatusEnded)
-	publishSessionChanged(session.ID, models.SessionStatusEnded, "end")
 
 	// NOTE: HTTP 手动结束没有 Director 填写的结算，固定传 win=false 且不带评分，只发基础金币。
 	_, txErr := agent.RunEndSession(context.Background(), &session, nil, false, nil)
+	publishSessionChanged(session.ID, models.SessionStatusEnded, "end")
 
 	removeSessionLock(session.ID)
 
@@ -1643,9 +1654,8 @@ func AdminEndAllSessions(c *gin.Context) {
 		session := &sessions[i]
 		cancelCompanion(session.ID, errCompanionSkipped)
 		models.DB.Model(session).Update("status", models.SessionStatusEnded)
-		publishSessionChanged(session.ID, models.SessionStatusEnded, "end")
-
 		_, txErr := agent.RunEndSession(context.Background(), session, nil, false, nil)
+		publishSessionChanged(session.ID, models.SessionStatusEnded, "end")
 		removeSessionLock(session.ID)
 
 		results = append(results, endAllResult{SessionID: session.ID, Name: session.Name, Settled: txErr == nil})
@@ -1694,7 +1704,7 @@ func ListMyFavoriteSessions(c *gin.Context) {
 
 	favAdmin := isAdminUser(c, userID)
 	for i := range sessions {
-		sanitizeScenarioPrivateFields(&sessions[i].Scenario, favAdmin)
+		prepareSessionPreview(&sessions[i], favAdmin)
 	}
 	c.JSON(http.StatusOK, newPaginatedResponse(sessions, page, pageSize, total))
 }

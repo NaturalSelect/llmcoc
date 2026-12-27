@@ -253,17 +253,21 @@ async function visitSanatorium(): Promise<void> {
   }
 }
 
+function tomeTitle(name: string): string {
+  return name.startsWith('《') && name.endsWith('》') ? name : `《${name}》`
+}
+
 async function studyTome(tomeName: string): Promise<void> {
   const card = current.value
   const id = card?.id
   if (!card || !id || !tomeName || downtimeBusy.value) return
-  const msg = `确认研读神话典籍《${tomeName}》？将进行智力检定并损失 1D4 点理智（至少保留 1 点），换取克苏鲁神话技能提升（同时降低理智上限）。`
+  const msg = `确认研读神话典籍${tomeTitle(tomeName)}？幕间研读按统一规则进行智力检定并损失 1D4 点理智（至少保留 1 点），换取克苏鲁神话技能提升（同时降低理智上限）。`
   if (!(await guard.confirm(msg, { confirmText: '开始研读' }))) return
   downtimeBusy.value = true
   try {
     const r = await characterApi.studyTome(id, tomeName)
     applyUpdate(r.card)
-    ui.toast(r.message || `研读《${tomeName}》完成`)
+    ui.toast(r.message || `研读${tomeTitle(tomeName)}完成`)
   } catch (e) {
     ui.toast(errMessage(e), 'error')
   } finally {
@@ -337,11 +341,11 @@ const relationEntries = computed<Entry[]>(() =>
             <div class="min-w-0">
               <div class="flex items-center gap-1.5 text-sm font-medium text-fg">
                 <BookOpen :size="15" :stroke-width="1.75" class="shrink-0 text-accent" />
-                <span class="truncate">研读《{{ tome.name }}》</span>
+                <span class="truncate">研读{{ tomeTitle(tome.name) }}</span>
               </div>
               <p class="mt-0.5 text-xs text-fg-subtle">
                 <template v-if="sanTooLowForTome">当前理智过低（≤ 4），贸然研读神话典籍风险过高。</template>
-                <template v-else>智力检定：损失 1D4 理智，成功 +1D3 克苏鲁神话，失败 +1。</template>
+                <template v-else>幕间统一规则：智力检定，损失 1D4 理智，成功 +1D3 克苏鲁神话，失败 +1。</template>
               </p>
             </div>
             <BaseButton

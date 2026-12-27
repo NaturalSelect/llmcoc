@@ -164,6 +164,25 @@ describe('DashboardView', () => {
     expect(useUiStore().toasts.map((t) => t.message)).toContain('鲍勃 已彻底消逝……')
   })
 
+  test('典籍研读只显示一层书名号，提交仍用物品原名', async () => {
+    const name = '《潮汐手记》'
+    const card = { ...alive, inventory: [{ name, count: 1, type: 'tome' }] }
+    routes['GET /api/characters/1'] = () => card
+    routes['POST /api/characters/1/study-tome'] = () => ({ card })
+    wrapper = mountDashboard()
+    await flushPromises()
+    button('艾米')!.click()
+    await flushPromises()
+    expect(text()).toContain('研读《潮汐手记》')
+    expect(text()).toContain('幕间统一规则')
+    button('开始研读')!.click()
+    await nextTick()
+    expect(text()).toContain('确认研读神话典籍《潮汐手记》？')
+    await confirmDialog(true)
+    expect(calls.find((c) => c.path.endsWith('/study-tome'))?.body).toEqual({ tome_name: name })
+    expect(useUiStore().toasts.map((t) => t.message)).toContain('研读《潮汐手记》完成')
+  })
+
   test('详情弹窗：重新生成扣币并更新文本；指导语去空格后发送', async () => {
     routes['POST /api/characters/1/regenerate-traits'] = () => ({ traits: '暴躁', coins: 970 })
     wrapper = mountDashboard()

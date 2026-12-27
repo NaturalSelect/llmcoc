@@ -505,6 +505,7 @@ func TestFloor_HostStopDoesNotWaitForOutbox(t *testing.T) {
 	}
 
 	close(releaseWriter)
+	waitOutboxIdle(t.Context(), sessionID)
 	tap.waitCount("message_update", 1)
 	tap.waitCount("message_new", 2)
 	var order []string
@@ -665,6 +666,7 @@ func TestFloor_WriterFailureMarksMessageFailed(t *testing.T) {
 		return "", errors.New("writer provider down")
 	}
 	runner.run = func(_ context.Context, gctx agent.GameContext) (agent.RunOutput, error) {
+		publish(t, gctx, agent.RoundOutputs{Floor: 1, Events: []models.GameEvent{{Type: "clue", Name: "铜锁"}}})
 		publish(t, gctx, agent.RoundOutputs{Floor: 1, Items: []agent.Output{{Kind: agent.OutputWriter, Text: "描述"}}})
 		return agent.RunOutput{Messages: 1, Ask: &agent.AskResult{UserIDs: []uint{user1ID}, Names: []string{"爱丽丝"}}}, nil
 	}
@@ -674,7 +676,11 @@ func TestFloor_WriterFailureMarksMessageFailed(t *testing.T) {
 	tap.waitCount("message_update", 1)
 	tap.waitCount("floor_end", 1)
 
-	m := loadMessages(t, sessionID)[0]
+	msgs := loadMessages(t, sessionID)
+	if len(msgs) != 2 || msgs[1].Kind != models.MessageKindEvent || msgs[1].Meta.Data.Events[0].Name != "铜锁" {
+		t.Fatalf("正文生成失败也不能丢失已登记的发现：%+v", msgs)
+	}
+	m := msgs[0]
 	if m.Status != models.MessageStatusFailed || m.Content != "" || m.Meta.Data == nil || m.Meta.Data.Error != writerFailedText {
 		t.Fatalf("failed writer message = %+v meta=%+v", m, m.Meta.Data)
 	}

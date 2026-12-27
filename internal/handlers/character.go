@@ -83,6 +83,7 @@ func ListCharacters(c *gin.Context) {
 	locked := lockedCardIDs(models.DB, ids)
 	for i := range cards {
 		cards[i].InSession = locked[cards[i].ID]
+		visibleCard(&cards[i])
 	}
 	c.JSON(http.StatusOK, newPaginatedResponse(cards, page, pageSize, total))
 }
@@ -162,6 +163,7 @@ func GetCharacter(c *gin.Context) {
 		}
 	}
 	hotFixChar(&card)
+	visibleCard(&card)
 	c.JSON(http.StatusOK, card)
 }
 

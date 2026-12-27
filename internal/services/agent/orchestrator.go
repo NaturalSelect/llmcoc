@@ -224,43 +224,6 @@ func ClearAllCachedAgents() {
 	}
 }
 
-func visibleActionNeedsWriter(action ToolCallType) bool {
-	switch action {
-	case ToolRollDice,
-		ToolCreateNPC,
-		ToolDestroyNPC,
-		ToolUpdateCharacters,
-		ToolManageInventory,
-		ToolRecordMonster,
-		ToolManageSpell,
-		ToolManageRelation,
-		ToolManageMadness,
-		ToolRealityCheck,
-		ToolAdvanceTime,
-		ToolUpdateNPCCard,
-		ToolUpdateLocation,
-		ToolUpdateNPCLocation,
-		ToolUpdateArmor,
-		ToolStartCombat,
-		ToolCombatAct,
-		ToolEndCombat,
-		ToolStartChase,
-		ToolChaseAct,
-		ToolEndChase:
-		return true
-	default:
-		return false
-	}
-}
-
-func fallbackWriterDirection(kpReply string) string {
-	reply := cleanPlayerVisibleText(kpReply)
-	if reply == "" {
-		return ""
-	}
-	return "任务：只写这次裁定造成的可见变化。KP消息会单独展示，不复述报点、规则或桌边评论。\n必写：\n" + reply + "\n可补：仅限上述变化的必要衔接。\n禁止：重演玩家发言、替玩家决定后续行动，新增KP消息之外的事实。\n停在：后果出现的那一刻。"
-}
-
 func cleanPlayerVisibleText(text string) string {
 	return strings.TrimSpace(internalTagPattern.ReplaceAllString(text, ""))
 }

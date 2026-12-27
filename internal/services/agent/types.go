@@ -172,7 +172,7 @@ type ToolCall struct {
 	Hint            string                 `json:"hint"`             // hit: KP当前场景高密度提示
 	NSFW            bool                   `json:"nsfw"`             // write: 该段描写是否含色情/性描写内容(必填),仅在房间NSFW开关开启时生效
 	Options         []string               `json:"options"`          // ask_players: 玩家询问时才给的推荐行动(可选,0-2条)
-	Reply           string                 `json:"reply"`            // narrate: KP对玩家说的话(必填)
+	Reply           string                 `json:"reply"`            // narrate 必填，end_game 可选的公开结束语
 	EndingName      string                 `json:"ending_name"`      // end_game: 触发的结局名称(可选,与<endings>中名称一致,用于结算SAN奖惩)
 	EndSummary      string                 `json:"end_summary"`      // end_game: 结局总结(必填,需说明触发的具体结局及Trigger满足情况)
 	// NOTE: Win 使用指针以区分 false（失败）与缺失/null（未填写）。
@@ -228,8 +228,8 @@ type WriterState struct {
 // WriterRequest 是一次 Writer 调用的全部输入。Writer 没有独立历史，它看到的上下文就是 Director 在发布这一轮时的消息链快照。
 type WriterRequest struct {
 	Direction string
-	NSFW      bool              // 已经过房间开关过滤
-	CallID    string            // NOTE: 自动补写时使用来源公开 KP 消息的调用 ID。
+	NSFW      bool // 已经过房间开关过滤
+	CallID    string
 	Director  []llm.ChatMessage // 为空时 Writer 只带 system 和指令
 	// MessageID 是这条 writer 消息的 id，ProseAfter 是发布时 Director 快照里已投递到的最大 writer id：
 	// id 落在 (ProseAfter, MessageID) 之间、已写完的 writer 正文不在快照里，Writer 视图要补上，不然看不到前一条写了什么。
@@ -255,12 +255,10 @@ type Output struct {
 	TimePoint     string     // kp/ask: 发布时的游戏内时间
 	Ask           *AskResult // ask
 	Ended         bool       // end_game
-	Auto          bool       // writer 由 fallbackWriterDirection 自动补出
 	VisibleTo     []uint     // whisper: 非空时仅列表中的用户可见
 	RecipientName string     // whisper: 密讯接收调查员姓名
 	Hallucination bool       // whisper: 幻觉耳语标记，仅管理员和结团后复盘可见
-	// NOTE: 自动补写的 writer 与来源公开 KP 消息共用调用 ID。
-	CallID string
+	CallID        string
 }
 
 // RoundOutputs 是 Director 一轮工具调用产生的全部消息,按 writer → kp → ask 排好序
@@ -269,7 +267,7 @@ type RoundOutputs struct {
 	Floor     int
 	Round     int
 	Items     []Output
-	Events    []models.GameEvent // 本轮工具事件,按调用顺序;发布时排在 Items 之前
+	Events    []models.GameEvent // 本轮工具事件，按调用顺序；发现类事件等公开叙述后投递
 	ElapsedMs int64              // 从上一条 kp/ask 到这一条的耗时,仅本轮含 kp/ask 时有值
 	Steps     int                // 从上一条 kp/ask 到这一条经过的轮数,同上
 	// WriterCtx 是本轮结束时 GameContext 的拷贝(Session.Players 也已拷贝,Progress/Publish 置空):

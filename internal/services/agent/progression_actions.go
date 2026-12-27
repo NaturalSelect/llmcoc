@@ -77,10 +77,22 @@ func recordKPClue(session *models.GameSession, clueID string, clue models.Sessio
 	})
 }
 
+func validatePublicLocation(session *models.GameSession, location string) error {
+	for _, scene := range session.Scenario.Content.Data.Scenes {
+		if location != "" && location == scene.ID && location != strings.TrimSpace(scene.Name) {
+			return errors.New("new_location 会向全队显示，请填写已知地标，不能使用内部场景 ID")
+		}
+	}
+	return nil
+}
+
 func moveInvestigator(session *models.GameSession, player *models.SessionPlayer, call ToolCall) (*models.ProgressionEffect, error) {
 	location := strings.TrimSpace(call.NewLocation)
 	if location == "" {
 		return nil, errors.New("new_location 不能为空")
+	}
+	if err := validatePublicLocation(session, location); err != nil {
+		return nil, err
 	}
 	effect, err := commitProgression(session, func(p *models.SessionProgression) (*models.SessionProgression, *models.ProgressionEffect, error) {
 		return session.Scenario.Content.Data.EnterScene(p, strings.TrimSpace(call.SceneID), location, call.OverrideReason)

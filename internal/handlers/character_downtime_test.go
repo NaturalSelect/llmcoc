@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -127,7 +128,7 @@ func TestStudyTome_FlowAndGuards(t *testing.T) {
 		}},
 		Skills: models.JSONField[map[string]int]{Data: map[string]int{"图书馆使用": 70, "克苏鲁神话": 5}},
 		Inventory: models.JSONField[[]models.Item]{Data: []models.Item{
-			{Name: "死灵之书残本", Type: models.ItemTypeTome, Count: 1, Desc: "泛黄拉丁文手抄本"},
+			{Name: "《死灵之书残本》", Type: models.ItemTypeTome, Count: 1, Desc: "泛黄拉丁文手抄本"},
 			{Name: "手电筒", Type: models.ItemTypeEquipment, Count: 1},
 		}},
 	}
@@ -144,12 +145,13 @@ func TestStudyTome_FlowAndGuards(t *testing.T) {
 
 	// 正常研读典籍：掉 1~4 SAN，涨 1~3 克苏鲁神话，同步 Skills["克苏鲁神话"] 与 MaxSAN
 	w = httptest.NewRecorder()
-	r.ServeHTTP(w, jsonReq("POST", fmt.Sprintf("/characters/%d/study-tome", card.ID), map[string]any{"tome_name": "死灵之书残本"}))
+	r.ServeHTTP(w, jsonReq("POST", fmt.Sprintf("/characters/%d/study-tome", card.ID), map[string]any{"tome_name": "《死灵之书残本》"}))
 	if w.Code != http.StatusOK {
 		t.Fatalf("study tome want 200, got %d body=%s", w.Code, w.Body.String())
 	}
 	var resp struct {
 		Card         models.CharacterCard `json:"card"`
+		Message      string               `json:"message"`
 		IntRoll      int                  `json:"int_roll"`
 		IntTarget    int                  `json:"int_target"`
 		IntSuccess   bool                 `json:"int_success"`
@@ -158,6 +160,9 @@ func TestStudyTome_FlowAndGuards(t *testing.T) {
 	}
 	if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
 		t.Fatalf("decode study tome: %v", err)
+	}
+	if !strings.HasPrefix(resp.Message, "研读《死灵之书残本》：") {
+		t.Errorf("典籍原名已有书名号：%s", resp.Message)
 	}
 	if resp.IntTarget != 75 || resp.IntRoll < 1 || resp.IntRoll > 100 || resp.IntSuccess != (resp.IntRoll <= 75) {
 		t.Errorf("unexpected int roll result: %+v", resp)
@@ -181,7 +186,7 @@ func TestStudyTome_FlowAndGuards(t *testing.T) {
 		HP: 10, MaxHP: 10, SAN: 4, MaxSAN: 90, INT: 75,
 	}})
 	w = httptest.NewRecorder()
-	r.ServeHTTP(w, jsonReq("POST", fmt.Sprintf("/characters/%d/study-tome", card.ID), map[string]any{"tome_name": "死灵之书残本"}))
+	r.ServeHTTP(w, jsonReq("POST", fmt.Sprintf("/characters/%d/study-tome", card.ID), map[string]any{"tome_name": "《死灵之书残本》"}))
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("low SAN study tome want 400, got %d", w.Code)
 	}

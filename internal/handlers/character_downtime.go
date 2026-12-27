@@ -261,7 +261,11 @@ func StudyTome(c *gin.Context) {
 	if intSuccess {
 		outcome = "成功"
 	}
-	msg := fmt.Sprintf("研读《%s》：智力检定 %d/%d（%s），理智 -%d，克苏鲁神话 +%d", tomeName, intRoll, intTarget, outcome, actualSanLost, actualMythosGained)
+	title := tomeName
+	if !strings.HasPrefix(title, "《") || !strings.HasSuffix(title, "》") {
+		title = "《" + title + "》"
+	}
+	msg := fmt.Sprintf("研读%s：智力检定 %d/%d（%s），理智 -%d，克苏鲁神话 +%d", title, intRoll, intTarget, outcome, actualSanLost, actualMythosGained)
 	c.JSON(http.StatusOK, gin.H{
 		"message":       msg,
 		"card":          card,

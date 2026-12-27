@@ -346,7 +346,6 @@ func TestFloor_OpeningAndHandoffsDoNotGenerateExtraProse(t *testing.T) {
 			gctx := floorGctx(205, &published)
 			gctx.KPFloor = tc.reason
 			fr := newFloorRun(t.Context(), &gctx, &ContextManager{}, 1, nil, nil)
-			fr.beatNeedsWriter = true
 			fr.outbox = tc.outputs
 			if err := fr.flush(1, nil); err != nil {
 				t.Fatal(err)
@@ -361,7 +360,7 @@ func TestFloor_OpeningAndHandoffsDoNotGenerateExtraProse(t *testing.T) {
 	}
 }
 
-func TestFloor_OnlyFirstPublicBeatIsTheOpening(t *testing.T) {
+func TestFloor_MovementAndRollNeverRewritePublicBeats(t *testing.T) {
 	var published []RoundOutputs
 	gctx := floorGctx(205, &published)
 	gctx.KPFloor = KPFloorOpening
@@ -373,16 +372,16 @@ func TestFloor_OnlyFirstPublicBeatIsTheOpening(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	fr.noteVisibleActions([]llm.ToolCall{floorCall("loc", "update_location", nil)}, nil)
+	fr.events = []models.GameEvent{{Type: "location", Location: "码头"}}
 	publish(Output{Kind: OutputKP, Text: "你认得这个人。", VisibleTo: []uint{1}})
 	publish(Output{Kind: OutputKP, Text: "码头只剩最后一班船。"})
-	fr.noteVisibleActions([]llm.ToolCall{floorCall("roll", "roll_dice", nil)}, nil)
+	fr.events = []models.GameEvent{{Type: "dice", Roll: 81}}
 	publish(Output{Kind: OutputKP, Text: "缆绳断了。"})
 	if len(published) != 3 || len(published[0].Items) != 1 || len(published[1].Items) != 1 {
 		t.Fatal("密讯不应让开场旁白触发补写")
 	}
-	if got := outputKinds(published[2].Items); !equalKinds(got, []OutputKind{OutputWriter, OutputKP}) {
-		t.Fatalf("开场后的检定仍应补写：%v", got)
+	if got := outputKinds(published[2].Items); !equalKinds(got, []OutputKind{OutputKP}) {
+		t.Fatalf("开场后的检定不应补写：%v", got)
 	}
 }
 
@@ -414,9 +413,7 @@ func TestFloor_ShortExchangeHandsBackInOneCall(t *testing.T) {
 	}
 }
 
-// TestFloor_FallbackWriterWhenVisibleActionWithoutWrite 验证：一拍内有需要白字叙事的可见动作、
-// 出了 kp 消息却没有 write 时，在 kp 之前自动补一条 Auto writer。
-func TestFloor_FallbackWriterWhenVisibleActionWithoutWrite(t *testing.T) {
+func TestFloor_RollThenNarratePublishesOnlyKeeperReply(t *testing.T) {
 	const sid = 204
 	newFloorSession(t, sid)
 	prov := &scriptedDirectorProvider{script: func(n int, _ []llm.ChatMessage) (llm.ToolChatResult, error) {
@@ -446,17 +443,11 @@ func TestFloor_FallbackWriterWhenVisibleActionWithoutWrite(t *testing.T) {
 	if kpRound == nil {
 		t.Fatalf("没有发布kp消息: %+v", published)
 	}
-	if got := outputKinds(kpRound.Items); !equalKinds(got, []OutputKind{OutputWriter, OutputKP}) {
-		t.Fatalf("含可见动作的kp轮应补一条writer在kp前, got %v", got)
+	if got := outputKinds(kpRound.Items); !equalKinds(got, []OutputKind{OutputKP}) {
+		t.Fatalf("含检定的旁白不应额外生成正文：%v", got)
 	}
-	if !kpRound.Items[0].Auto || kpRound.Items[0].Text == "" {
-		t.Errorf("兜底writer应标记Auto且带direction, got %+v", kpRound.Items[0])
-	}
-	if kpRound.Items[0].CallID != "r" || kpRound.Items[1].CallID != "r" {
-		t.Errorf("自动补写的 CallID 应等于来源 narrate 调用的 ID, got writer=%q kp=%q", kpRound.Items[0].CallID, kpRound.Items[1].CallID)
-	}
-	if len(kpRound.Director) == 0 {
-		t.Error("自动补写的轮也应带上 Director 消息链快照")
+	if kpRound.Items[0].CallID != "r" || kpRound.Items[0].Text != "你发现了一道划痕。" || len(kpRound.Director) != 0 {
+		t.Fatal("应保留原始旁白，不生成 Writer 快照")
 	}
 }
 
@@ -633,18 +624,23 @@ func TestFloor_ResponseKeepsFloorUntilAsk(t *testing.T) {
 func TestFloor_EndGameMarksEnded(t *testing.T) {
 	const sid = 212
 	newFloorSession(t, sid)
+	if err := models.DB.AutoMigrate(&models.User{}, &models.GameEvaluation{}, &models.SessionTurnAction{}); err != nil {
+		t.Fatal(err)
+	}
 	prov := &scriptedDirectorProvider{script: func(n int, _ []llm.ChatMessage) (llm.ToolChatResult, error) {
 		return toolRound(floorCall("e", "end_game", map[string]any{
-			"reply": "故事落幕。", "win": true, "end_summary": "触发了结局",
+			"win": true, "end_summary": "隐秘结局的触发条件已满足",
 			"settlement": []map[string]any{{"character_name": "甲", "score": 80, "skills": []string{"侦查"}}},
 		})), nil
 	}}
 	setFloorHandles(t, sid, prov)
 
 	var published []RoundOutputs
-	out, err := run(context.Background(), floorGctx(sid, &published))
+	g := floorGctx(sid, &published)
+	g.Session.Players[0] = models.SessionPlayer{UserID: newEndSessionUser(t, "player"), CharacterCard: *newTestCard(t, "甲", 30)}
+	out, err := run(t.Context(), g)
 	if err != nil {
-		t.Skipf("end_game 结算依赖完整的游戏库，最小测试库下返回 %v，由 endsession_test 覆盖", err)
+		t.Fatal(err)
 	}
 	if !out.Ended {
 		t.Errorf("RunOutput.Ended = false, want true; out=%+v", out)
@@ -652,9 +648,16 @@ func TestFloor_EndGameMarksEnded(t *testing.T) {
 	if len(published) == 0 {
 		t.Fatal("end_game 应发布一条kp消息")
 	}
-	last := published[len(published)-1].Items
+	closing := published[len(published)-1]
+	if len(eventsOfType(closing.Events, "coins")) != 1 {
+		t.Errorf("没有单独的公开结束语也应正常结算：%+v", closing.Events)
+	}
+	last := closing.Items
 	if len(last) == 0 || last[len(last)-1].Kind != OutputKP || !last[len(last)-1].Ended {
-		t.Errorf("最后一条应是 Ended 的kp消息, got %+v", last)
+		t.Fatalf("最后一条应是 Ended 的kp消息, got %+v", last)
+	}
+	if text := last[len(last)-1].Text; text == "" || strings.Contains(text, "隐秘结局") {
+		t.Errorf("未提供公开结束语时应正常落幕，不公布触发条件：%q", text)
 	}
 }
 
@@ -789,11 +792,11 @@ func TestFloor_ToolEventsPublishImmediatelyWithoutCountingAsMessages(t *testing.
 	if ev := first.Events[2]; ev.Type != "stat" || ev.Field != "hp" || *ev.From != 10 || *ev.To != 7 {
 		t.Errorf("hp event = %+v", ev)
 	}
-	if second := published[1]; len(second.Events) != 0 || !equalKinds(outputKinds(second.Items), []OutputKind{OutputWriter, OutputKP}) {
+	if second := published[1]; len(second.Events) != 0 || !equalKinds(outputKinds(second.Items), []OutputKind{OutputKP}) {
 		t.Errorf("second publish items=%v events=%+v", outputKinds(second.Items), second.Events)
 	}
-	if out.Messages != 3 {
-		t.Errorf("Messages = %d, want 3 (auto writer + kp + ask, events not counted)", out.Messages)
+	if out.Messages != 2 {
+		t.Errorf("Messages = %d, want 2 (kp + ask, events not counted)", out.Messages)
 	}
 }
 

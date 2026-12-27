@@ -15,6 +15,7 @@ package handlers
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -250,6 +251,28 @@ func outboxDone(sessionID uint) <-chan struct{} {
 		return q.last
 	}
 	return nil
+}
+
+// NOTE: 先查消息再检查队列，避免在取到待发 ID 后又落库一批新消息。
+func publishedMessages(sessionID uint, messages []models.Message) []models.Message {
+	if af := getActiveFloor(sessionID); af != nil {
+		af.publishing.Lock()
+		defer af.publishing.Unlock()
+	}
+	held := heldMessageIDs(sessionID)
+	// NOTE: 查库时还在写的正文可能在检查队列前已经写完。这份快照仍不能越过它；玩家消息不走队列。
+	pending := false
+	visible := messages[:0]
+	for _, m := range messages {
+		if pending && m.Role == models.MessageRoleAssistant || slices.Contains(held, m.ID) {
+			continue
+		}
+		if m.Kind == models.MessageKindWriter && m.Status == models.MessageStatusPending {
+			pending = true
+		}
+		visible = append(visible, m)
+	}
+	return visible
 }
 
 // heldMessageIDs 返回已落库但还没有广播的消息 id（队列里还没轮到的任务）：

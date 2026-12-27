@@ -31,37 +31,33 @@ type floorRun struct {
 	progress  func(string)
 
 	// 以下状态由工具执行器/批次策略通过指针读写，生命周期是整个周期。
-	outbox          []Output
-	events          []models.GameEvent // 本轮尚未发布的工具事件
-	kpStreak        int
-	ask             *AskResult
-	roundClosed     bool
-	combat          *models.CombatState
-	chase           *models.ChaseState
-	published       int
-	ended           bool
-	contextFull     bool
-	idleRounds      int // 自上次产生任何消息以来的轮数
-	beatRounds      int // 自上一条 kp/ask 消息以来的轮数
-	beatStart       time.Time
-	openingBeat     bool
-	beatNeedsWriter bool // 本拍内出现过需要白字叙事的可见动作
-	beatHasWriter   bool // 本拍内已经发布过 writer 消息
+	outbox      []Output
+	events      []models.GameEvent // 本轮尚未发布的工具事件
+	kpStreak    int
+	ask         *AskResult
+	roundClosed bool
+	combat      *models.CombatState
+	chase       *models.ChaseState
+	published   int
+	ended       bool
+	contextFull bool
+	idleRounds  int // 自上次产生任何消息以来的轮数
+	beatRounds  int // 自上一条 kp/ask 消息以来的轮数
+	beatStart   time.Time
 	// proseSeen 是已经投递给 Director（或已随回填进入历史）的最大 writer 消息 id；初值取 transcript 里的水位。
 	proseSeen uint
 }
 
 func newFloorRun(ctx context.Context, gctx *GameContext, cm *ContextManager, floor int, summarize summarizeFunc, progress func(string)) *floorRun {
 	return &floorRun{
-		gctx:        gctx,
-		cm:          cm,
-		guard:       newLoopGuard(),
-		floor:       floor,
-		ctx:         ctx,
-		summarize:   summarize,
-		progress:    progress,
-		openingBeat: gctx.KPFloor == KPFloorOpening,
-		beatStart:   time.Now(),
+		gctx:      gctx,
+		cm:        cm,
+		guard:     newLoopGuard(),
+		floor:     floor,
+		ctx:       ctx,
+		summarize: summarize,
+		progress:  progress,
+		beatStart: time.Now(),
 	}
 }
 
@@ -89,9 +85,6 @@ func (f *floorRun) afterCall(usage llm.Usage, msgs []llm.ChatMessage) []llm.Chat
 // 顺序：发布本轮产生的消息并落库 → 防循环判定 → 周期是否需要强制结束。
 func (f *floorRun) afterDispatch(round int, calls []llm.ToolCall, msgs []llm.ChatMessage, rejected bool) ([]llm.ChatMessage, error) {
 	f.beatRounds++
-	if !rejected {
-		f.noteVisibleActions(calls, msgs)
-	}
 	if !rejected && len(f.outbox) > 0 {
 		if err := f.flush(round, msgs); err != nil {
 			return nil, err
@@ -157,21 +150,7 @@ func (f *floorRun) injectNotice(_ int, msgs []llm.ChatMessage) []llm.ChatMessage
 	return append(msgs, notice...)
 }
 
-// noteVisibleActions 记录本拍内是否出现过需要白字叙事的可见动作(被拒绝的调用不算)。
-func (f *floorRun) noteVisibleActions(calls []llm.ToolCall, msgs []llm.ChatMessage) {
-	results := toolResultsByID(msgs, calls)
-	for _, c := range calls {
-		if isToolRejected(results[c.ID]) {
-			continue
-		}
-		if visibleActionNeedsWriter(ToolCallType(c.Name)) {
-			f.beatNeedsWriter = true
-		}
-	}
-}
-
-// flush 把本轮 outbox 整理成 writer → kp → ask 的固定顺序(同类保持调用顺序)，
-// 必要时在 kp 前补一条自动 writer，同步 Publish 后 Checkpoint。
+// NOTE: 只发布显式调用的消息，同轮按 writer、kp、ask 排序，同类保持调用顺序。
 func (f *floorRun) flush(round int, msgs []llm.ChatMessage) error {
 	var writers, kps, asks []Output
 	for _, it := range f.outbox {
@@ -186,32 +165,19 @@ func (f *floorRun) flush(round int, msgs []llm.ChatMessage) error {
 	}
 	f.outbox = nil
 
-	var publicKPs []Output
-	for _, it := range kps {
-		if len(it.VisibleTo) == 0 {
-			publicKPs = append(publicKPs, it)
-		}
-	}
-	// NOTE: 开场旁白已交代起始地点和背景；点名也可能只是一句接话，都不应再改写成一段剧情。
-	if !f.openingBeat && len(publicKPs) > 0 && len(writers) == 0 && !f.beatHasWriter && f.beatNeedsWriter {
-		source := publicKPs[0]
-		if dir := fallbackWriterDirection(source.Text); dir != "" {
-			writers = append(writers, Output{Kind: OutputWriter, Text: dir, Auto: true, CallID: source.CallID})
-		}
-	}
-
 	items := make([]Output, 0, len(writers)+len(kps)+len(asks))
 	items = append(items, writers...)
 	items = append(items, kps...)
 	items = append(items, asks...)
 
-	closesBeat := len(publicKPs) > 0 || len(asks) > 0
+	closesBeat := false
 	if len(kps) > 0 || len(asks) > 0 {
 		timePoint := f.gctx.Session.GameTime
 		for i := range items {
 			if items[i].Kind != OutputKP && items[i].Kind != OutputAsk {
 				continue
 			}
+			closesBeat = closesBeat || len(items[i].VisibleTo) == 0
 			items[i].TimePoint = timePoint
 			if items[i].Ended {
 				f.ended = true
@@ -243,11 +209,6 @@ func (f *floorRun) flush(round int, msgs []llm.ChatMessage) error {
 	if closesBeat {
 		f.beatRounds = 0
 		f.beatStart = time.Now()
-		f.openingBeat = false
-		f.beatNeedsWriter = false
-		f.beatHasWriter = false
-	} else if len(writers) > 0 {
-		f.beatHasWriter = true
 	}
 	return nil
 }

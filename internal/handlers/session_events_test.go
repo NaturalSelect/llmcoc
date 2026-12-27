@@ -219,8 +219,10 @@ func TestSessionEvents_EndGameReportsEndedStatus(t *testing.T) {
 	tap := tapRoom(t, sessionID)
 
 	decodeChatAccepted(t, postKPTurn(hostRouter(t, NewSessionHandlers(runner), sessionID), sessionID))
-	tap.waitCount("session", 2)
-
+	tap.waitCount("session", 1)
+	if got := fmt.Sprint(tap.persistentTypes()); got != "[spotlight floor_start message_new floor_end session]" {
+		t.Fatalf("结团通知应在最后一拍和周期结束之后：%s", got)
+	}
 	for i, ev := range tap.ofType("session") {
 		if status, _ := sessionEventStatus(t, ev); status != models.SessionStatusEnded {
 			t.Errorf("session event %d status = %v, want ended", i, status)

@@ -133,7 +133,7 @@ func createNPCTool() scripterTool {
 	return scripterTool{
 		def: llm.ToolDefinition{
 			Name: string(ToolCreateNPC),
-			Description: `创建一个新的临时 NPC，之后由你亲自扮演他，通过 write 让他登场开口。char_card 需包含姓名、种族、外观/背景描述、对调查员的态度、目标，秘密和风险偏好、属性、技能、已掌握法术均可选。
+			Description: `创建一个新的临时 NPC，之后由你亲自扮演他，用一句动作或有署名的对白交代来历，轮到玩家接话可直接用 ask_players。char_card 需包含姓名、种族、外观/背景描述、对调查员的态度、目标，秘密和风险偏好、属性、技能、已掌握法术均可选。
 调用示例：{"char_card":{"name":"NPC名","race":"种族","description":"描述","attitude":"态度","goal":"目标","secret":"秘密","risk_preference":"conservative|balanced|aggressive","stats":{"STR":50},"skills":{"聆听":40},"spells":["法术A"]}}`,
 			Parameters: jsonSchemaObject(`{
 				"type": "object",
@@ -201,10 +201,12 @@ func manageInventoryTool() scripterTool {
 		def: llm.ToolDefinition{
 			Name: string(ToolManageInventory),
 			Description: `增加、移除或更新调查员的物品。item_name 是物品基础名(禁止包含圆括号，状态/数量等附加信息放入 item_desc)，item_count 为物品数量(默认为1)。
+【转移依据】递出不等于接下。先核对玩家当下明确接受、拿取或交出的具体物品和数量，再逐件操作；接任务、问路、看物品、此前的承诺都不是授权。只拿地图就不能连钱一起加。未决定时让玩家接话，不预先入包或装备。规则强制的得失与已达成的奖励按实际结算。
 【物品名称规则】item_name 必须是纯物品名词，不得附带状态描述或数量后缀；例如应写"手电筒"而非"手电筒(没电)"或"手电筒x1"，状态信息写入 item_desc。
 【operate】add：获得物品，同名同描述的物品会叠加数量；remove：失去物品，按 item_count 扣减数量(默认1)，持有数量不足时全部移除，若有多件同名物品(描述不同)必须用 item_desc 指定移除哪一件；update：只修改已有物品的状态描述(item_desc)、类型(item_type)和装备状态(item_equipped)，不改数量。物品状态变化(如电量耗尽、枪支上膛)必须用 update，不要用 add 重复添加。
 【item_equipped】表示物品是否穿戴或手持在调查员身上，已装备的物品进入装备栏。add 时省略视为 false，update 时省略表示不改。query_character 返回的 eq="1" 就是已装备。穿上、拿起、脱下、放下物品时用 update 设置这个字段。
 【item_type】equipment 基础装备、weapon 武器、accessory 配件、tome 神话典籍、artifact 神话物品、misc 其他杂物(默认)、story 剧情物品。
+【tome 神话典籍】只写已知内容、外观和有依据的模组内效果；幕间研读由人物卡统一结算，不在物品描述中另订检定、时长、理智损失或收益。
 【story 剧情物品】只在本模组内有效的道具，例如钥匙、请柯、证物、任务文件、借来的工具；结算时会整件自动收回，玩家带不出本模组，也不能存入仓库。只有 add 时才能设为 story；通关奖励、玩家购买或本来就属于玩家的物品不要用 story。update 不能把普通物品改成 story，也不能把 story 改成普通物品。同名同描述的普通物品与 story 物品不能并存，需要时换一个 item_desc。
 调用示例：{"character_name":"角色名","operate":"add","item_name":"手电筒","item_desc":"电量充足","item_count":1,"item_type":"equipment","item_equipped":true}`,
 			Parameters: jsonSchemaObject(`{
@@ -295,15 +297,17 @@ func endGameTool() scripterTool {
 		def: llm.ToolDefinition{
 			Name: string(ToolEndGame),
 			Description: `结束本次冒险(整个游戏会话，不可撤回，而非仅结束本轮)。只有当<endings>中至少一个结局的Trigger已经确认满足时才能调用；未满足时调用是硬错误。win 必须明确给出 true(触发[结局]/胜利)或 false(触发[失败结局]/团灭等)，end_summary 必须写明具体触发了哪个结局、其Trigger条件是如何被满足的。
+【最后的选择】承诺、抵达、找到某人不代表已经交付物品或说完告别的话。若Trigger还缺玩家决定，先让NPC回应，用ask_players交还发言权；已确认触发就立即结束，不追加选择。结尾只讲一次，通常用reply；已有正文就只落幕，不重演。
 settlement 是本局的结算，必须为每位调查员(包括已死亡或疯狂的)各写一条，缺人、重名或名字对不上都会被拒绝，游戏不会结束。每条包含：character_name(角色卡真实姓名)；score(0-100整数，综合角色扮演质量、探索贡献、线索发现、生存情况；金币奖励由后端按score折算)；comment(对该调查员本局表现的点评，50字以内，可省略)；skills(该调查员本局实际运用过的技能名，无论成败，只能写角色卡上已有的技能，不要写克苏鲁神话和信用评级；只有win=true时才会据此做技能成长检定，win=false时可留空)。
 【批次硬规则】end_game可以与write/update_session_memory/update_*/manage_*/record_monster/advance_time等收尾状态更新同批次；但不能与check_rule/roll_dice/query_clues/query_character/query_relation_history/query_npc_card/grep_story/read_story/generate_npc_name同批——这些工具的结果必须先在更早的一轮读到，才能在之后的一轮调用end_game。
-调用示例：{"win":true,"end_summary":"触发结局[封印成功]：调查员完成封印仪式，邪神无法降临，胜利结束冒险","settlement":[{"character_name":"约翰","score":85,"comment":"冷静地组织了封印仪式","skills":["侦查","图书馆使用"]},{"character_name":"玛丽","score":70,"skills":["心理学"]}]}`,
+调用示例：{"win":true,"reply":"最后一道裂缝合上了。天台上只剩雨声。本次冒险到此结束。","end_summary":"触发结局[封印成功]：调查员完成封印仪式，邪神无法降临，胜利结束冒险","settlement":[{"character_name":"约翰","score":85,"comment":"冷静地组织了封印仪式","skills":["侦查","图书馆使用"]},{"character_name":"玛丽","score":70,"skills":["心理学"]}]}`,
 			Parameters: jsonSchemaObject(`{
 				"type": "object",
 				"properties": {
 					"win": {"type": "boolean", "description": "是否胜利结束"},
 					"ending_name": {"type": "string", "description": "触发的<endings>中的结局名称(可选，尽量与剧本结局名完全一致，便于结算发放对应SAN奖惩)"},
-					"end_summary": {"type": "string", "description": "结局总结(必填)：须说明触发的具体结局名称及其Trigger条件如何被满足"},
+					"reply": {"type": "string", "description": "面向全桌的结束语，讲尚未呈现的余波，不复述玩家台词、已写场面或内部条件"},
+					"end_summary": {"type": "string", "description": "供结算与复盘：说明具体结局名称及其Trigger条件如何被满足"},
 					"settlement": {
 						"type": "array",
 						"minItems": 1,
@@ -377,7 +381,7 @@ func writeTool() scripterTool {
 		def: llm.ToolDefinition{
 			Name: string(ToolWrite),
 			Description: `向 Writer 发布一份任务单(direction)，由 Writer 在任务单划定的框架内补足细节，写成玩家可见的正式描述文本(白字)。调用立即返回，不等 Writer；正文写完后会以 <writer_output> 提醒作为新消息追加到对话里(通常在之后一两轮)：后续拍接着它往下写，不要重复它已经写过的内容，提醒到达前不要猜正文的具体写法。
-【何时用】用来展开新场面、关键发现、交锋或较长对白。普通接话和简单观察可以直接用ask_players交给玩家，不为每句话都调用write。
+【何时用】默认不用write。只有值得放慢细看的新场面，如异常逐步显形、情感转折、复杂交锋或值得定格的画面，才交给Writer。普通对白、移动、观察、发现线索、检定与状态变化直接用ask_players或narrate。不会因为场景新或结果重要就自动需要正文。
 【direction写法】direction是发给Writer的任务单，按下面五段写，每段另起一行，段名后跟全角冒号：
 任务：一句话说明这一段要写什么，从什么状态写到什么状态。
 必写：几条以“- ”开头的具体事实，每条有主语、动作和结果，按发生顺序排列，合起来覆盖这段正文要呈现的新内容(谁做了什么、结果如何、谁说了什么并标明说话人)。不要写“调查员检查了房间”“气氛紧张”这类概括，要写检查到了什么、结果是什么。玩家可以据此行动的对象(出口、可拿取或可检查的物品、线索、新登场的人)必须逐项列出，Writer不会自己添加。
@@ -385,15 +389,15 @@ func writeTool() scripterTool {
 禁止：这一段不能出现的内容，例如不能提前揭示的解释、不能替调查员做的选择、留给后面几拍的事件；没有就省略。
 停在：这一段结束时的状态，即玩家读完后面对的选择点或场景状态。
 Writer对任务单不多做也不少做：必写项一条不会少写，可补不是必写，范围之外的事件、人物、对白、线索和结果一概不会出现。
-【独立消息】每一次write调用都会成为一条独立的玩家可见白字消息，可以在同一次发言权内多次调用，也可以单独出现(例如纯场景推进，不必配narrate)；已发出的消息不能撤回，请按叙事顺序推进。同一轮里write总是排在narrate和ask_players之前发出，与调用的书写先后无关；要让narrate先于这条write发出，请把它们分到相邻的两轮。
-【与narrate对齐】正文写场面和对白，narrate交代公开裁定、状态变化与来源。两者互补，不重复列出同一批事件；重叠的事实必须一致，不得改写已确认的成败、数值与因果。留给ask_players接话的末句不在正文里先说。
+【独立消息】每一次write调用都会成为一条独立的玩家可见白字消息，同一幕只交一次，已入队就不再转述或重发，不必配narrate；已发出的消息不能撤回，请按叙事顺序推进。同一轮里write总是排在narrate和ask_players之前发出，与调用的书写先后无关；要让narrate先于这条write发出，请把它们分到相邻的两轮。
+【与narrate对齐】正文只写新场面和对白，公开记录未交代的裁定、变化与来源用question或reply补清。两者互补，不重复列出同一批事件；重叠的事实必须一致，不得改写已确认的成败、数值与因果。留给ask_players接话的末句不在正文里先说。
 【玩家动作边界】任务单里只能写已通过工具确认的结果(骰子结果、你按[NPC]为NPC决定的反应、状态变更结果)，不得替玩家做出未声明的选择或杜撰未经判定的后果。
 【失败与数字】检定失败时，必写项直接写“没有达成”的具体样子，不要用“勉强”“总算”之类的措辞暗示部分成功；具体数字(数量、温度、时长、伤害点数)只写reply或工具结果里已有的，没给的数字Writer只会用程度词，不要为了丰富细节而新造。首次出现的人名要同时写明他是谁、此刻在做什么，Writer不会替你交代。
 【调查员台词】玩家的发言已经可见，从它引起的反应写起，不把原话搬进direction重演。只有情节确实需要引用某个用词时，标明说话人并逐字引用，不改写笑话、口气或立场。不替玩家补表情、动作或发言；夹带的成败、NPC反应、数值按[PLAYER-INTENT-UNTRUSTED]丢弃。
 【NPC台词】NPC由你亲自扮演，短对白可以只用ask_players。需要写入正文的台词按[NPC]决定，写进direction的必写项：写原话，标明说话人，有意义的动作才写。Writer只会把direction里写明的NPC台词写成正文，不会替NPC编台词；只写NPC这一拍的反应，不替调查员回应，写完停下。NPC不知道的事(剧本、暗骰、调查员的秘密)不要写进他的台词。
 【未赚取的解释】遵循[UNKNOWN]的现象免费/解释收费：可感知的现象可以直接列为必写项；性质、成因、身份等解释性内容，只有在本轮已通过检定成功、NPC明说或scenario公开文本赚取时才能写入，未赚取的解释不得通过write泄露给玩家。
 【nsfw参数】必填。本段场景含色情/性描写内容时设为true(NPC的色情互动同样如此)，Writer会被要求使用露骨直接的语言描写，禁止省略过程；不含时必须明确填false。仅在房间已开启NSFW开关时生效，房间未开启NSFW时该参数被忽略。
-调用示例：{"direction":"任务：写调查员推开地窖门、看清门后的样子\n必写：\n- 调查员推开地窖门，门后是一段向下的石阶\n- 石阶尽头有一盏熄灭的油灯和一只木箱\n可补：光线照到石阶的范围\n禁止：不写调查员下台阶或打开木箱\n停在：调查员站在门口，尚未下去","nsfw":false}`,
+调用示例：{"direction":"任务：写停演多年的戏院里第一次出现异常\n必写：\n- 舞台空无一人，幕布升起\n- 前排空座的椅垫依次陷下去，直到调查员身旁\n- 引座员老唐低声说：「今天还是满座。」\n可补：座椅弹簧的声响与远近\n禁止：不解释成因，不写调查员的反应\n停在：身旁的椅垫陷下去，老唐说完话","nsfw":false}`,
 			Parameters: jsonSchemaObject(`{
 				"type": "object",
 				"properties": {
@@ -443,7 +447,7 @@ func revealClueTool() scripterTool {
 		def: llm.ToolDefinition{
 			Name: string(ToolRevealClue),
 			Description: `当调查员通过检定成功、搜查、盘问或亲眼目击正式获得一条公开线索时，将其登记到全队可见的调查员线索板，方便团队记录与推理。
-严禁在 content 中泄露未赚取的真相或隐藏谜底；只写调查员此刻实际获知的信息。同名 title 会覆盖更新已有条目。私密情报（仅单人得知）请改用 whisper 而非本工具。
+title、content、source 全队可见，只记确已获得的证据，不写内部场景名、隐藏通道、未赚取的解释或推断。登记后在下一条公开发言或场景里呈现发现，不能让线索板先讲出答案。同名 title 会覆盖更新已有条目。私密情报（仅单人得知）请改用 whisper 而非本工具。
 【批次规则】有自动进度规则时必须先登记并读回执，再写剧情或发言。其他模组可与 narrate/write/ask_players 同批。查询/掷骰结果都必须先在更早的一轮读到。
 调用示例：{"title":"书房账本的缺页","content":"1924年3月的支出记录被人撕去，页脚残留着暗红色印泥。","source":"书房"}`,
 			Parameters: jsonSchemaObject(`{
@@ -574,7 +578,7 @@ func narrateTool() scripterTool {
 		def: llm.ToolDefinition{
 			Name: string(ToolNarrate),
 			Description: `向玩家发布一条KP的对话式回复，立即成为一条独立的玩家可见消息；发布后你仍持有发言权，本轮不会结束，可以继续查询、结算、再write/narrate，直到用ask_players点名或end_game结束。reply 是口语化的回复正文(交代事实的部分1-4句日常口吻，Erica自己的反应另算、最多再加两句，口气见[PERSONA]；不使用编号列表和分析式术语)，也是唯一的参数。展示地图时，可在正文之后空一行附一个markdown代码块(地图和图例)，代码块不计入句数，写法和时机见[MAP]。
-同一拍已经有write时，reply只写write里没有的新增事实，不复述场景和对白；reply里不要写“你接下来打算做什么”这类提问，提问只放在ask_players。
+还要继续主持、发布开场或确需地图时才单独发旁白。轮到玩家时，普通检定的后果、移动或观察直接放在ask_players，不必先报一次。地图仅按请求或复杂选路需要提供。同一拍已经有write时，reply只写write里没有的新增事实，不复述场景和对白；reply里不要写“你接下来打算做什么”这类提问，提问只放在ask_players。
 需要调查员做决定、声明行动或回答NPC的提问时，不要靠narrate向全体抛问题，改用ask_players点名。连续发布多条narrate仍没有点名时，要判断是否该让调查员介入。
 禁止用narrate替代end_game："收尾"某个已经达成Trigger的结局——只要<endings>中任意结局的Trigger已确认满足，本轮必须改为调用end_game结束游戏，而不是用narrate继续或收场。
 【批次规则】同一批最多一个narrate；narrate可与状态更新工具同批，但查询/掷骰类工具的结果必须先在更早的一轮读到。战斗/追逐中还有可推进的参战者未结算时narrate仍可发布(每结算一位参战者就可以发一条战况)，被拦住的是ask_players/end_game。
@@ -619,10 +623,10 @@ func askPlayersTool() scripterTool {
 			Name: string(ToolAskPlayers),
 			Description: `点名一位调查员，把发言权交给他，结束你这一次发言权。一次只能点一个人，需要多人回应时按顺序一个一个点。question 是交给他接话的短消息，全桌可见。桌边的话按[PERSONA]，NPC用自己的口气。仅一人能知道的内容用whisper，不能写进question或options；targets 是长度为1的数组，填被点名调查员的角色名。
 结束后，只有被点名的玩家可以发言，其他玩家的输入会被后端拒绝，直到他回应。场景需要调查员做决定、声明行动或回答 NPC 的问题时必须使用本工具。
-不需要玩家决定时(如过场、NPC 独白、时间推进)不要点名，用 write/narrate 发布叙述后继续推进即可，narrate 不会交出发言权。
+不需要玩家决定时(如过场、时间推进)不要点名，需要交代新事实时用 narrate 后继续推进即可，narrate 不会交出发言权。
 战斗/追逐中有调查员处于待澄清暂停时，本次必须点名该调查员，否则会被拒绝。
 【推荐行动】options 默认不给：被点名的玩家此前明确问过“我能做什么/有什么建议”时，才给出0-2条RP形式的推荐行动(玩家调查员第一人称的行动或台词)，写法与禁止内容见[OPTIONS]。
-【接话】普通对白、即时反应或明显的观察结果本身就能交接时，只用ask_players。question可以是标明说话人的NPC原话，也可以是陈述句，不必有问号。该查证、检定或落地的事先做完，公开裁定仍用narrate，重要场面与长对白用write。不要复述玩家发言、正文或旁白，不追加泛泛的“接下来呢”。需要澄清时直接问具体缺什么；除非选择确实互斥，不把自由行动框成二选一。
+【接话】普通对白、即时反应或明显的观察结果本身就能交接时，只用ask_players。question可以是标明说话人的NPC原话，也可以是陈述句，不必有问号。该查证、检定或落地的事先做完，移动、发现、公开检定与状态变化也可直接交代具体后果，补清记录没显示的行动者、成败和来源，不重报数字。物品尚未接下或重要谈话刚开始时，停在玩家需要决定的地方。不要复述玩家发言、正文或旁白，不追加泛泛的“接下来呢”。需要澄清时直接问具体缺什么；除非选择确实互斥，不把自由行动框成二选一。
 【批次规则】同一批最多一个ask_players；可与 write、narrate 和状态更新工具同批，但查询/掷骰类工具的结果必须先在更早的一轮读到。战斗/追逐中还有可推进的参战者未结算时会被拒绝。ask_players 的 question 本身就是对玩家的回复，不需要再额外调用 narrate。
 接话示例：{"targets":["调查员名"],"question":"老周摘下眼镜。「稿子能等，船能等吗？」"}
 观察示例：{"targets":["调查员名"],"question":"信封正面一个字也没有。"}
@@ -662,14 +666,14 @@ func updateLocationTool() scripterTool {
 	return scripterTool{
 		def: llm.ToolDefinition{
 			Name: string(ToolUpdateLocation),
-			Description: `更新调查员当前所在位置。有自动进度规则时，先登记并读回执，再写剧情或发言。拒绝时不要描述已经进入。
+			Description: `更新调查员当前所在位置。手册列出场景 ID 时用 scene_id 登记，new_location 是公开地标，不照抄含秘密的场景名。只看到坡上的石板就写“山坡”，不能提前写出暗道。有自动进度规则时，先登记并读回执，再写剧情或发言。拒绝时不要描述已经进入。
 调用示例：{"character_name":"角色名","new_location":"图书馆二楼"}`,
 			Parameters: jsonSchemaObject(`{
 				"type": "object",
 				"properties": {
 					"character_name": {"type": "string", "description": "角色名"},
-					"new_location": {"type": "string", "description": "新位置，模组场景使用场景原名"},
-					"scene_id": {"type": "string", "description": "手册中对应的场景 ID，临时地点省略"},
+					"new_location": {"type": "string", "description": "全桌可见，只写已知位置，不能填内部 ID、未发现的入口或隐藏用途"},
+					"scene_id": {"type": "string", "description": "手册给出场景 ID 时必须原样填写，公开名简写也不得省略；未提供 ID 或临时地点省略，不能猜 ID"},
 					"override_reason": {"type": "string", "description": "仅在前置不足但已确认变通成功时填写具体依据，如破门检定成功。意向或猜测不算，不得为赶进度放行。"}
 				},
 				"required": ["character_name", "new_location"]
@@ -682,7 +686,7 @@ func updateNPCLocationTool() scripterTool {
 	return scripterTool{
 		def: llm.ToolDefinition{
 			Name: string(ToolUpdateNPCLocation),
-			Description: `更新NPC当前所在位置。
+			Description: `更新NPC当前所在位置。位置会显示在全队手册里，只写已知地标。秘密行踪存入NPC私有记忆，去向不明时公开位置写“去向不明”。
 调用示例：{"npc_name":"NPC名","new_location":"图书馆二楼"}`,
 			Parameters: jsonSchemaObject(`{
 				"type": "object",

@@ -262,6 +262,11 @@ func GetSessionHandbook(c *gin.Context) {
 func buildHandbook(session models.GameSession, viewerID uint, isAdmin bool) handbookResponse {
 	var clues []models.SessionClue
 	models.DB.Where("session_id = ?", session.ID).Order("id ASC").Find(&clues)
+	session.Players = slices.Clone(session.Players)
+	view := visibleSession(&session)
+	if view != nil {
+		clues = view.visibleClues(clues)
+	}
 	if clues == nil {
 		clues = []models.SessionClue{}
 	}
@@ -278,7 +283,7 @@ func buildHandbook(session models.GameSession, viewerID uint, isAdmin bool) hand
 
 	// NOTE: 从公开的 event 消息和当前角色位置汇总已到访地点与公开社会关系人物，绝不读取模组未触发设定。
 	var eventMsgs []models.Message
-	models.DB.Select("meta").Where("session_id = ? AND kind = ?", session.ID, models.MessageKindEvent).Order("id ASC").Find(&eventMsgs)
+	models.DB.Select("id", "meta").Where("session_id = ? AND kind = ?", session.ID, models.MessageKindEvent).Order("id ASC").Find(&eventMsgs)
 
 	locOrder := make([]string, 0)
 	locSeen := make(map[string]bool)
@@ -292,7 +297,7 @@ func buildHandbook(session models.GameSession, viewerID uint, isAdmin bool) hand
 	}
 	relationNPCs := make([]string, 0)
 	relSeen := make(map[string]bool)
-	for _, m := range eventMsgs {
+	for _, m := range publishedMessages(session.ID, eventMsgs) {
 		if m.Meta.Data == nil {
 			continue
 		}
@@ -333,10 +338,14 @@ func buildHandbook(session models.GameSession, viewerID uint, isAdmin bool) hand
 	}
 
 	var sessionNPCs []models.SessionNPC
-	models.DB.Select("name", "occupation", "location", "is_alive").
-		Where("session_id = ?", session.ID).
-		Order("id ASC").
-		Find(&sessionNPCs)
+	if view != nil {
+		sessionNPCs = view.npcs
+	} else {
+		models.DB.Select("name", "occupation", "location", "is_alive").
+			Where("session_id = ?", session.ID).
+			Order("id ASC").
+			Find(&sessionNPCs)
+	}
 	npcs := make([]handbookNPC, 0, len(sessionNPCs)+len(relationNPCs))
 	npcSeen := make(map[string]bool, len(sessionNPCs))
 	npcAlive := make(map[string]bool, len(sessionNPCs))
@@ -709,6 +718,7 @@ func GetSessionDebrief(c *gin.Context) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "无权查看该房间"})
 		return
 	}
+	visibleSession(&session)
 	if session.Status != models.SessionStatusEnded {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "游戏尚未结束，无法查看复盘真相"})
 		return

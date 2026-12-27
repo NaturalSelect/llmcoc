@@ -390,6 +390,9 @@ func (updateNPCLocationAction) Execute(call ToolCall, actx ActionContext) []Tool
 	if who == "" {
 		return []ToolResult{{Action: ToolUpdateNPCLocation, Result: "错误:update_npc_location 需要 npc_name"}}
 	}
+	if err := validatePublicLocation(&actx.GCtx.Session, loc); err != nil {
+		return progressionReject(ToolUpdateNPCLocation, err)
+	}
 	for i := range *actx.TempNPCs {
 		if npcNameMatch((*actx.TempNPCs)[i].Name, who) {
 			(*actx.TempNPCs)[i].Location = loc
@@ -1276,13 +1279,9 @@ func (endGameAction) Execute(call ToolCall, actx ActionContext) []ToolResult {
 	actx.GCtx.Session.Status = models.SessionStatusEnded
 	*actx.HasEnd = true
 
-	var closing string
-	if call.Reply != "" {
-		closing = call.Reply
-	} else if call.EndSummary != "" {
-		closing = "本次冒险结束。" + call.EndSummary
-	} else {
-		closing = "本次冒险到此结束,感谢各位调查员。"
+	closing := strings.TrimSpace(call.Reply)
+	if closing == "" {
+		closing = "本次冒险到此结束，感谢各位调查员。"
 	}
 	// NOTE: 先把结束语放进 outbox，再跑结算；结算失败不影响游戏已经结束这一事实。
 	*actx.Outbox = append(*actx.Outbox, Output{Kind: OutputKP, Text: closing, Ended: true, CallID: call.CallID})
