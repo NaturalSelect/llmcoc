@@ -22,6 +22,12 @@ type directorArchive struct {
 	drafts   map[uint]map[string]string
 }
 
+// NOTE: 推理签名只能交给同一提供商的同一模型。
+func sameModelConfig(a, b *models.AgentConfig) bool {
+	return a != nil && b != nil && a.ProviderConfigID != nil && b.ProviderConfigID != nil &&
+		*a.ProviderConfigID == *b.ProviderConfigID && a.ModelName == b.ModelName
+}
+
 func configureDirector(cm *ContextManager, gctx GameContext, handles map[models.AgentRole]agentHandle) *directorArchive {
 	role := gctx.DirectorRole
 	director := handles[role]
@@ -69,8 +75,8 @@ func loadSettlementArchive(ctx context.Context, session *models.GameSession, mes
 			return nil
 		}
 		a.prefix = append(a.prefix, llm.ChatMessage{Role: "user", Content: "本局公开记录：\n" + log, CacheBreakpoint: true})
-	} else if ns := loadFinishedWriters(session.ID, cm.WriterSeen(), 0); len(ns) > 0 {
-		a.prefix = append(a.prefix, renderWriterNotice(ns))
+	} else {
+		a.prefix = append(a.prefix, cm.legacyProseNotice()...)
 	}
 	return a
 }

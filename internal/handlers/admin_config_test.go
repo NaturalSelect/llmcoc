@@ -224,14 +224,14 @@ func TestAdminUpdateAgent_UpdateExisting(t *testing.T) {
 	pid := seedProvider(t, "GPT")
 	// Pre-create agent config.
 	models.DB.Create(&models.AgentConfig{
-		Role:      "writer",
+		Role:      models.AgentRoleChore,
 		ModelName: "old-model",
 		IsActive:  true,
 	})
 
 	r := adminConfigRouter()
 	w := httptest.NewRecorder()
-	r.ServeHTTP(w, jsonReq("PUT", "/admin/config/agents/writer", map[string]any{
+	r.ServeHTTP(w, jsonReq("PUT", "/admin/config/agents/chore", map[string]any{
 		"model_name":         "new-model",
 		"provider_config_id": float64(pid),
 	}))
@@ -239,7 +239,7 @@ func TestAdminUpdateAgent_UpdateExisting(t *testing.T) {
 		t.Fatalf("want 200, got %d: %s", w.Code, w.Body.String())
 	}
 	var cfg models.AgentConfig
-	models.DB.Where("role = ?", "writer").First(&cfg)
+	models.DB.Where("role = ?", models.AgentRoleChore).First(&cfg)
 	if cfg.ModelName != "new-model" {
 		t.Errorf("model_name = %q, want new-model", cfg.ModelName)
 	}
@@ -508,7 +508,7 @@ func TestAdminUpdateAgent_TranslatorRejected(t *testing.T) {
 func TestAdminUpdateAgent_RetiredRolesRejected(t *testing.T) {
 	initTestDB(t)
 	r := adminConfigRouter()
-	for _, role := range []string{"npc", "npc_nsfw", "dramaturg"} {
+	for _, role := range []string{"npc", "npc_nsfw", "dramaturg", "writer", "writer_nsfw"} {
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, jsonReq("PUT", "/admin/config/agents/"+role, map[string]any{
 			"model_name":     "gpt-4o",

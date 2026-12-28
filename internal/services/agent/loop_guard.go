@@ -240,6 +240,9 @@ func (g *loopGuard) wrapDispatch(inner toolBatchDispatch) toolBatchDispatch {
 // afterDispatch 是接到 toolLoopOptions.afterDispatch 的钩子：记录本轮签名，
 // 第 loopGuardWarnAt 次追加提醒，第 loopGuardAbortAt 次返回 ErrLoopDetected。
 func (g *loopGuard) afterDispatch(_ int, calls []llm.ToolCall, msgs []llm.ChatMessage, rejected bool) ([]llm.ChatMessage, error) {
+	if len(calls) == 0 {
+		return nil, nil
+	}
 	results := toolResultsByID(msgs, calls)
 	if !rejected {
 		for id, res := range g.raw {
@@ -264,12 +267,15 @@ func (g *loopGuard) afterDispatch(_ int, calls []llm.ToolCall, msgs []llm.ChatMe
 	case n >= loopGuardAbortAt:
 		return nil, ErrLoopDetected
 	case n == loopGuardWarnAt:
-		reminder := fmt.Sprintf(
-			"<system-reminder>你已经是第 %d 次发出完全相同的工具调用（%s），并得到相同的结果或拒绝。不要继续重复：请阅读上面的工具结果并修正参数；信息已经足够时，用 narrate 发布这一拍，需要调查员介入时用 ask_players 点名；一直没有点名，周期不会结束。再重复将被强制终止这次发言。</system-reminder>",
-			n, strings.Join(distinctCallNames(calls), "、"))
-		return append(msgs, llm.ChatMessage{Role: "user", Content: reminder}), nil
+		return append(msgs, llm.ChatMessage{Role: "user", Content: loopReminder(calls)}), nil
 	}
 	return nil, nil
+}
+
+func loopReminder(calls []llm.ToolCall) string {
+	return fmt.Sprintf(
+		"<system-reminder>你已经是第 %d 次发出完全相同的工具调用（%s），并得到相同的结果或拒绝。不要继续重复：请阅读上面的工具结果并修正参数；信息已经足够时，用 narrate 发布这一拍，需要调查员介入时用 ask_players 点名；一直没有点名，周期不会结束。再重复将被强制终止这次发言。</system-reminder>",
+		loopGuardWarnAt, strings.Join(distinctCallNames(calls), "、"))
 }
 
 func distinctCallNames(calls []llm.ToolCall) []string {

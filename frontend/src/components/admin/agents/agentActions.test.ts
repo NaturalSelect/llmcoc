@@ -39,11 +39,11 @@ describe('角色判定', () => {
     expect(isPainterRole('painter')).toBe(true)
     expect(isPainterRole('painter_nsfw')).toBe(true)
     expect(isPainterRole('painter_hq')).toBe(true)
-    expect(isPainterRole('writer')).toBe(false)
+    expect(isPainterRole('director')).toBe(false)
     expect(hasContextWindow('director')).toBe(true)
     expect(hasContextWindow('director_nsfw')).toBe(true)
     expect(hasContextWindow('companion')).toBe(true)
-    expect(['writer', 'writer_nsfw', 'lawyer'].some(hasContextWindow)).toBe(false)
+    expect(['chore', 'lawyer'].some(hasContextWindow)).toBe(false)
   })
 
   test('上下文窗口占位文案按角色区分默认值', () => {
@@ -105,7 +105,7 @@ describe('buildSavePayload', () => {
   })
 
   test('保存成功文案带角色名称', () => {
-    expect(savedMessage('writer')).toBe('✍️ Writer 配置已保存')
+    expect(savedMessage('chore')).toContain('Chore 配置已保存')
   })
 })
 

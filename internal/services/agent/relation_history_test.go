@@ -73,20 +73,20 @@ func TestQueryRelationHistoryScopeAndVisibility(t *testing.T) {
 		{Role: "assistant", ToolCalls: []llm.ToolCall{fakeToolCall("w", "write", `{}`)}, Content: "私密尾巴", Reasoning: "私密尾巴", ReasoningBlocks: []llm.ReasoningBlock{{Text: "私密尾巴"}}},
 	}
 	turns := []models.TranscriptTurn{{Messages: llmMsgsToTranscript(msgs)}}
-	for _, view := range [][]llm.ChatMessage{directorChainForWriter(msgs), directorSummaryFormat.messages(&ContextManager{}, turns)} {
+	for _, view := range [][]llm.ChatMessage{(directorArchive{prefix: msgs}).forSettlement().prefix, directorSummaryFormat.messages(&ContextManager{}, turns)} {
 		if !strings.Contains(view[1].Content, "共同旧事") || view[1].ToolCallID != call.ID || len(view[2].ToolCalls) != 1 {
 			t.Fatalf("丢失公开记录或工具配对：%+v", view)
 		}
 		if strings.Contains(view[1].Content, "私人旧事") || strings.Contains(view[1].Content, "私密尾巴") || view[2].Content != "" || view[2].Reasoning != "" || len(view[2].ReasoningBlocks) != 0 {
-			t.Fatalf("Writer 或历史总结看到了私人日记：%+v", view)
+			t.Fatalf("结算或历史总结看到了私人日记：%+v", view)
 		}
 	}
 	summary := directorSummaryFormat.wrap(turns, "公开摘要")
 	for range 2 {
 		shortened := []llm.ChatMessage{{Role: "user", Content: summary}, msgs[2], {Role: "assistant", Content: "私密尾巴"}}
-		view := directorChainForWriter(shortened)
+		view := (directorArchive{prefix: shortened}).forSettlement().prefix
 		if !strings.Contains(view[0].Content, "公开摘要") || view[1].Reasoning != "" || view[1].Content != "" || strings.Contains(view[2].Content, "私密尾巴") {
-			t.Fatal("旧查询已被压缩，保留下来的推理仍不能暴露给 Writer")
+			t.Fatal("旧查询已被压缩，保留下来的推理仍不能进入结算请求")
 		}
 		summary = directorSummaryFormat.wrap([]models.TranscriptTurn{{Kind: "summary", Messages: llmMsgsToTranscript(shortened[:1])}}, "公开摘要")
 	}

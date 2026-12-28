@@ -132,7 +132,7 @@ const (
 	writerOutputOpen  = "\n<writer_output>\n"
 	writerOutputClose = "\n</writer_output>"
 	// writerFailedNote 是 Writer 生成失败时写进提醒的说明：Director 得知玩家没有读到正文。
-	writerFailedNote = "Writer 生成失败，玩家只看到失败提示；需要时重新 write。"
+	writerFailedNote = "旧叙事生成失败，玩家只看到失败提示。"
 )
 
 // attachWriterOutput 把 Writer 正文放进一条 write（或自动补写的来源 narrate/ask）的 tool 结果：

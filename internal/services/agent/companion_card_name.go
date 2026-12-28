@@ -1,5 +1,5 @@
 // companion_card_name.go — AI 陪玩卡池批量生成时给人物卡取名：沿用 generate_npc_name 的取名路径
-// （随机选 western/chinese/japanese，Writer 不可用时退回静态姓名池），再把外文姓名译成中文。
+// （随机选 western/chinese/japanese，模型不可用时退回静态姓名池），再把外文姓名译成中文。
 package agent
 
 import (
@@ -27,7 +27,7 @@ var companionNameGenders = map[string]string{
 // PickCompanionCardName 为 AI 陪玩的人物卡取一个中文姓名；gender 取 models.GenderMale / GenderFemale。
 // used 里的姓名（小写归一化）不会再发放，取到的姓名由调用方登记。
 func PickCompanionCardName(ctx context.Context, gender string, used map[string]bool) (string, error) {
-	// NOTE: Chore 和 Writer 都不可用时 handle 是零值，取名自动退回静态姓名池，不算错误。
+	// NOTE: Chore 和 Director 都不可用时 handle 是零值，取名自动退回静态姓名池，不算错误。
 	handle, _ := loadChoreAgent()
 	return pickCompanionCardName(ctx, handle, gender, used)
 }

@@ -115,14 +115,6 @@ func hasPlayerActions(actions []PlayerAction) bool {
 	})
 }
 
-// directorRole 返回本周期实际执行的 Director 角色，空值按 director。
-func (g GameContext) directorRole() models.AgentRole {
-	if g.DirectorRole == "" {
-		return models.AgentRoleDirector
-	}
-	return g.DirectorRole
-}
-
 // classifyFloorNSFW 对本周期做一次同步分类，同时返回这次调用的完整记录（没有分类器可用时为 nil）。
 // NOTE: System One 返回 400 多半是 Google 安全过滤命中，按涉及色情处理；其余失败返回 Failed，由调用方沿用上个周期。
 func classifyFloorNSFW(ctx context.Context, gctx GameContext) (nsfwRouteOutcome, *models.ClassifierLog) {
@@ -190,7 +182,7 @@ func classifyFloorNSFW(ctx context.Context, gctx GameContext) (nsfwRouteOutcome,
 
 // buildNSFWRouteState 取分类要用的背景，键为空的不带。
 // NOTE: 内容会发给第三方，所以只放玩家本周期的行动、全员公开的 KP/玩家/点名消息、调查员已装备的物品和社会关系：
-// 密讯、Writer 正文、系统消息都不要；玩家文字经 xmlEscape，调查员名、物品名和关系条目同样转义。
+// 密讯、长段正文、系统消息都不要；玩家文字经 xmlEscape，调查员名、物品名和关系条目同样转义。
 func buildNSFWRouteState(gctx GameContext) map[string]string {
 	state := map[string]string{}
 	if actions := renderRouteActions(gctx.PendingActions); actions != "" {

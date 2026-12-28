@@ -270,7 +270,8 @@ func seedDefaultAgentConfigs() {
 	// translator 已移除（architect 直接用 ask_lawyer 核验锚点），同理清理老库遗留行。
 	// evaluator / growth 已移除（评分和技能提升改由 Director 在 end_game 里填写），同理清理老库遗留行。
 	// npc / npc_nsfw 已移除（NPC 改由 Director 直接扮演），同理清理老库遗留行。
-	DB.Where("role IN ?", []string{"judger", "editor", "lore_researcher", "encounter_designer", "anti_cheat", "providence", "dramaturg", "translator", "evaluator", "growth", "npc", "npc_nsfw"}).Delete(&AgentConfig{})
+	// NOTE: writer / writer_nsfw 只清理配置行，保留历史转录和统计。
+	DB.Where("role IN ?", []string{"judger", "editor", "lore_researcher", "encounter_designer", "anti_cheat", "providence", "dramaturg", "translator", "evaluator", "growth", "npc", "npc_nsfw", "writer", "writer_nsfw"}).Delete(&AgentConfig{})
 
 	var provID *uint
 	var prov LLMProviderConfig
@@ -288,9 +289,6 @@ func seedDefaultAgentConfigs() {
 		{Role: AgentRoleDirectorNSFW, ProviderConfigID: provID, ModelName: model, MaxTokens: 2200, Temperature: 0.5, ThinkingLevel: "low", IsActive: false, WithJailbreak: true},
 		{Role: AgentRoleArchitect, ProviderConfigID: provID, ModelName: model, MaxTokens: 4000, Temperature: 0.5, ThinkingLevel: "low", IsActive: true},
 		{Role: AgentRoleQAGuard, ProviderConfigID: provID, ModelName: model, MaxTokens: 2200, Temperature: 0.5, ThinkingLevel: "low", IsActive: true},
-		{Role: AgentRoleWriter, ProviderConfigID: provID, ModelName: model, MaxTokens: 1800, Temperature: 0.5, ThinkingLevel: "low", IsActive: true},
-		// NOTE: writer_nsfw 默认关闭,需要管理员单独绑定 provider 才会被路由;未启用时自动回落默认 Writer。
-		{Role: AgentRoleWriterNSFW, ProviderConfigID: provID, ModelName: model, MaxTokens: 1800, Temperature: 0.5, ThinkingLevel: "low", IsActive: false},
 		{Role: AgentRoleLawyer, ProviderConfigID: provID, ModelName: model, MaxTokens: 1400, Temperature: 0.5, ThinkingLevel: "low", IsActive: true},
 		{Role: AgentRolePainter, ProviderConfigID: provID, ModelName: "dall-e-3", MaxTokens: 0, Temperature: 0.0, ThinkingLevel: "none", IsActive: false},
 		// NOTE: painter_nsfw 默认关闭,需要管理员单独绑定 provider 才会放行 nsfw=true 的配图;未启用时这类请求被拒绝。
@@ -310,8 +308,7 @@ func seedDefaultAgentConfigs() {
 		{Role: AgentRoleCompiler, ProviderConfigID: provID, ModelName: model, MaxTokens: 128000, Temperature: 0.15, ThinkingLevel: "low", IsActive: true},
 		// NOTE: companion 默认关闭，需要管理员绑定支持 function calling 的模型；未启用时房间里不能添加 AI 陪玩。
 		{Role: AgentRoleCompanion, ProviderConfigID: provID, ModelName: model, MaxTokens: 1500, Temperature: 0.7, ThinkingLevel: "low", IsActive: false},
-		// NOTE: chore 默认关闭：播种出来的行绑的是第一个 provider 加 gpt-4o，直接启用会悄悄换掉人物卡生成等功能原来用的 Writer 模型；
-		// 未启用时这些杂活回落到 Writer，管理员绑定后再启用。
+		// NOTE: chore 默认关闭，管理员绑定并启用前由普通 Director 承接杂活。
 		{Role: AgentRoleChore, ProviderConfigID: provID, ModelName: model, MaxTokens: 2200, Temperature: 0.7, ThinkingLevel: "low", IsActive: false},
 	}
 	for _, ag := range required {

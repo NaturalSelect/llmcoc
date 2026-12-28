@@ -1,6 +1,6 @@
 package handlers
 
-// NOTE: floor / 写作队列测试共用的替身：可编程的 AgentRunner，以及订阅房间 hub 事件的监听器。
+// NOTE: 周期和场景测试共用的替身：可编程的 AgentRunner，以及订阅房间 hub 事件的监听器。
 // 每个启动了周期的测试都必须等到 floor_end 再返回，否则后台 goroutine 会在 models.DB 被还原之后继续读库。
 
 import (
@@ -17,17 +17,10 @@ const testPNGDataURL = "data:image/png;base64,YWJj"
 
 type fakeRunner struct {
 	run     func(ctx context.Context, gctx agent.GameContext) (agent.RunOutput, error)
-	writer  func(ctx context.Context, gctx agent.GameContext, direction string, nsfw bool, onToken func(string)) (string, error)
 	painter func(ctx context.Context, gctx agent.GameContext, req agent.ImagePromptRequest) (string, error)
 
-	mu          sync.Mutex
-	runs        []agent.GameContext
-	directions  []string
-	writerCtxs  []agent.GameContext
-	writerReqs  []agent.WriterRequest
-	nsfwFlags   []bool
-	inFlight    int
-	maxInFlight int
+	mu   sync.Mutex
+	runs []agent.GameContext
 }
 
 func (f *fakeRunner) Run(ctx context.Context, gctx agent.GameContext) (agent.RunOutput, error) {
@@ -38,32 +31,6 @@ func (f *fakeRunner) Run(ctx context.Context, gctx agent.GameContext) (agent.Run
 		return agent.RunOutput{}, nil
 	}
 	return f.run(ctx, gctx)
-}
-
-func (f *fakeRunner) RunWriterStream(ctx context.Context, gctx agent.GameContext, req agent.WriterRequest, onToken func(string)) (string, error) {
-	direction, nsfw := req.Direction, req.NSFW
-	f.mu.Lock()
-	f.directions = append(f.directions, direction)
-	f.writerCtxs = append(f.writerCtxs, gctx)
-	f.writerReqs = append(f.writerReqs, req)
-	f.nsfwFlags = append(f.nsfwFlags, nsfw)
-	f.inFlight++
-	if f.inFlight > f.maxInFlight {
-		f.maxInFlight = f.inFlight
-	}
-	f.mu.Unlock()
-	defer func() {
-		f.mu.Lock()
-		f.inFlight--
-		f.mu.Unlock()
-	}()
-
-	if f.writer != nil {
-		return f.writer(ctx, gctx, direction, nsfw, onToken)
-	}
-	text := "正文:" + direction
-	onToken(text)
-	return text, nil
 }
 
 func (f *fakeRunner) RunPainter(ctx context.Context, gctx agent.GameContext, req agent.ImagePromptRequest) (string, error) {
@@ -77,18 +44,6 @@ func (f *fakeRunner) runCalls() []agent.GameContext {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]agent.GameContext(nil), f.runs...)
-}
-
-func (f *fakeRunner) writerDirections() []string {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return append([]string(nil), f.directions...)
-}
-
-func (f *fakeRunner) maxWriterConcurrency() int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.maxInFlight
 }
 
 // roomTap 订阅房间 hub，只收订阅之后发布的事件（replay 丢弃），用来断言事件顺序。

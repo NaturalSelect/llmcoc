@@ -51,9 +51,11 @@ type activeFloor struct {
 	done        chan struct{}
 	floor       atomic.Int32
 	beats       atomic.Int32 // 已经发布的 kp/ask 消息数
-	visible     *atomic.Pointer[tableDiscoveries]
+	visible     atomic.Pointer[tableDiscoveries]
 	discoveries []models.GameEvent
-	publishing  sync.Mutex
+	// NOTE: 只有 Run 的同步回调改写场景指针；重连通过读锁与消息发布同步，增量合并另用 liveWriter.mu。
+	publishing sync.RWMutex
+	scene      *liveWriter
 }
 
 var activeFloors = struct {
@@ -375,7 +377,7 @@ func (h *SessionHandlers) startFloor(seg kpSegment) error {
 	af := &activeFloor{sessionID: sessionID, startedAt: time.Now(), cancel: cancel, done: make(chan struct{})}
 	af.floor.Store(int32(floor))
 	// NOTE: 先登记再广播：客户端收到 floor_start 立刻调用 kp-stop 时，周期必须已经可以被取消。
-	af.holdDiscoveries(seg.gctx.Session)
+	af.visible.Store(captureDiscoveries(seg.gctx.Session))
 	registerFloor(af)
 
 	hub := hubFor(sessionID)
@@ -453,15 +455,6 @@ func (h *SessionHandlers) runFloor(ctx context.Context, af *activeFloor, seg kpS
 		}
 	}
 
-	// NOTE: 自然结束(ask/end_game)时先等出站队列放完：ask 之前的叙事还在写时，不能先交出发言权。
-	// 强制结束(打断、防循环等)不等，被扣住的消息之后照常按顺序放出。
-	if out.Ended {
-		// NOTE: 结算已生效，取消 Director 不能让结局越过仍在写的正文。
-		waitOutboxIdle(context.WithoutCancel(ctx), sessionID)
-	} else if out.Stop == agent.StopNone {
-		waitOutboxIdle(ctx, sessionID)
-	}
-	h.releaseDiscoveries(af)
 	h.finishFloor(af, out)
 }
 
@@ -473,11 +466,32 @@ func (h *SessionHandlers) runOneFloor(ctx context.Context, af *activeFloor, seg 
 			hubFor(sessionID).Ephemeral("kp_status", gin.H{"text": text})
 		}
 	}
-	gctx.Publish = func(ro agent.RoundOutputs) error { return h.publishRound(af, ro) }
+	// NOTE: 回调与 Run 同步。首段落库失败后停止接收增量，通过 Publish 将错误交回 Director。
+	var sceneErr error
+	gctx.SceneToken = func(text string) {
+		if sceneErr == nil {
+			sceneErr = af.sceneToken(text)
+		}
+	}
+	gctx.SceneReset = af.sceneReset
+	gctx.Publish = func(ro agent.RoundOutputs) error {
+		if sceneErr != nil {
+			return sceneErr
+		}
+		return h.publishRound(af, ro)
+	}
 	gctx.RecordClassifierLog = func(rec *models.ClassifierLog) { recordClassifierLog(sessionID, rec) }
 
 	start := time.Now()
 	out, err := h.Runner.Run(ctx, gctx)
+	if af.scene != nil {
+		af.publishing.Lock()
+		af.finishScene(nil)
+		af.publishing.Unlock()
+	}
+	if err == nil {
+		err = sceneErr
+	}
 	if err != nil {
 		chatLog.Error("kp floor failed", "session", sessionID, "elapsed_ms", float64(time.Since(start).Milliseconds()), "err", err)
 		if out.Stop == agent.StopNone {
@@ -550,10 +564,10 @@ func (h *SessionHandlers) finishFloor(af *activeFloor, out agent.RunOutput) {
 	}
 }
 
-// roundItem 是一轮里待落库的一条消息和产生它的 Output(事件消息没有 Output)。
+// NOTE: 配图请求只用于提交后启动绘制，不写入消息，也不广播提示词。
 type roundItem struct {
-	msg  models.Message
-	item agent.Output
+	msg           models.Message
+	illustrations []agent.ImagePromptRequest
 }
 
 // NOTE: 公开骰等照常即时发；发现排在正文或交接之后，重连按消息 ID 读到的顺序也相同。
@@ -575,7 +589,7 @@ func (h *SessionHandlers) publishRound(af *activeFloor, ro agent.RoundOutputs) e
 			// NOTE: 耗时和轮数只属于这一轮的第一条 kp/ask，后面的不重复记。
 			ro.Steps = 0
 		}
-		items = append(items, roundItem{msg: msg, item: it})
+		items = append(items, roundItem{msg: msg, illustrations: it.Illustrations})
 	}
 	ro.Events = af.deferDiscoveries(ro.Events, ending)
 	if msg, ok := roundEventMessage(sessionID, ro); ok {
@@ -591,8 +605,8 @@ func (h *SessionHandlers) publishRound(af *activeFloor, ro agent.RoundOutputs) e
 		return nil
 	}
 	var view *tableDiscoveries
-	if public && !terminal {
-		view = captureDiscoveries(ro.WriterCtx.Session)
+	if public && !terminal && ro.Snapshot.Session.Status != models.SessionStatusEnded {
+		view = captureDiscoveries(ro.Snapshot.Session)
 	}
 
 	if err := h.persistRound(af, ro, items, view); err != nil {
@@ -611,7 +625,13 @@ func (h *SessionHandlers) persistRound(af *activeFloor, ro agent.RoundOutputs, i
 	defer af.publishing.Unlock()
 	err := models.DB.Transaction(func(tx *gorm.DB) error {
 		for i := range items {
-			if err := tx.Create(&items[i].msg).Error; err != nil {
+			msg := &items[i].msg
+			if msg.Kind == models.MessageKindWriter && af.scene != nil {
+				// NOTE: 同一事务里定稿并插入发现，快照不能看到占位后面已经跟着线索。
+				if err := af.scene.updatePending(tx, msg); err != nil {
+					return err
+				}
+			} else if err := tx.Create(msg).Error; err != nil {
 				return err
 			}
 		}
@@ -621,82 +641,57 @@ func (h *SessionHandlers) persistRound(af *activeFloor, ro agent.RoundOutputs, i
 		return fmt.Errorf("save round messages: %w", err)
 	}
 
-	// NOTE: 连续的非 writer 消息合成一个广播任务，每条 writer 单独一个任务；
-	// 含 kp/ask 的任务广播后通知客户端刷新人物卡（每一拍结算后 HP/SAN 等可能已变化）。
-	var group []models.Message
-	groupCards := false
-	groupHandbook := false
-	groupEncounter := false
-	flushGroup := func(last bool) {
-		if len(group) == 0 && !(last && view != nil) {
-			return
-		}
-		task := outboxTask{msgs: group}
-		cards, handbook, encounter := groupCards, groupHandbook, groupEncounter
-		advance := last && view != nil
-		if cards || handbook || encounter || advance {
-			task.after = func() {
-				if advance {
-					af.visible.Store(view)
-				}
-				if cards || advance {
-					publishCardsChanged(sessionID)
-				}
-				if handbook {
-					hubFor(sessionID).Publish("handbook_update", gin.H{"reason": "event"})
-				}
-				if encounter {
-					hubFor(sessionID).Publish("encounter_update", gin.H{"reason": "event"})
-				}
-			}
-		}
-		h.enqueueOutbox(sessionID, task)
-		group, groupCards, groupHandbook, groupEncounter = nil, false, false, false
-	}
+	hub := hubFor(sessionID)
+	var cards, handbook, encounter bool
 	for _, p := range items {
-		switch p.msg.Kind {
+		msg := p.msg
+		if msg.Kind == models.MessageKindWriter && af.scene != nil {
+			af.finishScene(&msg)
+		} else {
+			// NOTE: 没有流式增量的场景直接发布定稿，不额外创建占位。
+			hub.PublishTo("message_new", gin.H{"message": newMessageResponse(msg)}, msg.VisibleTo.Data)
+		}
+		switch msg.Kind {
 		case models.MessageKindWriter:
-			flushGroup(false)
-			h.enqueueOutbox(sessionID, outboxTask{msgs: []models.Message{p.msg}, writer: &writerTask{
-				messageID: p.msg.ID, gctx: ro.WriterCtx,
-				req: agent.WriterRequest{
-					Direction:  strings.TrimSpace(p.item.Text),
-					NSFW:       p.item.NSFW,
-					CallID:     p.item.CallID,
-					Director:   ro.Director,
-					MessageID:  p.msg.ID,
-					ProseAfter: ro.ProseSeen,
-				},
-			}})
+			for i, req := range p.illustrations {
+				go h.runIllustration(sessionID, msg.ID, i+1, ro.Snapshot, req)
+			}
 		case models.MessageKindKP, models.MessageKindAsk:
-			group = append(group, p.msg)
-			groupCards = true
-		default:
-			group = append(group, p.msg)
-			events := p.msg.Meta.Data.Events
-			groupCards = groupCards || eventsTouchCards(events)
-			groupHandbook = groupHandbook || eventsTouchHandbook(events)
-			groupEncounter = groupEncounter || eventsTouchEncounter(events)
+			cards = true
+		case models.MessageKindEvent:
+			events := msg.Meta.Data.Events
+			cards = cards || eventsTouchCards(events)
+			handbook = handbook || eventsTouchHandbook(events)
+			encounter = encounter || eventsTouchEncounter(events)
 		}
 	}
-	flushGroup(true)
+	if view != nil {
+		af.visible.Store(view)
+	}
+	if cards || view != nil {
+		publishCardsChanged(sessionID)
+	}
+	if handbook {
+		hub.Publish("handbook_update", gin.H{"reason": "event"})
+	}
+	if encounter {
+		hub.Publish("encounter_update", gin.H{"reason": "event"})
+	}
 	return nil
 }
 
-// waitOutboxIdle 等会话出站队列排空（含已经轮到的 writer 写完）；ctx 取消时提前返回。
-// 周期自然结束时调用：ask 点名要等它被广播之后才交出发言权，玩家先读完叙事再被提问。
-func waitOutboxIdle(ctx context.Context, sessionID uint) {
-	done := outboxDone(sessionID)
-	if done == nil {
-		return
+// NOTE: 重连读取消息和手册事件时，不能抢在事务提交之后、正文广播之前读到发现。
+func readPublishedMessages(sessionID uint, query *gorm.DB) []models.Message {
+	if af := getActiveFloor(sessionID); af != nil {
+		af.publishing.RLock()
+		defer af.publishing.RUnlock()
 	}
-	select {
-	case <-done:
-	case <-ctx.Done():
-	}
+	var messages []models.Message
+	query.Find(&messages)
+	return messages
 }
 
-// NOTE: 结局要等出站队列放完，由 finishFloor 在 floor_end 后统一通知。
+// NOTE: 结局由 finishFloor 在 floor_end 后统一通知。
 func publishCardsChanged(sessionID uint) {
 	var status models.SessionStatus
 	if err := models.DB.Model(&models.GameSession{}).Where("id = ?", sessionID).Select("status").Scan(&status).Error; err != nil || status == "" {
@@ -719,14 +714,10 @@ func roundMessage(sessionID uint, ro agent.RoundOutputs, it agent.Output) (model
 	}
 	meta := &models.MessageMeta{}
 	switch it.Kind {
-	case agent.OutputWriter:
-		if strings.TrimSpace(it.Text) == "" {
-			return msg, false
-		}
+	case agent.OutputScene:
 		msg.Kind = models.MessageKindWriter
-		msg.Status = models.MessageStatusPending
-		msg.WriterDirection = strings.TrimSpace(it.Text)
-		meta.NSFW, meta.CallID = it.NSFW, it.CallID
+		msg.Content = it.Text
+		meta.NSFW = it.NSFW
 	case agent.OutputKP:
 		msg.Kind = models.MessageKindKP
 		msg.Content = strings.TrimSpace(it.Text)

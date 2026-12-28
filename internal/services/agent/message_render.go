@@ -39,7 +39,7 @@ func playerSpeaker(m models.Message) string {
 	return "玩家"
 }
 
-// isPlayerMessage 报告一条消息是否出自玩家输入：只有它的正文需要转义，KP 和 Writer 的文字是模型生成的。
+// NOTE: 只有玩家输入需要转义，KP 的回复和正文由模型生成。
 func isPlayerMessage(m models.Message) bool {
 	switch m.Kind {
 	case models.MessageKindPlayer:

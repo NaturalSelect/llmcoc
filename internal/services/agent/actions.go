@@ -24,7 +24,7 @@ type ActionContext struct {
 
 	// 工具执行器写入、调度循环读取的可变状态。
 	HasEnd *bool
-	// Outbox 收集本轮产生玩家可见消息的调用(write/narrate/ask_players/end_game),
+	// Outbox 收集本轮产生玩家可见消息的调用(narrate/ask_players/end_game),
 	// 一个调用一个 Output;轮末由 floorRun 整理顺序后发布。
 	Outbox   *[]Output
 	KPStreak *int // 本周期内连续发布的 kp 消息数,ask_players 之前不清零,用于节奏提醒
@@ -68,7 +68,6 @@ var narrateCompatibleActions = map[ToolCallType]bool{
 	ToolRevealClue:             true,
 	ToolAskPlayers:             true,
 	ToolEndGame:                true,
-	ToolWrite:                  true,
 	ToolHint:                   true,
 	ToolUpdateSessionMemory:    true,
 	ToolUpdateNPCSessionMemory: true,
@@ -115,7 +114,7 @@ var actionRegistry = map[ToolCallType]Action{
 	ToolGrepStory:              grepStoryAction{},
 	ToolReadStory:              readStoryAction{},
 	ToolUpdateNPCCard:          updateNPCCardAction{},
-	ToolWrite:                  writeAction{},
+	ToolBeginScene:             beginSceneAction{},
 	ToolAdvanceTime:            advanceTimeAction{},
 	ToolUpdateSessionMemory:    updateSessionMemoryAction{},
 	ToolUpdateNPCSessionMemory: updateNPCSessionMemoryAction{},
@@ -189,7 +188,7 @@ func (destroyNPCAction) Execute(call ToolCall, actx ActionContext) []ToolResult 
 }
 
 // NOTE: generate_npc_name 只返回姓名、不落库；已被调查员、临时NPC和模组NPC占用的姓名不会再发放。
-// 中日文姓名由 Chore 角色的模型现场创作（未启用时回落 Writer），失败时回退静态姓名池。
+// 中日文姓名由 Chore 角色的模型现场创作（未启用时回落 Director），失败时回退静态姓名池。
 type generateNPCNameAction struct{}
 
 func (generateNPCNameAction) Execute(call ToolCall, actx ActionContext) []ToolResult {
@@ -777,19 +776,6 @@ func (queryCharacterAction) Execute(call ToolCall, actx ActionContext) []ToolRes
 }
 
 // ── Narrative / flow actions ──────────────────────────────────────────────────
-
-type writeAction struct{}
-
-func (writeAction) Execute(call ToolCall, actx ActionContext) []ToolResult {
-	direction := strings.TrimSpace(call.Direction)
-	if direction == "" {
-		return []ToolResult{{Action: ToolWrite, Result: "SYSTEM REJECT: write.direction 不能为空，请写明这一段要展开的场景、动作和感官细节。"}}
-	}
-	nsfw := actx.GCtx.Session.EnableNSFW && call.NSFW
-	*actx.Outbox = append(*actx.Outbox, Output{Kind: OutputWriter, Text: direction, NSFW: nsfw, CallID: call.CallID})
-	debugf("tool", "session=%d write direction=%s nsfw=%v", actx.Sid, direction, nsfw)
-	return []ToolResult{{Action: ToolWrite, Result: "已入队：Writer 正在后台按 direction 写正文并同步给玩家，写完后正文会以 <writer_output> 提醒追加到对话里。在那之前你不知道正文的具体写法，不要复述或猜测；你仍持有发言权。"}}
-}
 
 // narrateKPStreakReminder 是连续发布这么多条 kp 消息仍没有点名时附在 narrate 结果后的提醒(只提醒,不强制)。
 const narrateKPStreakReminder = 4

@@ -1,5 +1,5 @@
 // NOTE: floor_run_test.go 用脚本化的假 Provider 端到端驱动 run()，验证发言权周期(floor)的行为：
-// 多拍发布、消息顺序、兜底 writer、每条 write 独立 NSFW、停滞、打断、防循环、
+// 多拍发布、消息顺序、停滞、打断、防循环、
 // 上下文已满，以及 transcript 与已发布消息一一对应。不涉及真实 LLM。
 package agent
 
@@ -109,21 +109,19 @@ func equalKinds(a, b []OutputKind) bool {
 	return true
 }
 
-// TestFloor_MultiBeatPublishesEachRoundAndEndsOnAsk 验证 write → narrate → write → ask_players
-// 的序列：每个产生消息的轮各 Publish 一次，周期只在 ask_players 后结束，transcript 按单元落库。
 func TestFloor_MultiBeatPublishesEachRoundAndEndsOnAsk(t *testing.T) {
 	const sid = 201
 	newFloorSession(t, sid)
 	prov := &scriptedDirectorProvider{script: func(n int, _ []llm.ChatMessage) (llm.ToolChatResult, error) {
 		switch n {
 		case 1:
-			return toolRound(floorCall("c1", "write", map[string]any{"direction": "雾气从港口漫上来"})), nil
+			return toolRound(fakeToolCall("c1", "begin_scene", `{"nsfw":true}`)), nil
 		case 2:
-			return toolRound(floorCall("c2", "narrate", map[string]any{"reply": "你听见远处的钟声。"})), nil
+			return sceneRound("雾气从港口漫上来。", floorCall("c2", "narrate", map[string]any{"reply": "你听见远处的钟声。"})), nil
 		case 3:
-			return toolRound(floorCall("c3", "write", map[string]any{"direction": "灯塔的光扫过海面"})), nil
+			return toolRound(fakeToolCall("c3", "begin_scene", `{"nsfw":false}`)), nil
 		default:
-			return toolRound(floorCall("c4", "ask_players", map[string]any{"targets": []string{"甲"}, "question": "你要做什么？"})), nil
+			return sceneRound("灯塔的光扫过海面。", floorCall("c4", "ask_players", map[string]any{"targets": []string{"甲"}, "question": "你要做什么？"})), nil
 		}
 	}}
 	setFloorHandles(t, sid, prov)
@@ -148,9 +146,9 @@ func TestFloor_MultiBeatPublishesEachRoundAndEndsOnAsk(t *testing.T) {
 	}
 
 	wantKinds := [][]OutputKind{
-		{OutputWriter},
+		{OutputScene},
 		{OutputKP},
-		{OutputWriter},
+		{OutputScene},
 		{OutputAsk},
 	}
 	total := 0
@@ -174,18 +172,18 @@ func TestFloor_MultiBeatPublishesEachRoundAndEndsOnAsk(t *testing.T) {
 		t.Errorf("kp 消息的游戏内时间点 = %q, want 1924-09-03T08:00", got)
 	}
 	if published[0].ElapsedMs != 0 || published[0].Steps != 0 {
-		t.Errorf("只有write的轮不关闭一拍，不应携带耗时/轮数, got %+v", published[0])
+		t.Errorf("只有正文的轮不关闭一拍，不应携带耗时/轮数, got %+v", published[0])
 	}
 	if published[1].Steps != 2 {
-		t.Errorf("kp 消息的 Steps = %d, want 2(write轮+narrate轮)", published[1].Steps)
+		t.Errorf("kp 消息的 Steps = %d, want 2(开启正文轮+narrate轮)", published[1].Steps)
 	}
 	if published[3].Steps != 2 {
-		t.Errorf("ask 消息的 Steps = %d, want 2(write轮、ask轮)", published[3].Steps)
+		t.Errorf("ask 消息的 Steps = %d, want 2(开启正文轮、ask轮)", published[3].Steps)
 	}
 
 	data := loadTranscript(t, sid, "director")
-	if len(data.Turns) != 4 {
-		t.Fatalf("transcript 应有4个发布单元, got %d", len(data.Turns))
+	if len(data.Turns) != 2 {
+		t.Fatalf("transcript 应有2个发布单元, got %d", len(data.Turns))
 	}
 	for i, turn := range data.Turns {
 		if turn.Floor != 1 || turn.Unit != i+1 {
@@ -197,16 +195,13 @@ func TestFloor_MultiBeatPublishesEachRoundAndEndsOnAsk(t *testing.T) {
 	}
 }
 
-// TestFloor_RoundOutputsOrderedWriterKPAsk 验证同一轮 [ask_players, narrate, write]
-// 被整理成 writer → kp → ask。
-func TestFloor_RoundOutputsOrderedWriterKPAsk(t *testing.T) {
+func TestFloor_RoundOutputsOrderedKPAsk(t *testing.T) {
 	const sid = 202
 	newFloorSession(t, sid)
 	prov := &scriptedDirectorProvider{script: func(n int, _ []llm.ChatMessage) (llm.ToolChatResult, error) {
 		return toolRound(
 			floorCall("a", "ask_players", map[string]any{"targets": []string{"甲"}, "question": "你呢？"}),
 			floorCall("b", "narrate", map[string]any{"reply": "门开了。"}),
-			floorCall("d", "write", map[string]any{"direction": "门缓缓打开"}),
 		), nil
 	}}
 	setFloorHandles(t, sid, prov)
@@ -219,34 +214,19 @@ func TestFloor_RoundOutputsOrderedWriterKPAsk(t *testing.T) {
 		t.Fatalf("run(): %v", err)
 	}
 	if progress != progressWriting {
-		t.Errorf("正文仍可能排队，最后的进度应为撰写叙事，实际为 %q", progress)
+		t.Errorf("最后的进度应为撰写叙事，实际为 %q", progress)
 	}
 	if len(published) != 1 {
 		t.Fatalf("Publish 次数 = %d, want 1", len(published))
 	}
-	want := []OutputKind{OutputWriter, OutputKP, OutputAsk}
+	want := []OutputKind{OutputKP, OutputAsk}
 	if got := outputKinds(published[0].Items); !equalKinds(got, want) {
 		t.Fatalf("消息种类顺序 = %v, want %v", got, want)
 	}
 
 	ro := published[0]
-	if got := ro.Items[0].CallID; got != "d" {
-		t.Errorf("writer Output.CallID = %q, want the write call id %q", got, "d")
-	}
-	if got := ro.Items[1].CallID; got != "b" {
+	if got := ro.Items[0].CallID; got != "b" {
 		t.Errorf("kp Output.CallID = %q, want the narrate call id %q", got, "b")
-	}
-	if n := len(ro.Director); n == 0 {
-		t.Fatal("含 writer 的轮应带上 Director 消息链快照")
-	} else if last := ro.Director[n-1]; last.Role != "tool" || last.ToolCallID != "d" {
-		t.Errorf("快照应以 write 的 tool 结果结尾(包含本轮所有工具回执), got %+v", last)
-	} else if !strings.HasPrefix(last.Content, `<tool_result name="write" status="ok">`) {
-		t.Errorf("Director 的 tool 消息应带 <tool_result> 信封, got %q", last.Content)
-	}
-	for _, m := range ro.Director {
-		if strings.HasPrefix(m.Content, "<keeper_handbook>") {
-			t.Errorf("Writer 的快照不应带守秘人手册: %.80q", m.Content)
-		}
 	}
 }
 
@@ -259,7 +239,6 @@ func TestFloor_PacingHintSurvivesReloadWithoutExtraRound(t *testing.T) {
 	prov := &sequentialFakeProvider{toolResponses: []llm.ToolChatResult{
 		toolRound(hint, floorCall("a1", "ask_players", map[string]any{"targets": []string{"甲"}, "question": reply})),
 		toolRound(fakeToolCall("h2", "hint", `{"hint":"私笺乙"}`),
-			fakeToolCall("w", "write", `{"direction":"写久别重逢的早饭。","nsfw":false}`),
 			fakeToolCall("a2", "ask_players", `{"targets":["甲"],"question":"老周：「坐这儿吧。」"}`)),
 	}}
 	setFloorHandles(t, sid, prov)
@@ -277,8 +256,8 @@ func TestFloor_PacingHintSurvivesReloadWithoutExtraRound(t *testing.T) {
 	session.Players = g.Session.Players
 	g.Session, g.UserInput, g.AskedQuestion = session, "我说好久没和他一起吃饭了。", reply
 	out, err = run(t.Context(), g)
-	if err != nil || out.Ask == nil || len(prov.recordedMessages) != 2 || len(published) != 2 || !equalKinds(outputKinds(published[1].Items), []OutputKind{OutputWriter, OutputAsk}) {
-		t.Fatalf("主动调用 Writer 不应多开一轮：%+v err=%v", out, err)
+	if err != nil || out.Ask == nil || len(prov.recordedMessages) != 2 || len(published) != 2 || !equalKinds(outputKinds(published[1].Items), []OutputKind{OutputAsk}) {
+		t.Fatalf("记短笺不应多开一轮：%+v err=%v", out, err)
 	}
 	first, next := prov.recordedMessages[0], prov.recordedMessages[1]
 	if len(first) != 5 || len(next) != len(first)+5 || !msgsEqualIgnoringBreakpoint(first, next[:len(first)]) || !next[2].CacheBreakpoint {
@@ -295,17 +274,14 @@ func TestFloor_PacingHintSurvivesReloadWithoutExtraRound(t *testing.T) {
 		t.Fatal("新短笺没有替换旧短笺")
 	}
 	for _, round := range published {
-		b, err := json.Marshal([]any{round.Items, round.Events, round.Director, round.WriterCtx.Session})
-		if err != nil || round.WriterCtx.Session.KPHint != "" || strings.Contains(string(b), "私笺") {
-			t.Fatal("玩家消息或 Writer 快照泄露了短笺")
+		b, err := json.Marshal([]any{round.Items, round.Events, round.Snapshot.Session})
+		if err != nil || round.Snapshot.Session.KPHint != "" || strings.Contains(string(b), "私笺") {
+			t.Fatal("玩家消息或配图快照泄露了短笺")
 		}
-	}
-	if len(published[1].Director) == 0 {
-		t.Fatal("主动调用 Writer 时应有历史快照")
 	}
 	turns := loadTranscript(t, sid, "director").Turns
 	if len(turns) != 2 || turns[1].Messages[0].Content != opening || turns[1].Messages[2].ToolCalls[0].Arguments != `{"hint":"私笺乙"}` {
-		t.Fatal("Writer 脱敏改写了主持历史")
+		t.Fatal("脱敏改写了主持历史")
 	}
 }
 
@@ -337,12 +313,11 @@ func TestKPHintUpdatesMemoryOnlyAfterSaving(t *testing.T) {
 	}
 }
 
-func TestFloor_StorytellerIsSharedByDirectorsButNotWriter(t *testing.T) {
+func TestFloor_StorytellerIsSharedByDirectors(t *testing.T) {
 	const sid = 320
 	newRouteSession(t, sid, true)
 	script := func(_ int, _ []llm.ChatMessage) (llm.ToolChatResult, error) {
 		return toolRound(
-			floorCall("write", "write", map[string]any{"direction": "门开了"}),
 			floorCall("ask", "ask_players", map[string]any{"targets": []string{"甲"}, "question": "然后呢？"}),
 		), nil
 	}
@@ -365,15 +340,6 @@ func TestFloor_StorytellerIsSharedByDirectorsButNotWriter(t *testing.T) {
 		if !strings.Contains(msgs[0].Content, "私有性格") || !strings.Contains(msgs[1].Content, "私有节奏") || !msgs[2].CacheBreakpoint {
 			t.Fatalf("director %d missing preset or scenario cache breakpoint", i)
 		}
-		view := buildWriterView(published[i].Director, "writer system", true, llm.ChatMessage{Role: "user", Content: "续写"})
-		if len(view) < 3 || !strings.HasPrefix(view[1].Content, "<scenario>") {
-			t.Fatal("Writer lost the scenario")
-		}
-		for _, m := range view {
-			if strings.Contains(m.Content, "私有性格") || strings.Contains(m.Content, "私有节奏") {
-				t.Fatal("Story Teller leaked into Writer request")
-			}
-		}
 	}
 	for _, turn := range loadTranscript(t, sid, "director").Turns {
 		for _, m := range turn.Messages {
@@ -381,40 +347,6 @@ func TestFloor_StorytellerIsSharedByDirectorsButNotWriter(t *testing.T) {
 				t.Fatal("Story Teller should not be stored in transcript history")
 			}
 		}
-	}
-}
-
-// TestFloor_WriteNSFWIsIndependentPerCall 验证两条 write 的 NSFW 标记各自独立。
-func TestFloor_WriteNSFWIsIndependentPerCall(t *testing.T) {
-	const sid = 203
-	newFloorSession(t, sid)
-	if err := models.DB.Model(&models.GameSession{}).Where("id = ?", sid).Update("enable_nsfw", true).Error; err != nil {
-		t.Fatalf("enable nsfw: %v", err)
-	}
-	prov := &scriptedDirectorProvider{script: func(n int, _ []llm.ChatMessage) (llm.ToolChatResult, error) {
-		switch n {
-		case 1:
-			return toolRound(
-				floorCall("w1", "write", map[string]any{"direction": "亲密场景", "nsfw": true}),
-				floorCall("w2", "write", map[string]any{"direction": "清晨的街道", "nsfw": false}),
-			), nil
-		default:
-			return toolRound(floorCall("ask", "ask_players", map[string]any{"targets": []string{"甲"}, "question": "继续吗？"})), nil
-		}
-	}}
-	setFloorHandles(t, sid, prov)
-
-	var published []RoundOutputs
-	g := floorGctx(sid, &published)
-	g.Session.EnableNSFW = true
-	if _, err := run(context.Background(), g); err != nil {
-		t.Fatalf("run(): %v", err)
-	}
-	if len(published) < 1 || len(published[0].Items) != 2 {
-		t.Fatalf("第一次Publish应有两条write, got %+v", published)
-	}
-	if !published[0].Items[0].NSFW || published[0].Items[1].NSFW {
-		t.Errorf("两条write的NSFW应各自独立: got [%v, %v], want [true, false]", published[0].Items[0].NSFW, published[0].Items[1].NSFW)
 	}
 }
 
@@ -533,8 +465,8 @@ func TestFloor_RollThenNarratePublishesOnlyKeeperReply(t *testing.T) {
 	if got := outputKinds(kpRound.Items); !equalKinds(got, []OutputKind{OutputKP}) {
 		t.Fatalf("含检定的旁白不应额外生成正文：%v", got)
 	}
-	if kpRound.Items[0].CallID != "r" || kpRound.Items[0].Text != "你发现了一道划痕。" || len(kpRound.Director) != 0 {
-		t.Fatal("应保留原始旁白，不生成 Writer 快照")
+	if kpRound.Items[0].CallID != "r" || kpRound.Items[0].Text != "你发现了一道划痕。" {
+		t.Fatal("应保留原始旁白")
 	}
 }
 

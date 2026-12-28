@@ -229,12 +229,12 @@ type ScenarioContent struct {
 // NOTE: ClueData 是结构化线索。旧版本 clues 为 []string（形如"[真实]xxx"），现拆成独立字段
 // 便于前端表格化展示与KP裁定；旧数据由 ScenarioContent.UnmarshalJSON 兼容转换。
 type ClueData struct {
-	Summary    string `json:"summary"`               // 线索内容
-	Source     string `json:"source,omitempty"`      // 来源地点或对象
-	SkillCheck string `json:"skill_check,omitempty"` // 推荐检定技能
-	OnSuccess  string `json:"on_success,omitempty"`  // 成功获得的信息或效果
-	OnFailure  string `json:"on_failure,omitempty"`  // 失败时的推进（不卡关设计）
-	Nature     string `json:"nature"`                // 真实 | 隐藏 | 误导
+	Summary    string          `json:"summary"`               // 线索内容
+	Source     string          `json:"source,omitempty"`      // 来源地点或对象
+	SkillCheck string          `json:"skill_check,omitempty"` // 推荐检定技能
+	OnSuccess  string          `json:"on_success,omitempty"`  // 成功获得的信息或效果
+	OnFailure  string          `json:"on_failure,omitempty"`  // 失败时的推进（不卡关设计）
+	Nature     string          `json:"nature"`                // 真实 | 隐藏 | 误导
 	OnReveal   *ClueRevealRule `json:"on_reveal,omitempty"`
 }
 
@@ -297,10 +297,10 @@ type SessionClock struct {
 
 // NOTE: SceneData describes a specific location or event in a scenario.
 type SceneData struct {
-	ID          string   `json:"id"`
-	Name        string   `json:"name"`
-	Description string   `json:"description"`
-	Triggers    []string `json:"triggers"`
+	ID          string          `json:"id"`
+	Name        string          `json:"name"`
+	Description string          `json:"description"`
+	Triggers    []string        `json:"triggers"`
 	OnEnter     *SceneEnterRule `json:"on_enter,omitempty"`
 }
 
@@ -327,12 +327,12 @@ type Scenario struct {
 	// NOTE: AdminOnly 的模组只有管理员能创建/加入房间，对普通用户不出现在模组列表和房间列表里（调试模组使用）。
 	AdminOnly bool      `gorm:"not null;default:false" json:"admin_only"`
 	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time                  `json:"updated_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 
 	// Derived fields are decoded from Data for API compatibility.
-	Description string                     `gorm:"-" json:"description"`
-	Author      string                     `gorm:"-" json:"author"`
-	Tags        string                     `gorm:"-" json:"tags"`
+	Description       string                     `gorm:"-" json:"description"`
+	Author            string                     `gorm:"-" json:"author"`
+	Tags              string                     `gorm:"-" json:"tags"`
 	MinPlayers        int                        `gorm:"-" json:"min_players"`
 	MaxPlayers        int                        `gorm:"-" json:"max_players"`
 	Difficulty        string                     `gorm:"-" json:"difficulty"`
@@ -410,6 +410,8 @@ type TranscriptData struct {
 	WriterSeen uint `json:"writer_seen,omitempty"`
 	// ProseInHistory 为 true 表示旧会话的正文回填和 WriterSeen 初始化已经做过，之后历史只追加不改写。
 	ProseInHistory bool `json:"prose_in_history,omitempty"`
+	// NOTE: 升级时只补一次尚未送达的旧正文。此后的同类消息已经在主持转录中。
+	DirectScenes bool `json:"direct_scenes,omitempty"`
 	// CompanionSeen 是 AI 陪玩已经读过的最大房间消息 id，只有 companion 使用；
 	// 它与对应的历史单元在同一次落库里推进，下次被点名只补它之后的新消息。
 	CompanionSeen uint `json:"companion_seen,omitempty"`
@@ -422,12 +424,12 @@ type TranscriptData struct {
 // 周期内的单元序号，Kind 为空表示正常单元，"tail" 是周期结束时最后一个单元之后已完整的轮，
 // "summary" 是 LLM 总结出的历史摘要。
 type TranscriptTurn struct {
-	Seq       int             `json:"seq"`
-	Round     int             `json:"round"`
-	Floor     int             `json:"floor,omitempty"`
-	Unit      int             `json:"unit,omitempty"`
-	Kind      string          `json:"kind,omitempty"`
-	Compacted bool            `json:"compacted,omitempty"`
+	Seq       int    `json:"seq"`
+	Round     int    `json:"round"`
+	Floor     int    `json:"floor,omitempty"`
+	Unit      int    `json:"unit,omitempty"`
+	Kind      string `json:"kind,omitempty"`
+	Compacted bool   `json:"compacted,omitempty"`
 	// NOTE: Agent 是产生该单元的 Director 角色，空值表示 director（含旧数据），只有 Director 的转录使用。
 	Agent    string          `json:"agent,omitempty"`
 	Messages []TranscriptMsg `json:"messages"`
@@ -481,28 +483,28 @@ type TurnCacheStat struct {
 
 // NOTE: GameSession tracks an active or completed run of a scenario with players.
 type GameSession struct {
-	ID            uint                 `gorm:"primaryKey;autoIncrement" json:"id"`
-	Name          string               `gorm:"not null;size:200" json:"name"`
-	Race          string               `gorm:"size:50" json:"race"` // 新增种族字段
-	ScenarioID    uint                 `gorm:"not null" json:"scenario_id"`
-	Status        SessionStatus        `gorm:"default:'lobby'" json:"status"`
-	MaxPlayers    int                  `gorm:"default:4" json:"max_players"`
-	Password      string               `gorm:"size:100" json:"-"`
-	HasPassword   bool                 `gorm:"default:false" json:"has_password"`
-	EnableNSFW    bool                 `gorm:"default:false" json:"enable_nsfw"`
-	CreatedBy     uint                 `gorm:"not null" json:"created_by"`
+	ID          uint          `gorm:"primaryKey;autoIncrement" json:"id"`
+	Name        string        `gorm:"not null;size:200" json:"name"`
+	Race        string        `gorm:"size:50" json:"race"` // 新增种族字段
+	ScenarioID  uint          `gorm:"not null" json:"scenario_id"`
+	Status      SessionStatus `gorm:"default:'lobby'" json:"status"`
+	MaxPlayers  int           `gorm:"default:4" json:"max_players"`
+	Password    string        `gorm:"size:100" json:"-"`
+	HasPassword bool          `gorm:"default:false" json:"has_password"`
+	EnableNSFW  bool          `gorm:"default:false" json:"enable_nsfw"`
+	CreatedBy   uint          `gorm:"not null" json:"created_by"`
 	// NOTE: TurnRound 只是玩家声明(SessionTurnAction.Round)的批次键，不代表游戏时间；剧中时间见 GameTime。
 	TurnRound int `gorm:"default:1" json:"turn_round"`
 	// NOTE: GameStartTime / GameTime 都是 RFC 3339 本地时间(YYYY-MM-DDTHH:MM)，空串表示未设定；
 	// GameStartTime 用来算「距开局已过」，GameTime 是当前剧中时间，只能被 advance_time 往后推。
-	GameStartTime string `gorm:"size:32" json:"-"`
-	GameTime      string `gorm:"size:32" json:"-"`
-	WriterHistory JSONField[[]ChatMsg] `gorm:"type:text" json:"-"`
-	CombatState      JSONField[*CombatState]   `gorm:"type:text" json:"-"`
-	ChaseState       JSONField[*ChaseState]    `gorm:"type:text" json:"-"`
+	GameStartTime string                  `gorm:"size:32" json:"-"`
+	GameTime      string                  `gorm:"size:32" json:"-"`
+	WriterHistory JSONField[[]ChatMsg]    `gorm:"type:text" json:"-"`
+	CombatState   JSONField[*CombatState] `gorm:"type:text" json:"-"`
+	ChaseState    JSONField[*ChaseState]  `gorm:"type:text" json:"-"`
 	// NOTE: Clocks 记录本局进行中的危机时钟与模组机制进度；json:"-" 避免 GET /sessions/:id 把暗钟(Visible=false)泄露给普通玩家。
-	Clocks           JSONField[[]SessionClock] `gorm:"type:text" json:"-"`
-	Progression      JSONField[*SessionProgression] `gorm:"type:text" json:"-"`
+	Clocks      JSONField[[]SessionClock]      `gorm:"type:text" json:"-"`
+	Progression JSONField[*SessionProgression] `gorm:"type:text" json:"-"`
 	// NOTE: 房主创建时决定；开启后胜利结算会改写存活调查员的个人经历，改写不可撤销，所以默认关闭。
 	EvolveBackstory bool `gorm:"default:false" json:"evolve_backstory"`
 	// NOTE: 旧房间和原版 Erica 都留空；自选预设仅在建房时写入，提示词不对玩家公开。
@@ -643,7 +645,7 @@ type MessageKind string
 
 const (
 	MessageKindPlayer MessageKind = "player" // 玩家本轮声明的行动
-	MessageKindWriter MessageKind = "writer" // KP 的一次 write：由 Writer 展开的白字正文
+	MessageKindWriter MessageKind = "writer" // NOTE: 沿用旧消息类型，正文现在由 KP 直接讲述。
 	MessageKindImage  MessageKind = "image"  // 旧数据：早期 KP 的一次 generate_image 产生的独立配图消息，新对局的配图在 writer 消息的 meta.illustrations 里
 	MessageKindKP     MessageKind = "kp"     // KP 的一次 narrate 或 end_game 的回复
 	MessageKindAsk    MessageKind = "ask"    // KP 的一次 ask_players：点名并交出发言权
@@ -706,16 +708,16 @@ type Illustration struct {
 
 // MessageMeta 是 kp/ask/writer 消息的结构化附加信息，正文里不再内嵌 options/dice 之类的标签。
 type MessageMeta struct {
-	Options       []string    `json:"options,omitempty"`        // ask: 玩家询问时 KP 给的推荐行动
-	Dice          string      `json:"dice,omitempty"`           // 旧数据：骰子挂在 kp/ask 上，新消息改用 event
+	Options       []string    `json:"options,omitempty"` // ask: 玩家询问时 KP 给的推荐行动
+	Dice          string      `json:"dice,omitempty"`    // 旧数据：骰子挂在 kp/ask 上，新消息改用 event
 	TimePoint     string      `json:"time_point,omitempty"`
 	Ask           *AskMeta    `json:"ask,omitempty"`
 	Ended         bool        `json:"ended,omitempty"`
-	Auto          bool        `json:"auto,omitempty"`           // writer 由后端兜底自动补出
+	Auto          bool        `json:"auto,omitempty"` // NOTE: 旧版自动补写标记。
 	NSFW          bool        `json:"nsfw,omitempty"`
 	Error         string      `json:"error,omitempty"`          // status=failed 时的原因
 	Events        []GameEvent `json:"events,omitempty"`         // event: 本轮工具事件，按调用顺序
-	CallID        string      `json:"call_id,omitempty"`        // writer: 对应的 write 调用 ID(自动补写的是来源 narrate/ask 调用)，Writer 视图靠它把正文挂回 Director 的工具结果
+	CallID        string      `json:"call_id,omitempty"`        // NOTE: 仅用于关联旧正文与历史工具调用。
 	Private       bool        `json:"private,omitempty"`        // kp: true 表示仅特定调查员可见的密讯
 	RecipientName string      `json:"recipient_name,omitempty"` // kp: 密讯接收调查员姓名
 	Hallucination bool        `json:"hallucination,omitempty"`  // kp: true 表示幻觉耳语，仅管理员与结团复盘可见，对局中下发给玩家前必须剥离
@@ -871,16 +873,12 @@ const (
 	// 与 Director 共用提示词、工具和转录；未启用时一律由 Director 执行。
 	AgentRoleDirectorNSFW AgentRole = "director_nsfw"
 	AgentRoleArchitect    AgentRole = "architect"
-	AgentRoleLore      AgentRole = "lore_researcher"
-	AgentRoleEncounter AgentRole = "encounter_designer"
-	AgentRoleQAGuard   AgentRole = "qa_guard"
-	AgentRoleWriter    AgentRole = "writer"
-	// NOTE: AgentRoleWriterNSFW 是可选的成人向叙事 Agent；仅当房间开启NSFW且本轮被标记为
-	// 色情内容时才路由过去，可绑定独立的provider/模型，未配置或未启用时自动回落默认Writer。
-	AgentRoleWriterNSFW AgentRole = "writer_nsfw"
-	AgentRoleLawyer     AgentRole = "lawyer"
-	AgentRolePainter    AgentRole = "painter"
-	// NOTE: AgentRolePainterNSFW 是可选的成人向配图 Agent；Writer 的 paint 调用标记 nsfw=true 时只路由到它，
+	AgentRoleLore         AgentRole = "lore_researcher"
+	AgentRoleEncounter    AgentRole = "encounter_designer"
+	AgentRoleQAGuard      AgentRole = "qa_guard"
+	AgentRoleLawyer       AgentRole = "lawyer"
+	AgentRolePainter      AgentRole = "painter"
+	// NOTE: AgentRolePainterNSFW 是可选的成人向配图 Agent；标记为 nsfw=true 的配图请求只路由到它，
 	// 未启用时这类请求直接被拒绝，不回落默认 Painter。它取代了原先的管理员「允许 NSFW 配图」全局开关。
 	AgentRolePainterNSFW AgentRole = "painter_nsfw"
 	// NOTE: AgentRolePainterHQ 是立绘等持久图片专用的画图 Agent；未启用或未绑定 provider 时立绘直接报错，不回落默认 Painter。
@@ -892,7 +890,7 @@ const (
 	// 未启用、未绑定或调用失败时放行输入、不做路由，不影响主流程。它不走聊天，也不在 batchLoadAgents 里。
 	AgentRoleSystemOne AgentRole = "systemone"
 	// NOTE: AgentRoleDiffusionTranslator 把 Director 的自然语言画面描述翻译成扩散模型的标签式提示词；
-	// 仅在 Painter/Painter NSFW 开启 diffusion_mode 时被调用，未启用时扩散模式的配图直接失败，不回落 Writer。
+	// 仅在 Painter/Painter NSFW 开启 diffusion_mode 时被调用，未启用时扩散模式的配图直接失败。
 	AgentRoleDiffusionTranslator AgentRole = "diffusion_translator"
 	AgentRoleParser              AgentRole = "parser"
 	// NOTE: AgentRoleCompiler 负责把故事阶段产出的纯文本剧本编译为结构化ScenarioContent：
@@ -904,7 +902,7 @@ const (
 	// 已在房间里的 AI 被点名则自动提交兜底行动。它不在 batchLoadAgents 里，每次运行现读配置。
 	AgentRoleCompanion AgentRole = "companion"
 	// NOTE: AgentRoleChore 承接人物卡生成与调整、NPC/卡池取名、立绘外貌描述，
-	// 让 Writer 只负责剧情正文。未启用、未绑定或没有配置行时回落到 Writer，所以旧库升级后行为不变。它不走 batchLoadAgents 的必需角色。
+	// 未启用、未绑定可用 Provider 或没有配置行时回落到普通 Director，不随对局切换到成人向 Director。
 	AgentRoleChore AgentRole = "chore"
 )
 
@@ -935,13 +933,12 @@ type AgentConfig struct {
 	// 部分画图模型/中转网关只能通过 Chat 接口调用，图片数据在响应的 delta.images[].image_url.url
 	// 字段中以 data URL 形式返回（仅 Painter 角色使用）。
 	ImageViaChat bool `gorm:"default:false" json:"image_via_chat"`
-	// DiffusionMode 为 true 时 Painter 按扩散模型(如经 new-api 接入的 NovelAI)出图：先由 Writer
-	// 把导演的自然语言画面描述翻译成标签式提示词，再调用 /images/generations（仅 Painter 角色使用，
+	// NOTE: DiffusionMode 为 true 时 Painter 按扩散模型(如经 new-api 接入的 NovelAI)出图：先由 diffusion_translator
+	// 把自然语言画面描述翻译成标签式提示词，再调用 /images/generations（仅 Painter 角色使用，
 	// 与 ImageViaChat 互斥）。
 	DiffusionMode bool `gorm:"default:false" json:"diffusion_mode"`
 	// ContextWindow 是该 Agent 所用模型的上下文窗口 token 数上限。Director 用它判断何时触发总结，0 表示不总结；
 	// companion 用它判断何时整轮丢弃最旧的历史，0 表示用默认 100000。不同模型窗口差异很大，需要在后台按实际模型手动填写。
-	// 旧库里 Writer/NPC 行残留的值不再读取。
 	ContextWindow int `gorm:"default:0" json:"context_window"`
 	// WithJailbreak 为 true 时在该 Agent 的系统提示词外包裹越狱提示词，用于降低模型因内容审查拒绝创作黑暗/成人向剧情的概率。
 	WithJailbreak bool   `gorm:"default:false" json:"with_jailbreak"`

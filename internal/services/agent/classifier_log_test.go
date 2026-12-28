@@ -296,8 +296,8 @@ func TestRun_RecordsTheRouteClassificationForTheFloor(t *testing.T) {
 	if rec := recorded[0]; rec.Role != "director_nsfw" || rec.Floor != 1 || rec.Subject != "甲" {
 		t.Errorf("role/floor/subject = %q/%d/%q, want director_nsfw/1/甲", rec.Role, rec.Floor, rec.Subject)
 	}
-	if len(published) == 0 || published[0].WriterCtx.RecordClassifierLog != nil {
-		t.Error("the Writer snapshot must not carry the record hook")
+	if len(published) == 0 || published[0].Snapshot.RecordClassifierLog != nil {
+		t.Error("the Painter snapshot must not carry the record hook")
 	}
 }
 

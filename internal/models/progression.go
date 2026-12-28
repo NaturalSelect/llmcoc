@@ -115,7 +115,7 @@ func (c ScenarioContent) HasProgression() bool {
 }
 
 func (c *ScenarioContent) ClearProgression() {
-	// NOTE: 公开响应和 Writer 快照可能共享原模组的切片。
+	// NOTE: 公开响应和配图快照可能共享原模组的切片。
 	c.Clues = slices.Clone(c.Clues)
 	c.Scenes = slices.Clone(c.Scenes)
 	for i := range c.Clues {

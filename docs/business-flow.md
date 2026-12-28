@@ -88,7 +88,7 @@ LLM-COC 是一个房间制 COC7 在线跑团服务。核心用户是玩家和管
 8. 房主或管理员可以随时调用 `kp-turn` 让 KP 继续：未回应的被点名者会被跳过，已提交的声明仍会交给 KP。
 9. `/chat`、`/kp-turn`、`/kp-stop` 都立即返回 202。KP 的全部进展通过房间 WebSocket（`GET /sessions/:id/ws`）广播给每个在线的人，事件与断线重连规则见 `docs/realtime-protocol.md`。
 10. 战斗和追逐中，DEX 顺序只是建议，KP 可以点名任何还没行动的参与者；PC 必须先提交声明才能结算。
-11. Agent 的每次产出落成独立消息：Writer 叙事（`writer`）、KP 回复（`kp`）、点名（`ask`），带 `kind`、`status`、`floor`、`meta` 字段。writer 先以 `pending` 落库并广播，异步补全后变 `done` 或 `failed`。配图由 Writer 在写正文时调用 `paint` 工具完成：工具立即返回占位地址 `illust://<n>`，Writer 把它写成 markdown 图片放进正文，图片在后台并发绘制，画完（或失败）后写进这条消息的 `meta.illustrations` 并广播 `illustration` 事件，前端在占位处显示“配图生成中”，画完替换成图片，失败的不显示；点名和 KP 叙事不等配图。旧对局里已有的独立 `image` 消息照常显示，新对局不再产生。Writer 按会话排队依次生成；KP 只发 write 的那一轮不等它，但之后要发布 KP 回复或点名时，会先等已发布的 Writer 全部写完，保证玩家先读到叙事再被提问。kp-stop 会立刻结束这次等待，已发布的 Writer 消息仍会写完。客户端断线后，服务端仍会跑完周期并落库。
+11. KP 直接生成叙事正文（沿用 `writer` 类型）、回复（`kp`）和点名（`ask`），各自保存为独立消息。正文流开始时广播 `pending` 占位，定稿后才处理同一回复的工具调用，玩家先看到正文再被点名。房主打断会清空未完成的草稿，客户端断线则不影响生成。可选配图在正文提交后并发绘制，不阻塞点名。前端在 `illust://<n>` 占位处显示生成进度，收到 `illustration` 事件后替换为图片，重连时读取 `meta.illustrations`。旧对局的独立 `image` 消息仍可查看。
 12. 房主或管理员可结束游戏；结束时扣除金币，只发基础奖励并恢复角色状态，没有评分和成长。KP 通过 `end_game` 自然结束时在 `settlement` 里给每位调查员评分并报告用过的技能，金币按评分折算，胜利时对报告的技能做成长检定。
 13. 管理员可以复活已结束房间，系统写入复活系统消息。
 
@@ -110,11 +110,11 @@ LLM-COC 是一个房间制 COC7 在线跑团服务。核心用户是玩家和管
 Agent 管线负责把玩家行动转成规则裁定、状态变化和叙事输出：
 
 1. ChatStream 或 KPTurn 构造 `GameContext`，启动一个周期。玩家回应周期带当前输入、多人待处理行动和 KP 上一次的提问；KP 主动周期（开场、房主继续、上下文总结后续跑）不带玩家输入，改带 `KPFloor`（`opening` / `host_continue` / `resume`）。
-2. Director 读取剧本、当前状态和玩家行动（KP 主动周期读取 `<kp_floor>`），输出 JSON 工具调用数组。
+2. Director 读取剧本、当前状态和玩家行动（KP 主动周期读取 `<kp_floor>`），通过原生工具调用主持对局。
 3. 后端按工具注册表执行工具，工具结果作为下一轮输入返回给 Director。每轮结束后，本轮产生的玩家可见内容立刻发布为消息并保存转录检查点，不必等周期结束。
 4. Lawyer 只负责查 COC 规则、法术和怪物资料，并可使用规则缓存。
-5. NPC 由 Director 直接扮演：Director 按 NPC 的人设和所知决定其行动与台词，经 `write` 交给 Writer 写成正文；临时 NPC 的卡片和状态由 Director 的工具维护。
-6. Writer 看到 Director 在发布这一轮时的完整消息链（含此前已完成 write 的正文），再收到一条按 direction 续写的指令，生成玩家可见正文；Writer 没有独立历史。
+5. Director 按 NPC 的人设和所知直接扮演 NPC，维护临时 NPC 的卡片和状态。普通对话通常用 `ask_players` 一句交还发言权，不额外生成正文。
+6. 值得展开的场面由 Director 先完成结算，再调用 `begin_scene`，可附配图请求，只可与 `hint` 同批。下一轮沿用同一模型、工具和消息链，仅 `<scene>…</scene>` 内的正文可流给玩家；不支持流式工具调用时直接发布定稿。正文与同轮工具回执一起进入主持记录，不再单独请求 Writer。
 7. Director 调用 `ask_players` 或 `end_game` 后，周期结束。`ask_players` 把发言权交给被点名的调查员，周期因其他原因被强制结束时发言权回到 KP 并记录原因。服务端据此更新 `Spotlight` 后才广播 `spotlight` 与 `floor_end`。
 8. 防循环：同一批工具调用在最近 10 轮内重复出现，第 3 次给 KP 追加提醒，第 5 次中止周期；只读调用的重复结果走缓存，跨轮的重复结算会被去重。
 9. 上下文压缩只有一级：LLM 总结。历史单元原样累积，周期开始前或周期中途上下文逼近窗口时，把较早的拍总结成最前面的一个摘要单元。切点只落在拍的边界上，当前周期的内容永远不被总结；周期中途总结完会继续同一个周期。
@@ -124,9 +124,10 @@ Agent 管线负责把玩家行动转成规则裁定、状态变化和叙事输�
 
 - LLM API 推送给后端的是模型输出或工具调用 JSON。
 - 后端给前端推送的实时进展是房间 WebSocket 事件，命令接口只返回 202。
-- Writer 叙事正文和 KP 直接回复在前端用不同样式展示。
+- 叙事正文和 KP 直接回复在前端仍用不同样式展示。
+- 启动时清除旧 `writer`、`writer_nsfw` 配置，保留历史消息、转录、管理员指令与统计。升级前如需回滚应备份配置。未启用 Chore 时，人物卡生成、取名和立绘描述改用普通 Director。
 
-主要实现位于 `internal/services/agent/orchestrator.go`、`internal/services/agent/actions.go`、`internal/services/agent/director.go`、`internal/services/agent/writer.go`、`internal/services/agent/lawyer.go` 和 `internal/services/agent/npc.go`（NPC 建卡、销毁和状态辅助）。
+主要实现位于 `internal/services/agent/orchestrator.go`、`internal/services/agent/actions.go`、`internal/services/agent/director.go`、`internal/services/agent/director_scene.go`、`internal/services/agent/lawyer.go` 和 `internal/services/agent/npc.go`（NPC 建卡、销毁和状态辅助）。
 
 ## 商城与经济流程
 

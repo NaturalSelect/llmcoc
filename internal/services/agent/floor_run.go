@@ -31,21 +31,20 @@ type floorRun struct {
 	progress  func(string)
 
 	// 以下状态由工具执行器/批次策略通过指针读写，生命周期是整个周期。
-	outbox      []Output
-	events      []models.GameEvent // 本轮尚未发布的工具事件
-	kpStreak    int
-	ask         *AskResult
-	roundClosed bool
-	combat      *models.CombatState
-	chase       *models.ChaseState
-	published   int
-	ended       bool
-	contextFull bool
-	idleRounds  int // 自上次产生任何消息以来的轮数
-	beatRounds  int // 自上一条 kp/ask 消息以来的轮数
-	beatStart   time.Time
-	// proseSeen 是已经投递给 Director（或已随回填进入历史）的最大 writer 消息 id；初值取 transcript 里的水位。
-	proseSeen uint
+	outbox         []Output
+	events         []models.GameEvent // 本轮尚未发布的工具事件
+	kpStreak       int
+	ask            *AskResult
+	roundClosed    bool
+	combat         *models.CombatState
+	chase          *models.ChaseState
+	published      int
+	ended          bool
+	contextFull    bool
+	idleRounds     int // 自上次产生任何消息以来的轮数
+	beatRounds     int // 自上一条 kp/ask 消息以来的轮数
+	beatStart      time.Time
+	scenePublished bool
 }
 
 func newFloorRun(ctx context.Context, gctx *GameContext, cm *ContextManager, floor int, summarize summarizeFunc, progress func(string)) *floorRun {
@@ -74,6 +73,9 @@ func (f *floorRun) afterCall(usage llm.Usage, msgs []llm.ChatMessage) []llm.Chat
 	// NOTE: end_game 在分发中执行，末尾的 assistant 此时还没有配齐工具回执。
 	if archive := f.cm.opts.Archive; archive != nil {
 		archive.prefix = msgs[: len(msgs)-1 : len(msgs)-1]
+		if f.scenePublished {
+			archive.prefix = append(archive.prefix, llm.ChatMessage{Role: "assistant", Content: msgs[len(msgs)-1].Content})
+		}
 	}
 	out, full := f.cm.observe(usage, msgs)
 	f.contextFull = full
@@ -93,8 +95,13 @@ func (f *floorRun) afterDispatch(round int, calls []llm.ToolCall, msgs []llm.Cha
 		if err := f.publishEvents(round); err != nil {
 			return nil, err
 		}
-		f.idleRounds++
+		if f.scenePublished {
+			f.cm.Checkpoint(f.gctx.Session.TurnRound, msgs)
+		} else {
+			f.idleRounds++
+		}
 	}
+	f.scenePublished = false
 
 	var out []llm.ChatMessage
 	next, err := f.guard.afterDispatch(round, calls, msgs, rejected)
@@ -127,36 +134,11 @@ func (f *floorRun) afterDispatch(round int, calls []llm.ToolCall, msgs []llm.Cha
 	return out, nil
 }
 
-// takeNotice 取走消息表里新写完的 writer，渲染成一条提醒并推进投递进度；没有新的返回 nil。
-// 只取连续的已完成前缀：排在 pending 之后的 writer 即使已经写完也要等前面的，顺序和水位才一致。
-func (f *floorRun) takeNotice() []llm.ChatMessage {
-	ns := loadFinishedWriters(f.gctx.Session.ID, f.proseSeen, 0)
-	if len(ns) == 0 {
-		return nil
-	}
-	for _, n := range ns {
-		f.proseSeen = max(f.proseSeen, n.MessageID)
-	}
-	return []llm.ChatMessage{renderWriterNotice(ns)}
-}
-
-// injectNotice 接到 toolLoopOptions.injectBeforeCall：每次调用 LLM 之前把写完的正文追加进历史。
-// 追加之后 afterCall 才会 observe，所以提醒会进入用量估算和随后的 Checkpoint 单元。
-func (f *floorRun) injectNotice(_ int, msgs []llm.ChatMessage) []llm.ChatMessage {
-	notice := f.takeNotice()
-	if notice == nil {
-		return nil
-	}
-	return append(msgs, notice...)
-}
-
-// NOTE: 只发布显式调用的消息，同轮按 writer、kp、ask 排序，同类保持调用顺序。
+// NOTE: 先发旁白和密讯，最后才交出发言权。
 func (f *floorRun) flush(round int, msgs []llm.ChatMessage) error {
-	var writers, kps, asks []Output
+	var kps, asks []Output
 	for _, it := range f.outbox {
 		switch it.Kind {
-		case OutputWriter:
-			writers = append(writers, it)
 		case OutputKP:
 			kps = append(kps, it)
 		case OutputAsk:
@@ -165,10 +147,7 @@ func (f *floorRun) flush(round int, msgs []llm.ChatMessage) error {
 	}
 	f.outbox = nil
 
-	items := make([]Output, 0, len(writers)+len(kps)+len(asks))
-	items = append(items, writers...)
-	items = append(items, kps...)
-	items = append(items, asks...)
+	items := append(kps, asks...)
 
 	closesBeat := false
 	if len(kps) > 0 || len(asks) > 0 {
@@ -186,12 +165,7 @@ func (f *floorRun) flush(round int, msgs []llm.ChatMessage) error {
 	}
 
 	if f.gctx.Publish != nil {
-		ro := RoundOutputs{Floor: f.floor, Round: round, Items: items, Events: f.events, WriterCtx: snapshotGameContext(*f.gctx)}
-		if len(writers) > 0 {
-			// NOTE: Writer 在 Publish 期间就会入队开跑，此时 Checkpoint 还没落库，只能在这里把消息链浅拷贝交出去。
-			ro.Director = directorChainForWriter(msgs)
-			ro.ProseSeen = f.proseSeen
-		}
+		ro := RoundOutputs{Floor: f.floor, Round: round, Items: items, Events: f.events, Snapshot: snapshotGameContext(*f.gctx)}
 		if closesBeat {
 			ro.ElapsedMs = time.Since(f.beatStart).Milliseconds()
 			ro.Steps = f.beatRounds
@@ -224,7 +198,7 @@ func (f *floorRun) publishEvents(round int) error {
 	if f.gctx.Publish == nil {
 		return nil
 	}
-	ro := RoundOutputs{Floor: f.floor, Round: round, Events: events, WriterCtx: snapshotGameContext(*f.gctx)}
+	ro := RoundOutputs{Floor: f.floor, Round: round, Events: events, Snapshot: snapshotGameContext(*f.gctx)}
 	if err := f.gctx.Publish(ro); err != nil {
 		return fmt.Errorf("publish round events: %w", err)
 	}
@@ -236,8 +210,7 @@ func NextDirectorFloor(sessionID uint) int {
 	return LoadContext(sessionID, "director", nil, ContextOptions{}).NextFloor()
 }
 
-// snapshotGameContext 返回供 Writer/Painter 异步读取的 GameContext 拷贝：Players 切片单独拷贝，
-// 回调置空——Director 继续原地修改原 gctx 时不会与异步读取产生数据竞争。
+// NOTE: 配图异步执行，不得读到主持后续修改的玩家状态或调用发布回调。
 func snapshotGameContext(g GameContext) GameContext {
 	g.Session.Players = append([]models.SessionPlayer(nil), g.Session.Players...)
 	g.Session.KPHint = ""
@@ -248,6 +221,7 @@ func snapshotGameContext(g GameContext) GameContext {
 	}
 	g.Progress = nil
 	g.Publish = nil
+	g.SceneToken, g.SceneReset, g.pendingScene = nil, nil, nil
 	g.RecordClassifierLog = nil
 	return g
 }
@@ -296,9 +270,7 @@ func run(ctx context.Context, gctx GameContext) (RunOutput, error) {
 	fr := newFloorRun(ctx, &gctx, cm, floor, summarize, emitProgress)
 	fr.combat = gctx.Session.CombatState.Data
 	fr.chase = gctx.Session.ChaseState.Data
-	fr.proseSeen = cm.WriterSeen()
-	// NOTE: 上个周期结束后才写完的正文放在 opening 之前，Director 先读到玩家读到了什么，再看这一拍的状态。
-	opening := append(fr.takeNotice(), buildKPTurnOpening(gctx, floor, tempNPCs, balanceRules, fr.combat, fr.chase)...)
+	opening := append(cm.legacyProseNotice(), buildKPTurnOpening(gctx, floor, tempNPCs, balanceRules, fr.combat, fr.chase)...)
 	kpMsgs := cm.Build(opening...)
 
 	st := directorDispatchState{
@@ -331,7 +303,7 @@ func run(ctx context.Context, gctx GameContext) (RunOutput, error) {
 		afterCall:        fr.afterCall,
 		afterDispatch:    fr.afterDispatch,
 		renderResult:     renderDirectorToolResult,
-		injectBeforeCall: fr.injectNotice,
+		callRound:        fr.callRound,
 		beforeRound: func(r int) {
 			round = r
 			debugf("KP", "session=%d floor=%d round=%d — calling LLM", sid, floor, r)

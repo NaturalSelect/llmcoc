@@ -521,7 +521,7 @@ func renderCompanionMessageLine(m models.Message, selfID uint) string {
 	case isPlayerMessage(m):
 		body = xmlEscape(strings.TrimSpace(m.Content))
 	case m.Kind == models.MessageKindWriter:
-		// NOTE: Writer 正文里的配图占位对看不到图的 AI 只是噪音。
+		// NOTE: 正文里的配图占位对看不到图的 AI 只是噪音。
 		body = strings.TrimSpace(companionImageRefPattern.ReplaceAllString(m.Content, ""))
 	default:
 		body = strings.TrimSpace(m.Content)

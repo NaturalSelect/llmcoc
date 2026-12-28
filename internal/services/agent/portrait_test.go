@@ -1,5 +1,5 @@
-// NOTE: portrait_test.go 验证立绘生成：Writer 收到外貌和已装备物品、Painter 按竖版出图、
-// 扩散模式先过 translator、Writer 失败时不调用 Painter、始终按全年龄渲染。禁止真实网络与真实 LLM。
+// NOTE: portrait_test.go 验证立绘生成：Chore 收到外貌和已装备物品、Painter 按竖版出图、
+// 扩散模式先过 translator、Chore 失败时不调用 Painter、始终按全年龄渲染。禁止真实网络与真实 LLM。
 package agent
 
 import (
@@ -27,12 +27,12 @@ func portraitTestCard() *models.CharacterCard {
 	}
 }
 
-func TestGeneratePortraitWith_WriterThenPainterPortrait(t *testing.T) {
-	writer := &chatFakeProvider{chatResponses: []string{"黑色短发的瘦削女性，身穿深灰色风衣。"}}
+func TestGeneratePortraitWith_ChoreThenPainterPortrait(t *testing.T) {
+	chore := &chatFakeProvider{chatResponses: []string{"黑色短发的瘦削女性，身穿深灰色风衣。"}}
 	painter := &recordingImageProvider{}
 
 	dataURL, err := generatePortraitWith(context.Background(),
-		newWriterTestHandle(writer),
+		newChoreTestHandle(chore),
 		newPainterTestHandle(models.AgentRolePainterHQ, painter, true, false),
 		agentHandle{}, portraitTestCard())
 	if err != nil {
@@ -42,24 +42,24 @@ func TestGeneratePortraitWith_WriterThenPainterPortrait(t *testing.T) {
 		t.Errorf("dataURL = %q", dataURL)
 	}
 
-	if len(writer.chatMessages) != 1 {
-		t.Fatalf("writer calls = %d, want 1", len(writer.chatMessages))
+	if len(chore.chatMessages) != 1 {
+		t.Fatalf("chore calls = %d, want 1", len(chore.chatMessages))
 	}
-	msgs := writer.chatMessages[0]
+	msgs := chore.chatMessages[0]
 	if !strings.Contains(msgs[1].Content, "黑色短发，灰蓝色眼睛，身形瘦削") {
-		t.Errorf("writer user prompt misses appearance: %q", msgs[1].Content)
+		t.Errorf("chore user prompt misses appearance: %q", msgs[1].Content)
 	}
 	if !strings.Contains(msgs[1].Content, "风衣") {
-		t.Errorf("writer user prompt misses equipped item: %q", msgs[1].Content)
+		t.Errorf("chore user prompt misses equipped item: %q", msgs[1].Content)
 	}
 	if strings.Contains(msgs[1].Content, "左轮手枪") {
-		t.Errorf("writer user prompt must not include unequipped items: %q", msgs[1].Content)
+		t.Errorf("chore user prompt must not include unequipped items: %q", msgs[1].Content)
 	}
 	if !strings.Contains(msgs[0].Content, nsfwAppearancePolicyOff) {
-		t.Errorf("writer system prompt must render the all-ages appearance policy")
+		t.Errorf("chore system prompt must render the all-ages appearance policy")
 	}
-	if got := writer.chatKeys[0]; got != portraitCacheSession+":painter" {
-		t.Errorf("writer cache key = %q", got)
+	if got := chore.chatKeys[0]; got != portraitCacheSession+":painter" {
+		t.Errorf("chore cache key = %q", got)
 	}
 
 	if painter.calls != 1 {
@@ -76,12 +76,12 @@ func TestGeneratePortraitWith_WriterThenPainterPortrait(t *testing.T) {
 }
 
 func TestGeneratePortraitWith_DiffusionModeTranslatesWithAllAgesNegative(t *testing.T) {
-	writer := &chatFakeProvider{chatResponses: []string{"黑色短发的瘦削女性，身穿深灰色风衣。"}}
+	chore := &chatFakeProvider{chatResponses: []string{"黑色短发的瘦削女性，身穿深灰色风衣。"}}
 	translatorProv := &chatFakeProvider{chatResponses: []string{"1girl, black hair, grey coat, full body"}}
 	painter := &recordingImageProvider{}
 
 	_, err := generatePortraitWith(context.Background(),
-		newWriterTestHandle(writer),
+		newChoreTestHandle(chore),
 		newPainterTestHandle(models.AgentRolePainterHQ, painter, true, true),
 		newDiffusionTranslatorHandle(translatorProv), portraitTestCard())
 	if err != nil {
@@ -104,11 +104,11 @@ func TestGeneratePortraitWith_DiffusionModeTranslatesWithAllAgesNegative(t *test
 }
 
 func TestGeneratePortraitWith_DiffusionModeNeedsTranslator(t *testing.T) {
-	writer := &chatFakeProvider{chatResponses: []string{"描述"}}
+	chore := &chatFakeProvider{chatResponses: []string{"描述"}}
 	painter := &recordingImageProvider{}
 
 	_, err := generatePortraitWith(context.Background(),
-		newWriterTestHandle(writer),
+		newChoreTestHandle(chore),
 		newPainterTestHandle(models.AgentRolePainterHQ, painter, true, true),
 		agentHandle{}, portraitTestCard())
 	if err == nil || !strings.Contains(err.Error(), string(models.AgentRoleDiffusionTranslator)) {
@@ -119,20 +119,20 @@ func TestGeneratePortraitWith_DiffusionModeNeedsTranslator(t *testing.T) {
 	}
 }
 
-func TestGeneratePortraitWith_WriterFailureSkipsPainter(t *testing.T) {
+func TestGeneratePortraitWith_ChoreFailureSkipsPainter(t *testing.T) {
 	cases := map[string]*chatFakeProvider{
-		"error": {chatErr: errors.New("writer down")},
+		"error": {chatErr: errors.New("chore down")},
 		"empty": {chatResponses: []string{"   "}},
 	}
-	for name, writer := range cases {
+	for name, chore := range cases {
 		t.Run(name, func(t *testing.T) {
 			painter := &recordingImageProvider{}
 			_, err := generatePortraitWith(context.Background(),
-				newWriterTestHandle(writer),
+				newChoreTestHandle(chore),
 				newPainterTestHandle(models.AgentRolePainterHQ, painter, true, false),
 				agentHandle{}, portraitTestCard())
 			if err == nil {
-				t.Fatal("want error when the writer fails")
+				t.Fatal("want error when the chore fails")
 			}
 			if painter.calls != 0 {
 				t.Errorf("GenerateImage calls = %d, want 0", painter.calls)
@@ -141,10 +141,10 @@ func TestGeneratePortraitWith_WriterFailureSkipsPainter(t *testing.T) {
 	}
 }
 
-func TestGeneratePortraitWith_PainterWithoutImageSupportSkipsWriter(t *testing.T) {
-	writer := &chatFakeProvider{chatResponses: []string{"描述"}}
+func TestGeneratePortraitWith_PainterWithoutImageSupportSkipsChore(t *testing.T) {
+	chore := &chatFakeProvider{chatResponses: []string{"描述"}}
 	_, err := generatePortraitWith(context.Background(),
-		newWriterTestHandle(writer),
+		newChoreTestHandle(chore),
 		newPainterTestHandle(models.AgentRolePainterHQ, &chatFakeProvider{}, true, false),
 		agentHandle{}, portraitTestCard())
 	if err == nil {
@@ -153,8 +153,8 @@ func TestGeneratePortraitWith_PainterWithoutImageSupportSkipsWriter(t *testing.T
 	if !strings.Contains(err.Error(), string(models.AgentRolePainterHQ)) {
 		t.Errorf("err = %v, want error naming painter_hq", err)
 	}
-	if len(writer.chatKeys) != 0 {
-		t.Errorf("writer must not be called when the painter cannot run, got %v", writer.chatKeys)
+	if len(chore.chatKeys) != 0 {
+		t.Errorf("chore must not be called when the painter cannot run, got %v", chore.chatKeys)
 	}
 }
 
@@ -184,9 +184,9 @@ func TestGeneratePortrait_DoesNotFallBackToPainter(t *testing.T) {
 			if err := db.Create(&prov).Error; err != nil {
 				t.Fatalf("create provider: %v", err)
 			}
-			// NOTE: writer 和 painter 都启用，painter_hq 缺失或被禁用，立绘仍必须失败。
+			// NOTE: chore 和 painter 都启用，painter_hq 缺失或被禁用，立绘仍必须失败。
 			rows := []models.AgentConfig{
-				{Role: models.AgentRoleWriter, ProviderConfigID: &prov.ID, ModelName: "m", IsActive: true},
+				{Role: models.AgentRoleChore, ProviderConfigID: &prov.ID, ModelName: "m", IsActive: true},
 				{Role: models.AgentRolePainter, ProviderConfigID: &prov.ID, ModelName: "m", IsActive: true},
 			}
 			if name == "disabled" {

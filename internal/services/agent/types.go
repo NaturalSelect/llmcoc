@@ -5,7 +5,6 @@ import (
 	"sort"
 
 	"github.com/llmcoc/server/internal/models"
-	"github.com/llmcoc/server/internal/services/llm"
 )
 
 // sortedIntMapKeys 返回map[string]int的key按字典序排序后的切片。渲染进prompt/head的内容
@@ -33,7 +32,10 @@ type GameContext struct {
 	Progress func(string)
 	// Publish 由handler注入:Director 每一轮产生玩家可见消息后同步调用,handler 负责落库并广播;
 	// 返回 err 时本周期以 StopError 结束。nil 时输出只计数、不外发(测试用)。
-	Publish func(RoundOutputs) error
+	Publish      func(RoundOutputs) error
+	SceneToken   func(string)
+	SceneReset   func()
+	pendingScene *Output
 	// KPFloor 非空表示本周期由KP主动发起而不是玩家回应触发:opening(开场)/host_continue(房主
 	// 要求KP继续)/resume(上下文已满,总结后续跑)。为空表示由玩家回应触发。
 	KPFloor string
@@ -43,7 +45,7 @@ type GameContext struct {
 	AskedQuestion string
 	// SkippedNames 只在host_continue时填充:被点名但没有回应、本段被跳过的调查员名。
 	SkippedNames []string
-	// DirectorRole 是本周期实际执行的 Director 角色，由 run() 在 NSFW 分类之后写入，随 snapshotGameContext 带给 Writer；空值按 director。
+	// NOTE: 同一周期的主持、叙事和归档共用路由选定的角色。
 	DirectorRole models.AgentRole
 	// RecordClassifierLog 由handler注入:NSFW路由每次真正调用分类器后同步调用,handler 负责落库并推给管理员;
 	// 记录交出去之后不能再被修改。nil 时不记录(测试用)。
@@ -78,25 +80,25 @@ type PlayerAction struct {
 type ToolCallType string
 
 const (
-	ToolCheckRule              ToolCallType = "check_rule"                // 查阅规则书
-	ToolRollDice               ToolCallType = "roll_dice"                 // 骰子检定
-	ToolCreateNPC              ToolCallType = "create_npc"                // 创建临时NPC
-	ToolGenerateNPCName        ToolCallType = "generate_npc_name"         // NOTE: 随机生成NPC姓名
-	ToolDestroyNPC             ToolCallType = "destroy_npc"               // 销毁临时NPC
-	ToolUpdateCharacters       ToolCallType = "update_characters"         // 更新角色状态
-	ToolManageInventory        ToolCallType = "manage_inventory"          // 角色物品增删
-	ToolRecordMonster          ToolCallType = "record_monster"            // 记录已见神话存在
-	ToolManageSpell            ToolCallType = "manage_spell"              // 管理已掌握法术
-	ToolManageRelation         ToolCallType = "manage_relation"           // 管理社会关系
-	ToolEndGame                ToolCallType = "end_game"                  // 结束游戏
-	ToolManageMadness          ToolCallType = "manage_madness"            // 管理疯狂状态
-	ToolRealityCheck           ToolCallType = "reality_check"             // NOTE: 对潜伏疯狂期调查员执行COC7现实检定
-	ToolWrite                  ToolCallType = "write"                     // 生成叙事段落
-	ToolAdvanceTime            ToolCallType = "advance_time"              // 推进游戏内时间
-	ToolQueryClues             ToolCallType = "query_clues"               // 查询剧本线索
-	ToolRevealClue             ToolCallType = "reveal_clue"               // NOTE: 将已向调查员公开的线索同步登记到全队线索板
-	ToolQueryCharacter         ToolCallType = "query_character"           // 查询调查员完整人物卡
-	ToolQueryRelationHistory   ToolCallType = "query_relation_history"    // NOTE: 私人日记不能进入 Writer 的历史副本。
+	ToolCheckRule              ToolCallType = "check_rule"        // 查阅规则书
+	ToolRollDice               ToolCallType = "roll_dice"         // 骰子检定
+	ToolCreateNPC              ToolCallType = "create_npc"        // 创建临时NPC
+	ToolGenerateNPCName        ToolCallType = "generate_npc_name" // NOTE: 随机生成NPC姓名
+	ToolDestroyNPC             ToolCallType = "destroy_npc"       // 销毁临时NPC
+	ToolUpdateCharacters       ToolCallType = "update_characters" // 更新角色状态
+	ToolManageInventory        ToolCallType = "manage_inventory"  // 角色物品增删
+	ToolRecordMonster          ToolCallType = "record_monster"    // 记录已见神话存在
+	ToolManageSpell            ToolCallType = "manage_spell"      // 管理已掌握法术
+	ToolManageRelation         ToolCallType = "manage_relation"   // 管理社会关系
+	ToolEndGame                ToolCallType = "end_game"          // 结束游戏
+	ToolManageMadness          ToolCallType = "manage_madness"    // 管理疯狂状态
+	ToolRealityCheck           ToolCallType = "reality_check"     // NOTE: 对潜伏疯狂期调查员执行COC7现实检定
+	ToolBeginScene             ToolCallType = "begin_scene"
+	ToolAdvanceTime            ToolCallType = "advance_time"    // 推进游戏内时间
+	ToolQueryClues             ToolCallType = "query_clues"     // 查询剧本线索
+	ToolRevealClue             ToolCallType = "reveal_clue"     // NOTE: 将已向调查员公开的线索同步登记到全队线索板
+	ToolQueryCharacter         ToolCallType = "query_character" // 查询调查员完整人物卡
+	ToolQueryRelationHistory   ToolCallType = "query_relation_history"
 	ToolQueryNPCCard           ToolCallType = "query_npc_card"            // 查询NPC完整角色卡
 	ToolGrepStory              ToolCallType = "grep_story"                // 在模组故事原文里按正则搜索
 	ToolReadStory              ToolCallType = "read_story"                // 按行号读取模组故事原文
@@ -141,40 +143,40 @@ type ToolCall struct {
 	Reason          string                 `json:"reason"`           // reality_check: 触发现实检定的疑点简述(可选)
 	Source          string                 `json:"source"`           // reveal_clue: 线索来源(地点/NPC/物件)
 	ClueID          string                 `json:"clue_id,omitempty"`
-	Operate         string                 `json:"operate"`          // 通用操作: add/remove(manage_inventory 另有 update; update_clock 为 advance/set/remove)
-	ClockName       string                 `json:"clock_name"`       // update_clock: 时钟/机制名称
-	ClockDelta      *int                   `json:"delta"`            // update_clock(advance): 推进/回退格数(省略默认+1)
-	ClockValue      *int                   `json:"value"`            // update_clock(set): 直接设定的当前格数
-	ClockMax        int                    `json:"max"`              // update_clock: 最大格数(1-20,新建省略时优先按模组mechanics推断或6)
-	ClockStage      string                 `json:"stage"`            // update_clock: 当前阶段标签(可选)
-	ClockVisible    *bool                  `json:"visible"`          // update_clock: 是否对调查员公开(新建默认true,更新省略保持不变)
-	ClockDesc       string                 `json:"description"`      // update_clock: 时钟简短说明(可选)
-	Item            string                 `json:"item"`             // manage_inventory: 旧版整串物品(如 "绷带(x3)"),仅在 item_name 为空时按旧格式解析
-	ItemName        string                 `json:"item_name"`        // manage_inventory: 物品基础名称
-	ItemDesc        string                 `json:"item_desc"`        // manage_inventory: 物品状态描述(add/update 时写入,remove 时用于区分同名物品)
-	ItemCount       int                    `json:"item_count"`       // manage_inventory: 物品数量(省略或0均视为1)
-	ItemType        models.ItemType        `json:"item_type"`        // manage_inventory: 物品类型(省略时 add 为 misc,update 不改类型)
-	ItemEquipped    *bool                  `json:"item_equipped"`    // manage_inventory: 是否装备在身上(add 省略为未装备,update 省略不改)
-	Monster         string                 `json:"monster"`          // record_monster: 神话存在名称
-	Spell           string                 `json:"spell"`            // manage_spell: 法术名称
-	Relation        *models.SocialRelation `json:"relation"`         // manage_relation: 社会关系条目
-	IsBystander     bool                   `json:"is_bystander"`     // manage_madness trigger: 是否有旁观者在场(仅决定症状表,不代表疯狂类型)
-	MadnessType     string                 `json:"madness_type"`     // manage_madness trigger: 疯狂类型 temporary/indefinite/permanent,由Director按规则判定
-	Direction       string                 `json:"direction"`        // write: 叙事方向(供Writer参考)
-	GameTime        string                 `json:"game_time"`        // advance_time: 推进后的绝对时间(YYYY-MM-DDTHH:MM)
-	TimeReason      string                 `json:"time_reason"`      // advance_time: 原因(如"睡觉"/"吃饭")
-	Keyword         string                 `json:"keyword"`          // query_clues: 已废弃(保留仅为兼容旧输出)
-	SessionMemory   string                 `json:"session_memory"`   // update_session_memory: 会话记忆内容(整体覆盖,非追加)
-	NewLocation     string                 `json:"new_location"`     // update_location/update_npc_location: 新位置名称
+	Operate         string                 `json:"operate"`       // 通用操作: add/remove(manage_inventory 另有 update; update_clock 为 advance/set/remove)
+	ClockName       string                 `json:"clock_name"`    // update_clock: 时钟/机制名称
+	ClockDelta      *int                   `json:"delta"`         // update_clock(advance): 推进/回退格数(省略默认+1)
+	ClockValue      *int                   `json:"value"`         // update_clock(set): 直接设定的当前格数
+	ClockMax        int                    `json:"max"`           // update_clock: 最大格数(1-20,新建省略时优先按模组mechanics推断或6)
+	ClockStage      string                 `json:"stage"`         // update_clock: 当前阶段标签(可选)
+	ClockVisible    *bool                  `json:"visible"`       // update_clock: 是否对调查员公开(新建默认true,更新省略保持不变)
+	ClockDesc       string                 `json:"description"`   // update_clock: 时钟简短说明(可选)
+	Item            string                 `json:"item"`          // manage_inventory: 旧版整串物品(如 "绷带(x3)"),仅在 item_name 为空时按旧格式解析
+	ItemName        string                 `json:"item_name"`     // manage_inventory: 物品基础名称
+	ItemDesc        string                 `json:"item_desc"`     // manage_inventory: 物品状态描述(add/update 时写入,remove 时用于区分同名物品)
+	ItemCount       int                    `json:"item_count"`    // manage_inventory: 物品数量(省略或0均视为1)
+	ItemType        models.ItemType        `json:"item_type"`     // manage_inventory: 物品类型(省略时 add 为 misc,update 不改类型)
+	ItemEquipped    *bool                  `json:"item_equipped"` // manage_inventory: 是否装备在身上(add 省略为未装备,update 省略不改)
+	Monster         string                 `json:"monster"`       // record_monster: 神话存在名称
+	Spell           string                 `json:"spell"`         // manage_spell: 法术名称
+	Relation        *models.SocialRelation `json:"relation"`      // manage_relation: 社会关系条目
+	IsBystander     bool                   `json:"is_bystander"`  // manage_madness trigger: 是否有旁观者在场(仅决定症状表,不代表疯狂类型)
+	MadnessType     string                 `json:"madness_type"`  // manage_madness trigger: 疯狂类型 temporary/indefinite/permanent,由Director按规则判定
+	Illustrations   []ImagePromptRequest   `json:"illustrations"`
+	GameTime        string                 `json:"game_time"`      // advance_time: 推进后的绝对时间(YYYY-MM-DDTHH:MM)
+	TimeReason      string                 `json:"time_reason"`    // advance_time: 原因(如"睡觉"/"吃饭")
+	Keyword         string                 `json:"keyword"`        // query_clues: 已废弃(保留仅为兼容旧输出)
+	SessionMemory   string                 `json:"session_memory"` // update_session_memory: 会话记忆内容(整体覆盖,非追加)
+	NewLocation     string                 `json:"new_location"`   // update_location/update_npc_location: 新位置名称
 	SceneID         string                 `json:"scene_id,omitempty"`
 	OverrideReason  string                 `json:"override_reason,omitempty"`
-	ArmorValue      int                    `json:"armor_value"`      // update_armor: 新护甲值(0=无护甲)
-	Hint            string                 `json:"hint"`             // hit: KP当前场景高密度提示
-	NSFW            bool                   `json:"nsfw"`             // write: 该段描写是否含色情/性描写内容(必填),仅在房间NSFW开关开启时生效
-	Options         []string               `json:"options"`          // ask_players: 玩家询问时才给的推荐行动(可选,0-2条)
-	Reply           string                 `json:"reply"`            // narrate 必填，end_game 可选的公开结束语
-	EndingName      string                 `json:"ending_name"`      // end_game: 触发的结局名称(可选,与<endings>中名称一致,用于结算SAN奖惩)
-	EndSummary      string                 `json:"end_summary"`      // end_game: 结局总结(必填,需说明触发的具体结局及Trigger满足情况)
+	ArmorValue      int                    `json:"armor_value"` // update_armor: 新护甲值(0=无护甲)
+	Hint            string                 `json:"hint"`        // hit: KP当前场景高密度提示
+	NSFW            bool                   `json:"nsfw"`        // NOTE: 仅在房间开启 NSFW 时生效。
+	Options         []string               `json:"options"`     // ask_players: 玩家询问时才给的推荐行动(可选,0-2条)
+	Reply           string                 `json:"reply"`       // narrate 必填，end_game 可选的公开结束语
+	EndingName      string                 `json:"ending_name"` // end_game: 触发的结局名称(可选,与<endings>中名称一致,用于结算SAN奖惩)
+	EndSummary      string                 `json:"end_summary"` // end_game: 结局总结(必填,需说明触发的具体结局及Trigger满足情况)
 	// NOTE: Win 使用指针以区分 false（失败）与缺失/null（未填写）。
 	// Director 必须显式填写 true 或 false；缺失时 endGameAction.Execute 拒绝并返回错误。
 	Win        *bool              `json:"win"`        // end_game: 是否胜利(必填,true=胜/false=败)
@@ -212,45 +214,27 @@ type ToolResult struct {
 	Events []models.GameEvent `json:"-"` // 玩家可见的结算事件,不回传给 Director
 }
 
-// NOTE: ImagePromptRequest carries the Writer's final visual prompt (from its paint tool call) and optional
-// display options (e.g. aspect); the queued shape Painter/handler consume later.
 type ImagePromptRequest struct {
 	Prompt string `json:"prompt"`
 	Aspect string `json:"aspect"` // 画面方向 landscape|portrait|square(可选,默认square)
-	NSFW   bool   `json:"nsfw"`   // Writer 标记该画面含NSFW内容,决定路由到 painter_nsfw
-}
-
-// WriterState 保存Writer本次调用生成的白字描述。
-type WriterState struct {
-	Buffer string // 本次生成的白字描述
-}
-
-// WriterRequest 是一次 Writer 调用的全部输入。Writer 没有独立历史，它看到的上下文就是 Director 在发布这一轮时的消息链快照。
-type WriterRequest struct {
-	Direction string
-	NSFW      bool // 已经过房间开关过滤
-	CallID    string
-	Director  []llm.ChatMessage // 为空时 Writer 只带 system 和指令
-	// MessageID 是这条 writer 消息的 id，ProseAfter 是发布时 Director 快照里已投递到的最大 writer id：
-	// id 落在 (ProseAfter, MessageID) 之间、已写完的 writer 正文不在快照里，Writer 视图要补上，不然看不到前一条写了什么。
-	MessageID  uint
-	ProseAfter uint
+	NSFW   bool   `json:"nsfw"`
 }
 
 // OutputKind 区分一次工具调用产生的玩家可见消息种类。
 type OutputKind string
 
 const (
-	OutputWriter OutputKind = "writer" // write:交给 Writer 展开成白字正文
-	OutputKP     OutputKind = "kp"     // narrate/end_game:KP 的回复
-	OutputAsk    OutputKind = "ask"    // ask_players:点名并交出发言权
+	OutputScene OutputKind = "scene"
+	OutputKP    OutputKind = "kp"  // narrate/end_game:KP 的回复
+	OutputAsk   OutputKind = "ask" // ask_players:点名并交出发言权
 )
 
 // Output 是一次产生玩家可见消息的工具调用的结果,一个 Output 对应一条消息。
 type Output struct {
 	Kind          OutputKind
-	Text          string     // writer: direction(交给Writer,不是正文); kp: reply或结束语或密讯; ask: question
-	NSFW          bool       // writer 单独标记
+	Text          string
+	NSFW          bool
+	Illustrations []ImagePromptRequest
 	Options       []string   // ask: 玩家询问时才给的推荐行动
 	TimePoint     string     // kp/ask: 发布时的游戏内时间
 	Ask           *AskResult // ask
@@ -261,8 +245,7 @@ type Output struct {
 	CallID        string
 }
 
-// RoundOutputs 是 Director 一轮工具调用产生的全部消息,按 writer → kp → ask 排好序
-// (同类保持调用顺序)。handler 在 Publish 里同步落库并广播。
+// NOTE: 正文先独立发布，随后才分发同一回复的工具调用。
 type RoundOutputs struct {
 	Floor     int
 	Round     int
@@ -270,14 +253,7 @@ type RoundOutputs struct {
 	Events    []models.GameEvent // 本轮工具事件，按调用顺序；发现类事件等公开叙述后投递
 	ElapsedMs int64              // 从上一条 kp/ask 到这一条的耗时,仅本轮含 kp/ask 时有值
 	Steps     int                // 从上一条 kp/ask 到这一条经过的轮数,同上
-	// WriterCtx 是本轮结束时 GameContext 的拷贝(Session.Players 也已拷贝,Progress/Publish 置空):
-	// Writer、Painter 异步读取它,Director 继续原地修改原 gctx 时不会产生数据竞争。
-	WriterCtx GameContext
-	// Director 是本轮结束时 Director 完整消息链的只读快照，只有含 writer 的轮才有值。
-	Director []llm.ChatMessage
-	// ProseSeen 是发布这一轮时已经投递给 Director 的最大 writer 消息 id：Writer 据此补上快照里还没有的、
-	// 前面 writer 已写完的正文（见 WriterRequest.ProseAfter）。
-	ProseSeen uint
+	Snapshot  GameContext
 }
 
 // StopReason 说明一个发言权周期为什么没有以 ask_players/end_game 自然结束。
@@ -299,7 +275,7 @@ type RunOutput struct {
 	Ask               *AskResult // KP点名结果;为nil且Ended为false表示周期被强制结束(KP仍持有发言权)
 	Ended             bool       // end_game 已执行,房间结束
 	Stop              StopReason // 强制结束的原因;自然结束为空
-	DirectorElapsedMs int64      // Director工具调用循环的总耗时(毫秒),不含Writer/画图等异步阶段
+	DirectorElapsedMs int64      // Director工具调用循环的总耗时(毫秒),不含异步配图
 	DirectorSteps     int        // Director工具调用循环实际执行的轮数
 }
 

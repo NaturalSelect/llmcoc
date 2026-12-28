@@ -297,13 +297,13 @@ func (e *companionEnv) View() (agent.CompanionView, error) {
 }
 
 // Messages 返回 (afterID, beforeID) 开区间内 bot 看得到的消息，按 id 升序；limit>0 时只取最新的 limit 条。
-// 可见性与真人的 GetMessages 一致：排除 system、尚未广播的消息，密讯按接收者过滤；另外排除还在写的 writer。
+// NOTE: 密讯按接收者过滤；另外排除系统消息和还在生成的正文。
 func (e *companionEnv) Messages(afterID, beforeID uint, limit int) ([]models.Message, error) {
 	session, err := e.loadSession()
 	if err != nil {
 		return nil, err
 	}
-	held := heldMessageIDs(e.sessionID)
+	visibleSession(&session)
 
 	var visible []models.Message
 	cursor := beforeID
@@ -313,9 +313,6 @@ func (e *companionEnv) Messages(afterID, beforeID uint, limit int) ([]models.Mes
 			Where("NOT (kind = ? AND status = ?)", models.MessageKindWriter, models.MessageStatusPending)
 		if cursor > 0 {
 			q = q.Where("id < ?", cursor)
-		}
-		if len(held) > 0 {
-			q = q.Where("id NOT IN ?", held)
 		}
 		if limit <= 0 {
 			var all []models.Message

@@ -282,8 +282,8 @@ func buildHandbook(session models.GameSession, viewerID uint, isAdmin bool) hand
 	}
 
 	// NOTE: 从公开的 event 消息和当前角色位置汇总已到访地点与公开社会关系人物，绝不读取模组未触发设定。
-	var eventMsgs []models.Message
-	models.DB.Select("id", "meta").Where("session_id = ? AND kind = ?", session.ID, models.MessageKindEvent).Order("id ASC").Find(&eventMsgs)
+	eventMsgs := readPublishedMessages(session.ID, models.DB.Select("id", "meta").
+		Where("session_id = ? AND kind = ?", session.ID, models.MessageKindEvent).Order("id ASC"))
 
 	locOrder := make([]string, 0)
 	locSeen := make(map[string]bool)
@@ -297,7 +297,7 @@ func buildHandbook(session models.GameSession, viewerID uint, isAdmin bool) hand
 	}
 	relationNPCs := make([]string, 0)
 	relSeen := make(map[string]bool)
-	for _, m := range publishedMessages(session.ID, eventMsgs) {
+	for _, m := range eventMsgs {
 		if m.Meta.Data == nil {
 			continue
 		}

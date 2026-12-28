@@ -3,6 +3,7 @@
 package models
 
 import (
+	"slices"
 	"testing"
 
 	"gorm.io/driver/sqlite"
@@ -75,7 +76,7 @@ func TestSeedDefaultAgentConfigs_RemovesEvaluatorAndGrowth(t *testing.T) {
 
 func TestSeedDefaultAgentConfigs_RemovesRetiredRoles(t *testing.T) {
 	db := openSeedTestDB(t)
-	retired := []string{"npc", "npc_nsfw", "dramaturg"}
+	retired := []string{"npc", "npc_nsfw", "dramaturg", "writer", "writer_nsfw"}
 
 	for _, role := range retired {
 		if err := db.Create(&AgentConfig{Role: AgentRole(role), ModelName: "gpt-4o", IsActive: true}).Error; err != nil {
@@ -99,19 +100,19 @@ func TestSeedDefaultAgentConfigs_RemovesRetiredRoles(t *testing.T) {
 	}
 }
 
-// NOTE: 已下线角色的统计、独立转录和专用设置应被清理，其余数据原样保留，重复启动也不重新播种。
+// NOTE: NPC 和 dramaturg 的历史数据应被清理，两个 Writer 角色的统计和转录在重复启动后仍要保留。
 func TestPurgeRetiredAgentData(t *testing.T) {
 	db := openSeedTestDB(t)
 	if err := db.AutoMigrate(&LLMLatencyStat{}, &AgentTranscript{}, &AgentTranscriptTurn{}, &SiteSetting{}); err != nil {
 		t.Fatalf("auto-migrate: %v", err)
 	}
 
-	for _, role := range []string{"npc", "npc_nsfw", "dramaturg", "director", "writer"} {
+	for _, role := range []string{"npc", "npc_nsfw", "dramaturg", "director", "writer", "writer_nsfw"} {
 		if err := db.Create(&LLMLatencyStat{Role: role, Model: "gpt-4o", Method: "chat", Count: 1}).Error; err != nil {
 			t.Fatalf("seed stat %s: %v", role, err)
 		}
 	}
-	for _, key := range []string{"npc:老板", "npc:醉汉", "dramaturg", "director", "writer"} {
+	for _, key := range []string{"npc:老板", "npc:醉汉", "dramaturg", "director", "writer", "writer_nsfw"} {
 		if err := db.Create(&AgentTranscript{SessionID: 1, AgentKey: key}).Error; err != nil {
 			t.Fatalf("seed transcript %s: %v", key, err)
 		}
@@ -128,6 +129,7 @@ func TestPurgeRetiredAgentData(t *testing.T) {
 
 	for range 2 {
 		purgeRetiredAgentData()
+		seedDefaultAgentConfigs()
 		seedDefaultSiteSettings()
 	}
 
@@ -138,20 +140,21 @@ func TestPurgeRetiredAgentData(t *testing.T) {
 		t.Errorf("unrelated setting = %q, want 7", got)
 	}
 
+	want := []string{"director", "writer", "writer_nsfw"}
 	var roles []string
 	db.Model(&LLMLatencyStat{}).Order("role").Pluck("role", &roles)
-	if len(roles) != 2 || roles[0] != "director" || roles[1] != "writer" {
-		t.Errorf("remaining stat roles = %v, want [director writer]", roles)
+	if !slices.Equal(roles, want) {
+		t.Errorf("remaining stat roles = %v, want %v", roles, want)
 	}
 	var keys []string
 	db.Model(&AgentTranscript{}).Order("agent_key").Pluck("agent_key", &keys)
-	if len(keys) != 2 || keys[0] != "director" || keys[1] != "writer" {
-		t.Errorf("remaining transcript keys = %v, want [director writer]", keys)
+	if !slices.Equal(keys, want) {
+		t.Errorf("remaining transcript keys = %v, want %v", keys, want)
 	}
 	var turnKeys []string
 	db.Model(&AgentTranscriptTurn{}).Order("agent_key").Pluck("agent_key", &turnKeys)
-	if len(turnKeys) != 2 || turnKeys[0] != "director" || turnKeys[1] != "writer" {
-		t.Errorf("remaining transcript turn keys = %v, want [director writer]", turnKeys)
+	if !slices.Equal(turnKeys, want) {
+		t.Errorf("remaining transcript turn keys = %v, want %v", turnKeys, want)
 	}
 }
 
@@ -244,7 +247,7 @@ func TestSeedDefaultAgentConfigs_SeedsChoreInactive(t *testing.T) {
 		t.Fatalf("chore row not seeded: %v", err)
 	}
 	if cfg.IsActive {
-		t.Error("chore should be inactive by default so character generation and other chores keep using the Writer's model until an admin binds one")
+		t.Error("chore should be inactive by default so character generation and other chores use the normal Director's model until an admin binds one")
 	}
 }
 

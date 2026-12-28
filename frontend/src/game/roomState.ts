@@ -336,9 +336,10 @@ function onMessageUpdate(room: Room, d: FrameData): void {
       msg.status = d.status as MessageStatus
     }
     if (typeof d.content === 'string') msg.content = d.content
-    if (d.error) {
+    if (d.error || typeof d.nsfw === 'boolean') {
       if (!msg.meta || typeof msg.meta !== 'object') msg.meta = {}
-      msg.meta.error = d.error
+      if (d.error) msg.meta.error = d.error
+      if (typeof d.nsfw === 'boolean') msg.meta.nsfw = d.nsfw
     }
   }
   delete room.streams[id]
@@ -360,7 +361,7 @@ function onWriterToken(room: Room, d: FrameData): void {
 }
 
 // NOTE: 配图在后台画完才到达：按 slot 写进 meta.illustrations（重复的帧覆盖同一 slot），消息还没见过就忽略，快照里已经带着结果。
-// message_update 只按字段更新 status/content/error，不会动 meta，所以这里写进去的结果不会被正文完成的帧冲掉
+// message_update 只按字段更新，不会覆盖已经收到的配图
 function onIllustration(room: Room, d: FrameData): void {
   const msg = room.byId[Number(d.message_id)]
   const slot = Number(d.slot)
@@ -377,8 +378,7 @@ function onIllustration(room: Room, d: FrameData): void {
   else list.push(entry)
 }
 
-// NOTE: Writer 流中途断开后服务端会整段重新请求，已拼接的半截正文作废；之后的 writer_token 从 offset=0 重新开始。
-// 带 offset > 0 时只是回退到该位置（Writer 重写了 paint 之后的内容），保留前面已拼好的部分
+// NOTE: 正文重试时清空草稿，旧协议的非零偏移只回退到指定位置。
 function onWriterReset(room: Room, d: FrameData): void {
   const id = Number(d.message_id)
   if (!Number.isFinite(id)) return

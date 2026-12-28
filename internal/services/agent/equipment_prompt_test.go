@@ -44,27 +44,3 @@ func TestBuildImagePromptCharacterVisualUserPrompt_NoEquipment(t *testing.T) {
 		t.Errorf("empty equipment should render the placeholder only, got:\n%s", prompt)
 	}
 }
-
-func TestBuildWriterInstruction_IncludesEquipment(t *testing.T) {
-	gctx := GameContext{Session: models.GameSession{
-		ID:      1,
-		Players: []models.SessionPlayer{{CharacterCard: equipmentTestCard()}},
-	}}
-	opening := buildWriterInstruction(WriterRequest{Direction: "继续描述"}, gctx, false, false)
-
-	if !strings.Contains(opening.Content, "<eq>风衣(深灰)、银戒指</eq>") {
-		t.Errorf("opening missing equipment block:\n%s", opening.Content)
-	}
-	if strings.Contains(opening.Content, "绷带") {
-		t.Errorf("unequipped item leaked into writer opening:\n%s", opening.Content)
-	}
-
-	empty := GameContext{Session: models.GameSession{
-		ID:      1,
-		Players: []models.SessionPlayer{{CharacterCard: models.CharacterCard{Name: "乙"}}},
-	}}
-	opening = buildWriterInstruction(WriterRequest{Direction: "继续描述"}, empty, false, false)
-	if !strings.Contains(opening.Content, "<eq></eq>") {
-		t.Errorf("empty equipment should render an empty block:\n%s", opening.Content)
-	}
-}

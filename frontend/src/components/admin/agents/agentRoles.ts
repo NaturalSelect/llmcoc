@@ -23,14 +23,11 @@ export const ROLE_DEFAULTS: Record<string, RoleDefaults> = {
   director: { max_tokens: 1500, temperature: 0.7, context_window: 0 },
   // NOTE: director_nsfw 与 Director 共用提示词、工具和转录，仅在房间开启NSFW且周期前分类判定可能涉及色情内容时代替 Director，默认关闭；未启用时一律由 Director 执行。
   director_nsfw: { max_tokens: 1500, temperature: 0.7, context_window: 0, is_active: false },
-  writer: { max_tokens: 800, temperature: 0.85 },
-  // NOTE: writer_nsfw 仅在房间开启NSFW且本轮被标记为色情内容时启用，默认关闭。
-  writer_nsfw: { max_tokens: 800, temperature: 0.85, is_active: false },
-  // NOTE: chore 承接人物卡生成与调整、取名、立绘外貌描述等杂活，让 Writer 只写剧情正文；默认关闭，未启用时回落到 Writer。
+  // NOTE: chore 默认关闭，未启用时回落到普通 Director。
   chore: { max_tokens: 2200, temperature: 0.7, is_active: false },
   lawyer: { max_tokens: 800, temperature: 0.3 },
   painter: { max_tokens: 0, temperature: 0, model_name: 'dall-e-3', thinking_level: 'none', is_active: false },
-  // NOTE: painter_nsfw 仅在 Writer 把配图标记为 nsfw=true 时启用，默认关闭；未启用时这类配图请求会被拒绝。
+  // NOTE: painter_nsfw 仅处理标记为 nsfw=true 的配图，默认关闭；未启用时这类配图请求会被拒绝。
   painter_nsfw: { max_tokens: 0, temperature: 0, model_name: 'dall-e-3', thinking_level: 'none', is_active: false },
   // NOTE: painter_hq 只用于调查员立绘，默认关闭；未启用时立绘生成直接报错，不回落 Painter。
   painter_hq: { max_tokens: 0, temperature: 0, model_name: 'gpt-image-1', thinking_level: 'none', is_active: false },
@@ -49,11 +46,15 @@ export const ROLE_DEFAULTS: Record<string, RoleDefaults> = {
   companion: { max_tokens: 1500, temperature: 0.7, is_active: false },
 }
 
-// NOTE: 已下线的角色，旧库可能还有残留行，界面不显示
-const HIDDEN_ROLES = new Set(['scripter', 'npc', 'npc_nsfw', 'dramaturg'])
+// NOTE: Writer 只下线配置，保留历史用量供管理员对照。
+const RETIRED_ROLES = new Set(['scripter', 'npc', 'npc_nsfw', 'dramaturg'])
+
+export function hasRoleStats(role: string): boolean {
+  return !RETIRED_ROLES.has(role)
+}
 
 export function isHiddenRole(role: string): boolean {
-  return HIDDEN_ROLES.has(role)
+  return !hasRoleStats(role) || role === 'writer' || role === 'writer_nsfw'
 }
 
 export const EXPECTED_ROLES: string[] = Object.keys(ROLE_DEFAULTS).filter((r) => !isHiddenRole(r))
@@ -63,8 +64,6 @@ const FALLBACK_DEFAULTS: RoleDefaults = { max_tokens: 1024, temperature: 0.7 }
 const ROLE_LABELS: Record<string, string> = {
   director: '🎬 Director',
   director_nsfw: '🔞 NSFW Director',
-  writer: '✍️ Writer',
-  writer_nsfw: '🔞 NSFW Writer',
   chore: '🧹 Chore',
   lawyer: '⚖️ Lawyer',
   painter: '🎨 Painter',
@@ -82,16 +81,14 @@ const ROLE_LABELS: Record<string, string> = {
 }
 
 const ROLE_DESCS: Record<string, string> = {
-  director: '场景导演 — 主持对局，压缩上下文时提取 NPC 日记，结团时整理关系和个人经历',
+  director: '场景导演 — 主持对局、撰写剧情正文并安排配图，压缩上下文时提取 NPC 日记，结团时整理关系和个人经历；需绑定支持 function calling 的模型',
   director_nsfw: '成人向导演 — 仅在房间开启NSFW，且周期开始前由 System One 分类判定本周期可能涉及色情内容时，代替 Director 执行；与 Director 共用提示词、工具和记忆；需要同时启用 systemone 才会生效；未启用时一律由 Director 执行（默认关闭）；上下文窗口按本角色所绑模型单独填写',
-  writer: '叙事撰写 — 生成面向玩家的克苏鲁叙述（流式输出），并在正文里通过 paint 工具配图；会看到 Director 的完整上下文，需选支持工具调用的模型',
-  writer_nsfw: '成人向叙事 — 仅在房间开启NSFW且本轮被标记为色情内容时启用；未配置或关闭时自动回落默认 Writer（默认关闭）；同样需选支持工具调用的模型',
-  chore: '杂活 — 人物卡生成与调整、剧中角色和 AI 卡池取名、立绘外貌描述，让 Writer 只写剧情正文；人物卡生成和外貌重生成要用工具调用，需选支持 function calling 的模型；未配置、未启用或未绑定 provider 时回落到 Writer（默认关闭）',
+  chore: '杂活 — 人物卡生成与调整、剧中角色和 AI 卡池取名、立绘外貌描述；人物卡生成和外貌重生成需要支持 function calling 的模型；未配置、未启用或未绑定可用 Provider 时回落到普通 Director（默认关闭）',
   lawyer: '规则顾问 — 查阅规则书提供裁决依据',
-  painter: '画图代理 — 按 Writer 写正文时的 paint 调用生成配图，插入正文（默认关闭）',
-  painter_nsfw: '成人向画图 — Writer 把配图标记为 nsfw=true 时只路由到它；未启用时这类配图请求会被直接拒绝，不回落默认 Painter（默认关闭）',
+  painter: '画图代理 — 根据画面描述生成剧情正文中的配图（默认关闭）',
+  painter_nsfw: '成人向画图 — 标记为 nsfw=true 的配图请求只路由到它；未启用时这类配图请求会被直接拒绝，不回落默认 Painter（默认关闭）',
   painter_hq: '持久画图 — 生成调查员立绘等长期保存的图片，如 gpt-image-1；开启扩散模式时需要同时启用 diffusion_translator；未启用时立绘生成直接报错，不回落默认 Painter（默认关闭）',
-  diffusion_translator: '扩散提示词翻译 — Painter 开启扩散模型模式时，把 Writer 的自然语言画面描述翻译成标签式提示词；未启用时扩散模式的配图会失败',
+  diffusion_translator: '扩散提示词翻译 — Painter 开启扩散模型模式时，把自然语言画面描述翻译成标签式提示词；未启用时扩散模式的配图会失败',
   architect: '模组设计 — 生成大纲并转化为完整JSON模组',
   qa_guard: '质量审查 — 审查模组可玩性、规则合规与线索设计',
   parser: 'JSON修复 — 低温度结构化输出，修复其他Agent的JSON格式错误',

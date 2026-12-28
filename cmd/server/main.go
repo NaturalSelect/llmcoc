@@ -49,7 +49,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	// NOTE: 重启后内存里的 Writer 队列已经丢失，遗留的 pending 正文永远写不完，会卡住 Director 的正文投递。
+	// NOTE: 重启后内存中的流式草稿已丢失，不能继续生成上次的待定正文。
 	handlers.FailOrphanWriters()
 	// NOTE: 同理，上次进程退出时还在跑的线上模组下载和提取任务已经不存在，要把它们从「进行中」里放出来。
 	handlers.FailOrphanOnlineTasks()

@@ -219,18 +219,18 @@ const EVENT_TONES: Record<EventTone, string> = {
         <span
           v-if="timing"
           class="inline-flex items-center gap-1 tabular-nums"
-          title="KP决策耗时(不含叙事生成),Director工具调用循环轮数及平均每步延迟"
+          title="KP 主持耗时、调用轮数及平均每步延迟，不含后台配图"
         >
           <Timer :size="16" :stroke-width="1.75" class="shrink-0" />
           {{ fmtDuration(timing.elapsedMs) }} · {{ timing.steps }} 步 · 均 {{ fmtStepAvg(timing.elapsedMs, timing.steps) }}/步
         </span>
         <button
-          v-if="kind === 'writer' && auth.isAdmin"
+          v-if="kind === 'writer' && auth.isAdmin && (msg.meta?.call_id || msg.meta?.auto)"
           type="button"
           class="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 transition hover:bg-surface-3 hover:text-fg"
           :class="showDirection ? 'bg-surface-3 text-accent' : ''"
           :aria-pressed="showDirection"
-          title="调试：显示 Director 交给 Writer 的导演指令"
+          title="调试：显示旧版叙事的导演指令"
           @click="toggleDirection"
         >
           <ScrollText :size="16" :stroke-width="1.75" class="shrink-0" />
@@ -242,7 +242,7 @@ const EVENT_TONES: Record<EventTone, string> = {
           class="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 transition hover:bg-surface-3 hover:text-fg"
           :class="showRaw ? 'bg-surface-3 text-accent' : ''"
           :aria-pressed="showRaw"
-          title="调试：显示 Writer 正文的原始 markdown"
+          title="调试：显示正文的原始 markdown"
           @click="showRaw = !showRaw"
         >
           <Code :size="16" :stroke-width="1.75" class="shrink-0" />

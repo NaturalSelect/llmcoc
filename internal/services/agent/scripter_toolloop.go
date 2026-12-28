@@ -16,6 +16,7 @@ package agent
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/llmcoc/server/internal/models"
@@ -60,7 +61,7 @@ type toolBatchPolicy func(calls []llm.ToolCall) string
 type toolBatchDispatch func(ctx context.Context, calls []llm.ToolCall) []toolOutcome
 
 func maxConsecutiveEmptyRounds() int {
-	if n := siteSettingInt("max_consecutive_empty_rounds", 0); n > 0 {
+	if n, err := strconv.Atoi(models.GetSiteSetting("max_consecutive_empty_rounds", "")); err == nil && n > 0 {
 		return n
 	}
 	return models.DefaultMaxConsecutiveEmptyRounds
@@ -103,10 +104,8 @@ type toolLoopOptions struct {
 	// beforeRound 非 nil 时，在每轮 ctx.Err() 检查之后、ChatWithTools 调用之前触发，
 	// round 从 1 开始计数。
 	beforeRound func(round int)
-	// injectBeforeCall 非 nil 时，在 beforeRound 之后、ChatWithTools 调用之前触发，入参为当前 msgs，
-	// 返回非 nil 时替换 msgs；只能追加（msgs 此刻以完整的 tool 结果或 user 消息结尾），不能改动已有前缀。
-	// Director 用它把后台 Writer 写完的正文作为提醒追加进历史。
-	injectBeforeCall func(round int, msgs []llm.ChatMessage) []llm.ChatMessage
+	// NOTE: 公开叙事沿用同一请求前缀；已发布的纯文本要继续主持而非按空轮拒绝。
+	callRound func(round int, provider llm.Provider, cacheKey string, msgs []llm.ChatMessage, tools []llm.ToolDefinition) (llm.ToolChatResult, string, error)
 	// onToolCalls 非 nil 时，在拿到本轮非空 tool_calls（assistant 消息已写入 msgs）、
 	// batchPolicy 判定之前触发，供调用方发出"计划执行哪些工具"一类的进度提示。
 	onToolCalls func(calls []llm.ToolCall)
@@ -257,11 +256,6 @@ func runToolLoop(ctx context.Context, opts toolLoopOptions) ([]llm.ChatMessage, 
 		if opts.beforeRound != nil {
 			opts.beforeRound(round)
 		}
-		if opts.injectBeforeCall != nil {
-			if next := opts.injectBeforeCall(round, msgs); next != nil {
-				msgs = next
-			}
-		}
 		validNames, soloNames := defValidNames, defSoloNames
 		if round == 1 && len(opts.firstRoundTools) > 0 {
 			validNames, soloNames = firstValidNames, firstSoloNames
@@ -274,7 +268,14 @@ func runToolLoop(ctx context.Context, opts toolLoopOptions) ([]llm.ChatMessage, 
 		roundStage := fmt.Sprintf("%s_round_%d", stage, round)
 		logStagePrompt(roundStage, sessionID, msgs)
 
-		result, err := handle.provider.ChatWithTools(ctx, cacheKey, msgs, toolDefs)
+		var result llm.ToolChatResult
+		var resume string
+		var err error
+		if opts.callRound != nil {
+			result, resume, err = opts.callRound(round, handle.provider, cacheKey, msgs, toolDefs)
+		} else {
+			result, err = handle.provider.ChatWithTools(ctx, cacheKey, msgs, toolDefs)
+		}
 		if err != nil {
 			return msgs, err
 		}
@@ -298,6 +299,14 @@ func runToolLoop(ctx context.Context, opts toolLoopOptions) ([]llm.ChatMessage, 
 		loggedCount = len(msgs)
 
 		if len(result.ToolCalls) == 0 {
+			if resume != "" {
+				emptyRounds = 0
+				msgs = append(msgs, llm.ChatMessage{Role: "user", Content: resume})
+				if err := applyAfterDispatch(round, nil, false); err != nil {
+					return msgs, err
+				}
+				continue
+			}
 			if opts.onPlainText != nil {
 				done, retryMsg := opts.onPlainText(result.Content)
 				if done {

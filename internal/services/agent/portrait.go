@@ -1,5 +1,5 @@
-// NOTE: portrait.go 负责调查员立绘：Chore（未启用时回落 Writer）先把外貌和当前穿戴写成画面描述，再由 Painter 出竖版全身图。
-// 立绘不属于任何房间，固定按全年龄渲染，只使用 chore（或回落的 writer）和 painter_hq，不回落 painter，也不路由到 NSFW 角色。
+// NOTE: portrait.go 负责调查员立绘：Chore（未启用时回落普通 Director）先把外貌和当前穿戴写成画面描述，再由 Painter 出竖版全身图。
+// 立绘不属于任何房间，固定按全年龄渲染，只使用 chore（或回落的 director）和 painter_hq，不回落 painter，也不路由到 NSFW 角色。
 package agent
 
 import (
@@ -11,7 +11,7 @@ import (
 	"github.com/llmcoc/server/internal/services/llm"
 )
 
-// NOTE: 与 character.go 的 "nosession:writer" 同一约定，立绘没有会话，用固定占位当 prompt cache 前缀。
+// NOTE: 立绘没有会话，用固定占位当 prompt cache 前缀。
 const portraitCacheSession = "nosession"
 
 const portraitPromptHead = "调查员角色立绘：单人，全身站姿，素色背景。\n"

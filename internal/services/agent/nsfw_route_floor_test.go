@@ -1,5 +1,5 @@
 // NSFW 路由接进周期后的测试：判定结果决定由哪个 Director 的模型执行、转录怎么标记、
-// 换角色时推理内容怎么处理，以及 Writer 按本周期实际执行的 Director 决定是否保留推理。
+// 换角色时推理内容怎么处理。
 package agent
 
 import (
@@ -87,8 +87,8 @@ func TestRun_NSFWClassificationRunsTheCycleOnDirectorNSFW(t *testing.T) {
 			t.Errorf("unit %d tagged %q, want director_nsfw", turn.Seq, turn.Agent)
 		}
 	}
-	if len(published) == 0 || published[0].WriterCtx.DirectorRole != models.AgentRoleDirectorNSFW {
-		t.Errorf("WriterCtx.DirectorRole = %+v, want director_nsfw so the Writer can tell which Director ran", published)
+	if len(published) == 0 || published[0].Snapshot.DirectorRole != models.AgentRoleDirectorNSFW {
+		t.Errorf("Snapshot.DirectorRole = %+v, want director_nsfw", published)
 	}
 }
 
@@ -168,59 +168,5 @@ func TestRun_RoomSwitchOffNeverClassifiesAndKeepsDirector(t *testing.T) {
 		if turn.Agent != "" {
 			t.Errorf("unit %d tagged %q, want untagged", turn.Seq, turn.Agent)
 		}
-	}
-}
-
-func TestRunWriterStream_KeepsReasoningOnlyForTheDirectorThatRanTheCycle(t *testing.T) {
-	const sid = 305
-	newRouteSession(t, sid, true)
-
-	writerProv, other, same := uint(1), uint(2), uint(1)
-	prov := &writerFakeProvider{responses: []string{"正文。", "正文。"}}
-	sessionAgents.Store(uint(sid), map[models.AgentRole]agentHandle{
-		models.AgentRoleWriter:       {provider: prov, config: &models.AgentConfig{Role: models.AgentRoleWriter, IsActive: true, ProviderConfigID: &writerProv, ModelName: "m"}, enabled: true},
-		models.AgentRoleDirector:     {provider: &scriptedDirectorProvider{}, config: &models.AgentConfig{Role: models.AgentRoleDirector, IsActive: true, ProviderConfigID: &other, ModelName: "m"}, enabled: true},
-		models.AgentRoleDirectorNSFW: {provider: &scriptedDirectorProvider{}, config: &models.AgentConfig{Role: models.AgentRoleDirectorNSFW, IsActive: true, ProviderConfigID: &same, ModelName: "m"}, enabled: true},
-	})
-	t.Cleanup(func() { deleteCachedAgents(sid) })
-
-	director := []llm.ChatMessage{
-		{Role: "system", Content: "director-system"},
-		{Role: "assistant", Reasoning: "秘密推理", ToolCalls: []llm.ToolCall{fakeToolCall("w1", "write", `{"direction":"推门"}`)}},
-		{Role: "tool", ToolCallID: "w1", Content: "已入队"},
-	}
-	req := WriterRequest{Direction: "推门", CallID: "w1", Director: director}
-
-	gctx := GameContext{Session: models.GameSession{ID: sid}, DirectorRole: models.AgentRoleDirectorNSFW}
-	if _, err := RunWriterStream(context.Background(), gctx, req, func(string) {}); err != nil {
-		t.Fatalf("RunWriterStream (director_nsfw cycle): %v", err)
-	}
-	gctx.DirectorRole = ""
-	if _, err := RunWriterStream(context.Background(), gctx, req, func(string) {}); err != nil {
-		t.Fatalf("RunWriterStream (director cycle): %v", err)
-	}
-
-	hasReasoningIn := func(msgs []llm.ChatMessage) bool {
-		for _, m := range msgs {
-			if m.Reasoning != "" {
-				return true
-			}
-		}
-		return false
-	}
-	if !hasReasoningIn(prov.msgsAt(0)) {
-		t.Error("Writer shares a model with director_nsfw: its cycle's reasoning should be kept")
-	}
-	if hasReasoningIn(prov.msgsAt(1)) {
-		t.Error("Writer does not share a model with director: reasoning must be dropped")
-	}
-}
-
-func TestGameContext_DirectorRoleDefaultsToDirector(t *testing.T) {
-	if got := (GameContext{}).directorRole(); got != models.AgentRoleDirector {
-		t.Errorf("empty DirectorRole = %q, want director", got)
-	}
-	if got := (GameContext{DirectorRole: models.AgentRoleDirectorNSFW}).directorRole(); got != models.AgentRoleDirectorNSFW {
-		t.Errorf("DirectorRole = %q, want director_nsfw", got)
 	}
 }

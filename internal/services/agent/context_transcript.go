@@ -559,6 +559,10 @@ func (c *ContextManager) appendUnit(round int, msgs []llm.ChatMessage, cut int, 
 	c.data.NextSeq++
 	c.unit++
 	if c.unit == 1 {
+		// NOTE: 升级标记须随含旧正文提醒的首个单元提交，不能被周期中途的总结提前保存。
+		if c.opts.Archive != nil {
+			c.data.DirectScenes = true
+		}
 		c.data.NextFloor = c.floor + 1
 	}
 	c.data.Turns = append(c.data.Turns, models.TranscriptTurn{

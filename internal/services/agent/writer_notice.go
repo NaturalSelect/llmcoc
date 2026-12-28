@@ -10,9 +10,21 @@ import (
 	"github.com/llmcoc/server/internal/services/llm"
 )
 
-// NOTE: write 立即返回回执，Writer 在后台写；写完的正文以 <system-reminder> 里的 <writer_output> 作为一条新的 user 消息
-// 追加进 Director 历史，原来的 tool 结果永远不改，历史前缀逐字节不变，提示词缓存不受影响。
-// 已写完的 writer 以消息表为准，Director 历史里的水位 WriterSeen 与包含该提醒的单元同一次落库，保证每条正文只投递一次。
+// NOTE: 只用于升级前尚未进入主持记录的旧正文。
+var (
+	writerToolBlockPattern  = regexp.MustCompile(`(?is)<(?:ask_players|narrate|write|director_instruction|tool_result)\b[^>]*>.*?(?:</(?:ask_players|narrate|write|director_instruction|tool_result)>|\z)`)
+	writerWrapperTagPattern = regexp.MustCompile(`(?i)</?writer_output\b[^>]*>`)
+)
+
+// stripWriterControlTags 去掉 Writer 输出里的控制标签，返回收尾去空白后的正文。
+func stripWriterControlTags(text string) string {
+	if !strings.Contains(text, "<") {
+		return strings.TrimSpace(text)
+	}
+	text = writerToolBlockPattern.ReplaceAllString(text, "")
+	text = writerWrapperTagPattern.ReplaceAllString(text, "")
+	return strings.TrimSpace(text)
+}
 
 // writerNoticeHead 是提醒消息固定的开头：识别提醒时只认它，玩家输入里伪造的标签不会推进水位。
 const writerNoticeHead = "<system-reminder>\n以下是你之前 write 的正文"
@@ -67,11 +79,11 @@ func noticeText(content string) string {
 	return strings.TrimSpace(noticeReminderTagPattern.ReplaceAllString(stripWriterControlTags(content), ""))
 }
 
-// renderWriterNotice 把一批写完的 writer 渲染成一条 user 消息，Director 和 Writer 的视图共用。
+// NOTE: 保留旧提醒的固定开头，水位识别依赖它。
 func renderWriterNotice(ns []writerNotice) llm.ChatMessage {
 	var b strings.Builder
 	b.WriteString(writerNoticeHead)
-	b.WriteString("，Writer 已写完，玩家已经读到。这是系统自动追加的，不是玩家发言。\n")
+	b.WriteString("，成功的段落玩家已经读到。仅供回顾，不要重讲。这是系统自动追加的，不是玩家发言。\n")
 	for _, n := range ns {
 		fmt.Fprintf(&b, "<writer_output call_id=\"%s\" message_id=\"%d\" status=\"%s\">\n%s\n</writer_output>\n",
 			xmlAttr(n.CallID), n.MessageID, n.Status, n.Text)

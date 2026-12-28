@@ -111,13 +111,12 @@ func loadSingleAgent(role models.AgentRole) (agentHandle, error) {
 	return h, nil
 }
 
-// loadChoreAgent 加载杂活用的句柄：优先 Chore，未配置、未启用或未绑定可用 provider 时回落到 Writer。
-// 两者都不可用时返回 Writer 的错误。
+// NOTE: 杂活不属于对局，回落时固定用普通 Director。
 func loadChoreAgent() (agentHandle, error) {
 	if h, err := loadSingleAgent(models.AgentRoleChore); err == nil {
 		return h, nil
 	}
-	return loadSingleAgent(models.AgentRoleWriter)
+	return loadSingleAgent(models.AgentRoleDirector)
 }
 
 // choreHandle 从已批量加载的句柄里取杂活用的句柄，回落规则同 loadChoreAgent；回落后仍可能是未启用的零值句柄。
@@ -125,7 +124,7 @@ func choreHandle(handles map[models.AgentRole]agentHandle) agentHandle {
 	if h := handles[models.AgentRoleChore]; h.isEnabled() {
 		return h
 	}
-	return handles[models.AgentRoleWriter]
+	return handles[models.AgentRoleDirector]
 }
 
 // batchLoadAgents fetches all AgentConfigs in a single DB query.
@@ -143,8 +142,6 @@ func batchLoadAgents() (map[models.AgentRole]agentHandle, error) {
 	roles := []models.AgentRole{
 		models.AgentRoleDirector,
 		models.AgentRoleDirectorNSFW,
-		models.AgentRoleWriter,
-		models.AgentRoleWriterNSFW,
 		models.AgentRoleChore,
 		models.AgentRoleLawyer,
 		models.AgentRolePainter,
@@ -283,7 +280,7 @@ func progressToolPhase(action ToolCallType) string {
 		return progressRule
 	case ToolRollDice, ToolRealityCheck, ToolCombatAct, ToolChaseAct:
 		return progressDice
-	case ToolWrite, ToolNarrate, ToolAskPlayers, ToolEndGame:
+	case ToolBeginScene, ToolNarrate, ToolAskPlayers, ToolEndGame:
 		return progressWriting
 	default:
 		return progressThinking

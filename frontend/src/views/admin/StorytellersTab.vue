@@ -54,7 +54,7 @@ async function onSaved() {
       </PagerHeader>
 
       <div class="mb-4 space-y-1 text-sm leading-relaxed text-fg-muted">
-        <p>房主根据名称和简介选择 Erica 的性格与主持节奏。私有提示词不展示给玩家，也不改变 Writer 的文风。</p>
+        <p>房主根据名称和简介选择 Erica 的性格与主持节奏。私有提示词不展示给玩家，不改变规则裁定。</p>
         <p>编辑和停用只影响新房间。原版「冷面吐槽」始终可选，不在此列表中。</p>
       </div>
 

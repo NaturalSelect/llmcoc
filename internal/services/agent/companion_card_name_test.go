@@ -28,15 +28,15 @@ func (p *companionNameProvider) Chat(_ context.Context, _ string, msgs []llm.Cha
 
 func TestIsChineseName(t *testing.T) {
 	cases := map[string]bool{
-		"陈守拙":      true,
+		"陈守拙":     true,
 		"爱德华·史密斯": true,
-		"佐々木亮":     true,
-		"":         false,
-		"陈":        false,
-		"Edward":   false,
-		"中村さくら":    false,
-		"陈守 拙":     false,
-		"陈守拙2":     false,
+		"佐々木亮":    true,
+		"":        false,
+		"陈":       false,
+		"Edward":  false,
+		"中村さくら":   false,
+		"陈守 拙":    false,
+		"陈守拙2":    false,
 	}
 	for name, want := range cases {
 		if got := isChineseName(name); got != want {
@@ -50,7 +50,7 @@ func TestToChineseName(t *testing.T) {
 
 	t.Run("汉字姓名原样返回且不调用LLM", func(t *testing.T) {
 		prov := &nameChatProvider{names: []string{"不该被用到"}}
-		got, err := toChineseName(ctx, newWriterTestHandle(prov), "陈守拙")
+		got, err := toChineseName(ctx, newChoreTestHandle(prov), "陈守拙")
 		if err != nil || got != "陈守拙" || prov.calls != 0 {
 			t.Fatalf("got %q err=%v calls=%d, want 陈守拙 with no LLM call", got, err, prov.calls)
 		}
@@ -58,7 +58,7 @@ func TestToChineseName(t *testing.T) {
 
 	t.Run("外文姓名经LLM译成中文", func(t *testing.T) {
 		prov := &nameChatProvider{names: []string{"爱德华·史密斯"}}
-		got, err := toChineseName(ctx, newWriterTestHandle(prov), "Edward Smith")
+		got, err := toChineseName(ctx, newChoreTestHandle(prov), "Edward Smith")
 		if err != nil || got != "爱德华·史密斯" {
 			t.Fatalf("got %q err=%v, want 爱德华·史密斯", got, err)
 		}
@@ -66,7 +66,7 @@ func TestToChineseName(t *testing.T) {
 
 	t.Run("译名仍含外文字符时报错", func(t *testing.T) {
 		prov := &nameChatProvider{names: []string{"Edward"}}
-		if got, err := toChineseName(ctx, newWriterTestHandle(prov), "Edward Smith"); err == nil {
+		if got, err := toChineseName(ctx, newChoreTestHandle(prov), "Edward Smith"); err == nil {
 			t.Fatalf("got %q, want error for non-Chinese translation", got)
 		}
 	})
@@ -100,7 +100,7 @@ func TestPickCompanionCardName(t *testing.T) {
 
 	t.Run("无论抽到哪种文化都经LLM译成中文，已用姓名改取静态池", func(t *testing.T) {
 		prov := &companionNameProvider{created: "Taro Yamada", translated: "爱德华·史密斯"}
-		handle := newWriterTestHandle(prov)
+		handle := newChoreTestHandle(prov)
 		used := map[string]bool{}
 
 		first, err := pickCompanionCardName(ctx, handle, models.GenderMale, used)

@@ -8,7 +8,7 @@ import (
 	"github.com/llmcoc/server/internal/models"
 )
 
-func TestWriteActionNSFWFlag(t *testing.T) {
+func TestBeginSceneNSFWFlag(t *testing.T) {
 	cases := []struct {
 		name       string
 		roomNSFW   bool
@@ -26,53 +26,18 @@ func TestWriteActionNSFWFlag(t *testing.T) {
 			gctx := &GameContext{Session: models.GameSession{EnableNSFW: tc.roomNSFW}}
 			actx := ActionContext{GCtx: gctx, Outbox: &outbox}
 
-			results := writeAction{}.Execute(ToolCall{Direction: "场景描述", NSFW: tc.callNSFW}, actx)
+			results := beginSceneAction{}.Execute(ToolCall{NSFW: tc.callNSFW}, actx)
 
-			if len(outbox) != 1 || outbox[0].Kind != OutputWriter || outbox[0].Text != "场景描述" {
-				t.Fatalf("outbox = %+v, want one writer output with the direction", outbox)
+			if len(outbox) != 0 || gctx.pendingScene == nil || gctx.pendingScene.Kind != OutputScene {
+				t.Fatal("开启正文不应向玩家发布指令")
 			}
-			if outbox[0].NSFW != tc.wantMarked {
-				t.Errorf("NSFW = %v, want %v", outbox[0].NSFW, tc.wantMarked)
+			if gctx.pendingScene.NSFW != tc.wantMarked {
+				t.Errorf("NSFW = %v, want %v", gctx.pendingScene.NSFW, tc.wantMarked)
 			}
 			if len(results) != 1 || strings.HasPrefix(results[0].Result, "SYSTEM REJECT") {
 				t.Errorf("results = %+v, want a non-reject confirmation", results)
 			}
 		})
-	}
-}
-
-// TestWriteActionNSFWIsPerCall 验证每次write各自独立标记nsfw:不再像旧实现那样整轮粘住。
-func TestWriteActionNSFWIsPerCall(t *testing.T) {
-	var outbox []Output
-	gctx := &GameContext{Session: models.GameSession{EnableNSFW: true}}
-	actx := ActionContext{GCtx: gctx, Outbox: &outbox}
-
-	writeAction{}.Execute(ToolCall{Direction: "第一段", NSFW: false}, actx)
-	writeAction{}.Execute(ToolCall{Direction: "第二段", NSFW: true}, actx)
-	writeAction{}.Execute(ToolCall{Direction: "第三段", NSFW: false}, actx)
-
-	if len(outbox) != 3 {
-		t.Fatalf("outbox len = %d, want 3(一次write一条)", len(outbox))
-	}
-	want := []bool{false, true, false}
-	for i, o := range outbox {
-		if o.NSFW != want[i] {
-			t.Errorf("outbox[%d].NSFW = %v, want %v", i, o.NSFW, want[i])
-		}
-	}
-}
-
-func TestWriteActionRejectsEmptyDirection(t *testing.T) {
-	var outbox []Output
-	actx := ActionContext{GCtx: &GameContext{}, Outbox: &outbox}
-
-	results := writeAction{}.Execute(ToolCall{Direction: "  "}, actx)
-
-	if len(outbox) != 0 {
-		t.Errorf("empty direction must not produce an output, got %+v", outbox)
-	}
-	if len(results) != 1 || !strings.HasPrefix(results[0].Result, "SYSTEM REJECT") {
-		t.Errorf("results = %+v, want SYSTEM REJECT", results)
 	}
 }
 

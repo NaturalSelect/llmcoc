@@ -54,8 +54,8 @@ func TestEndGameArchivesWithActiveDirector(t *testing.T) {
 	dir, nsfw := archiveFake(), &sequentialFakeProvider{toolResponses: []llm.ToolChatResult{
 		{Content: "<summary>甲在旧港救下海伦</summary>"},
 		{Content: fmt.Sprintf(`{"records":[{"card_id":%d,"npc_name":"海伦","entry":"我暗中保留了借据"}]}`, card.ID)},
-		{ToolCalls: []llm.ToolCall{fakeToolCall("h", "hint", `{"hint":"最后的线索"}`)}, Usage: llm.Usage{PromptTokens: 100}},
-		toolRound(fakeToolCall("end", "end_game", `{"reply":"大雾散了。","win":false,"end_summary":"结局","settlement":[{"character_name":"甲","score":70}]}`)),
+		{ToolCalls: []llm.ToolCall{fakeToolCall("o", "begin_scene", `{"nsfw":false}`), fakeToolCall("h", "hint", `{"hint":"最后的线索"}`)}, Usage: llm.Usage{PromptTokens: 100}},
+		sceneRound("海伦收起了伞。", fakeToolCall("end", "end_game", `{"reply":"大雾散了。","win":false,"end_summary":"结局","settlement":[{"character_name":"甲","score":70}]}`)),
 		{Content: `{"records":[{"id":1,"entry":"我救下海伦"}]}`},
 		{Content: `{"records":[{"id":1,"entry":"我一直留着那张借据"}]}`},
 	}}
@@ -76,11 +76,12 @@ func TestEndGameArchivesWithActiveDirector(t *testing.T) {
 		t.Fatal("总结和结团必须使用实际主持的角色、head 和未落库的最后一轮结果")
 	}
 	safe := append([]llm.ChatMessage(nil), prefix...)
-	safe[len(safe)-2].ToolCalls = []llm.ToolCall{fakeToolCall("h", "hint", `{}`)}
-	safe[len(safe)-1].Content = renderDirectorToolResult(safe[len(safe)-2].ToolCalls[0], toolOutcome{result: "主持短笺已省略。"})
+	safe[len(safe)-3].ToolCalls = []llm.ToolCall{fakeToolCall("o", "begin_scene", `{}`), fakeToolCall("h", "hint", `{}`)}
+	safe[len(safe)-1].Content = renderDirectorToolResult(safe[len(safe)-3].ToolCalls[1], toolOutcome{result: "主持短笺已省略。"})
+	safe = append(safe, llm.ChatMessage{Role: "assistant", Content: "<scene>海伦收起了伞。</scene>"})
 	for _, idx := range []int{4, 5} {
 		assertArchivePrefix(t, nsfw, idx, safe)
-		task := nsfw.recordedMessages[idx][len(prefix)].Content
+		task := nsfw.recordedMessages[idx][len(safe)].Content
 		if !strings.Contains(task, "大雾散了。") || strings.Contains(task, "暗中保留了借据") != (idx == 5) {
 			t.Fatalf("结束语缺失或草稿归属错误：%s", task)
 		}
@@ -95,7 +96,7 @@ func TestEndGameArchivesWithActiveDirector(t *testing.T) {
 	history := loadTranscript(t, sid, "director")
 	contents := []any{saved, flattenTranscriptTurns(history.Turns)}
 	for _, round := range published {
-		contents = append(contents, round.Items, round.Events, round.Director)
+		contents = append(contents, round.Items, round.Events)
 	}
 	visible, err := json.Marshal(contents)
 	if err != nil {
@@ -121,7 +122,7 @@ func TestKPHintRedactedFromAuxiliaryRequests(t *testing.T) {
 		}
 		turns := []models.TranscriptTurn{{Messages: llmMsgsToTranscript(msgs)}}
 		archive := directorArchive{prefix: msgs}
-		for _, view := range [][]llm.ChatMessage{directorChainForWriter(msgs), directorSummaryFormat.messages(&ContextManager{}, turns), archive.forSettlement().prefix} {
+		for _, view := range [][]llm.ChatMessage{directorSummaryFormat.messages(&ContextManager{}, turns), archive.forSettlement().prefix} {
 			assertValidToolSequence(t, llmMsgsToTranscript(view))
 			b, err := json.Marshal(view)
 			if err != nil || strings.Contains(string(b), "私密") || !strings.Contains(view[0].ToolCalls[1].Arguments, "厨房") || view[1].ToolCallID != hint.ID || isToolRejected(view[1].Content) != isToolRejected(receipt) {
@@ -129,7 +130,8 @@ func TestKPHintRedactedFromAuxiliaryRequests(t *testing.T) {
 			}
 		}
 		summary := directorSummaryFormat.wrap(turns, "公开摘要")
-		short := directorChainForWriter([]llm.ChatMessage{{Role: "user", Content: summary}, msgs[3]})
+		short := []llm.ChatMessage{{Role: "user", Content: summary}, msgs[3]}
+		redactKeeperContext(short)
 		if strings.Contains(short[1].Content, "私密") || !strings.Contains(short[0].Content, "公开摘要") {
 			t.Fatal("短笺被总结后，后续消息仍可能引用它")
 		}

@@ -72,7 +72,8 @@ func RunPainter(ctx context.Context, gctx GameContext, request ImagePromptReques
 	aspect := normalizeImageAspect(request.Aspect)
 	// NOTE: request.NSFW 由调用方按房间开关过滤,这里只按请求渲染分级,不能再并房间开关,否则房间开启时普通配图也会被画成 NSFW。
 	debugf("Painter", "session=%d start prompt_len=%d aspect=%s nsfw=%v prompt=%q", gctx.Session.ID, len([]rune(prompt)), aspect, request.NSFW, prompt)
-	dataURL, err := paintImage(withWriterGameSessionID(ctx, gctx), handle, handles[models.AgentRoleDiffusionTranslator],
+	ctx = context.WithValue(ctx, "session", fmt.Sprint(gctx.Session.ID))
+	dataURL, err := paintImage(ctx, handle, handles[models.AgentRoleDiffusionTranslator],
 		fmt.Sprintf("%v", gctx.Session.ID), prompt, imageSysPrompt, llm.ImageAspect(aspect), request.NSFW)
 	if err != nil {
 		debugf("Painter", "session=%d error elapsed=%.0fms err=%v", gctx.Session.ID, float64(time.Since(start).Microseconds())/1000, err)
@@ -120,7 +121,7 @@ func paintImage(ctx context.Context, painter, translator agentHandle, cacheSessi
 	return dataURL, nil
 }
 
-const imagePromptCharacterVisualSystemPrompt = `你是 Writer 代理，负责为配图整理角色外貌素材。
+const imagePromptCharacterVisualSystemPrompt = `请为立绘整理角色外貌素材。
 
 只输出中文外貌描写，把角色卡里能看到的外貌细节写全，不要遗漏，一段话或几条要点即可。
 只能使用提供的角色卡数据，不要编造服饰、装备、秘密、伤势、能力、性格、物品属性、神话名称、规则、背景设定、头衔、隐藏铭文或括号里的元数据。
@@ -138,18 +139,15 @@ func writeImagePromptCharacterVisualDescription(ctx context.Context, h agentHand
 		{Role: "system", Content: h.systemPrompt(renderNSFW(imagePromptCharacterVisualSystemPrompt, nsfw))},
 		{Role: "user", Content: buildImagePromptCharacterVisualUserPrompt(scenePrompt, cards)},
 	}
-	// NOTE: 独立缓存key(sessionID:painter),不再借用Writer的"sessionID:writer",避免
-	// 两个agent的prompt cache互相污染彼此的前缀。
 	resp, err := h.provider.Chat(ctx, sessionID+":painter", msgs)
 	if err != nil {
 		return "", err
 	}
-	// NOTE: Writer 模型可能输出 thinking 头,先清理再 TrimSpace,避免污染下游 image prompt。
 	resp = strings.TrimSpace(resp)
 	if resp == "" {
-		return "", fmt.Errorf("writer returned empty visual description")
+		return "", fmt.Errorf("empty character visual description")
 	}
-	debugf("writeImagePromptCharacterVisualDescription", "session=%d got character visual description from Writer %v", ctx.Value("session_id"), resp)
+	debugf("writeImagePromptCharacterVisualDescription", "session=%d got character visual description %v", ctx.Value("session_id"), resp)
 	return resp, nil
 }
 

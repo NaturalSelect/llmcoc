@@ -321,7 +321,8 @@ describe('roomState', () => {
     feed(room, F(0, 'writer_token', { message_id: 7, text: '夜' }))
     expect(room.streams[7].text).toBe('雨夜')
 
-    feed(room, F(12, 'message_update', { id: 7, status: 'done', content: '雨夜，钟声响了。' }))
+    feed(room, F(12, 'message_update', { id: 7, status: 'done', content: '雨夜，钟声响了。', nsfw: true }))
+    expect(room.byId[7].meta?.nsfw).toBe(true)
     expect(room.byId[7].content).toBe('雨夜，钟声响了。')
     expect(room.byId[7].status).toBe('done')
     expect(room.streams[7]).toBeUndefined()

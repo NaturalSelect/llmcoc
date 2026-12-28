@@ -300,8 +300,10 @@ func TestWS_DeliversLiveEventsToAllSubscribers(t *testing.T) {
 func TestWS_SendsLiveWriterCatchUp(t *testing.T) {
 	initTestDB(t)
 	room := seedWSRoom(t)
-	lw := startLiveWriter(room.sessionID, 42)
-	t.Cleanup(lw.stop)
+	lw := &liveWriter{sessionID: room.sessionID, messageID: 42}
+	af := &activeFloor{sessionID: room.sessionID, scene: lw}
+	registerFloor(af)
+	t.Cleanup(func() { unregisterFloor(af) })
 	lw.append("雨夜，")
 	lw.flush()
 	lw.append("钟声")

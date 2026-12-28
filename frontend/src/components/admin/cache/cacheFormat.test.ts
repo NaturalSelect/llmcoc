@@ -72,9 +72,9 @@ describe('LLM 调用统计', () => {
     expect(llmOverallView({ overall: line })).toStrictEqual({ count: 10, avg: '1235 ms', max: '5000 ms', errors: 0, hitRate: '50.0%' })
   })
 
-  test('按角色列表过滤已下线角色，保留其余行且顺序不变；null 视为空', () => {
-    const lines = ['director', 'npc', 'writer', 'npc_nsfw', 'scripter', 'dramaturg', 'lawyer'].map((key) => ({ ...line, key }))
-    expect(visibleRoleLines(lines).map((l) => l.key)).toStrictEqual(['director', 'writer', 'lawyer'])
+  test('按角色列表保留历史叙事统计且顺序不变；null 视为空', () => {
+    const lines = ['director', 'npc', 'writer', 'npc_nsfw', 'scripter', 'dramaturg', 'writer_nsfw', 'lawyer'].map((key) => ({ ...line, key }))
+    expect(visibleRoleLines(lines).map((l) => l.key)).toStrictEqual(['director', 'writer', 'writer_nsfw', 'lawyer'])
     expect(visibleRoleLines(null)).toStrictEqual([])
     expect(visibleRoleLines(undefined)).toStrictEqual([])
   })

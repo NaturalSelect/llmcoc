@@ -88,8 +88,9 @@ func TestFloor_Progression(t *testing.T) {
 			if isToolRejected(last) || strings.Contains(last, "密记乙") {
 				t.Fatal(last)
 			}
-			write := fakeToolCall("scene", "write", `{"direction":"甲和乙进入地窖。","nsfw":false}`)
-			return toolRound(write, ask), nil
+			return toolRound(fakeToolCall("scene", "begin_scene", `{"nsfw":false}`)), nil
+		case 7:
+			return llm.ToolChatResult{Content: "<scene>甲和乙进入地窖。</scene>", ToolCalls: []llm.ToolCall{ask}}, nil
 		default:
 			t.Fatalf("意外轮次 %d", n)
 			return llm.ToolChatResult{}, nil
@@ -97,7 +98,7 @@ func TestFloor_Progression(t *testing.T) {
 	}}
 	setFloorHandles(t, 51, prov)
 	out, err := run(context.Background(), g)
-	if err != nil || out.Ask == nil || len(published) != 4 {
+	if err != nil || out.Ask == nil || len(published) != 5 {
 		t.Fatalf("run: %+v, err=%v, 发布次数=%d", out, err, len(published))
 	}
 	for i, typ := range []string{"clue", "location", "location"} {
@@ -105,16 +106,16 @@ func TestFloor_Progression(t *testing.T) {
 			t.Fatalf("事件不符: %+v", published[i].Events)
 		}
 	}
-	if len(published[3].Director) == 0 {
-		t.Fatal("未生成 Writer 快照")
+	if published[3].Items[0].Text != "甲和乙进入地窖。" || published[4].Items[0].Kind != OutputAsk {
+		t.Fatal("应先发布正文，再点名")
 	}
 	for _, round := range published {
-		if round.WriterCtx.Session.Progression.Data != nil || round.WriterCtx.Session.Scenario.Content.Data.HasProgression() {
-			t.Fatal("Writer 拿到了进度或规则")
+		if round.Snapshot.Session.Progression.Data != nil || round.Snapshot.Session.Scenario.Content.Data.HasProgression() {
+			t.Fatal("配图快照拿到了进度或规则")
 		}
-		data, err := json.Marshal([]any{round.Director, round.Events, round.WriterCtx.Session})
+		data, err := json.Marshal([]any{round.Items, round.Events, round.Snapshot.Session})
 		if err != nil || strings.Contains(string(data), "密记") || strings.Contains(string(data), "key_found") || strings.Contains(string(data), "brass_key") {
-			t.Fatalf("公开事件或 Writer 泄露私有规则: %v", err)
+			t.Fatalf("公开事件或 配图快照泄露私有规则: %v", err)
 		}
 	}
 	var saved models.GameSession
@@ -255,9 +256,9 @@ func TestProgressionSharedScenarioSeparateRooms(t *testing.T) {
 func TestProgressionBatchPolicy(t *testing.T) {
 	policy := directorBatchPolicy(nil, nil, nil, nil, true, func(string) {})
 	for _, action := range []string{"reveal_clue", "update_location"} {
-		for _, publish := range []string{"write", "narrate", "whisper", "ask_players", "end_game"} {
+		for _, publish := range []string{"begin_scene", "narrate", "whisper", "ask_players", "end_game"} {
 			calls := []llm.ToolCall{policyCall(publish, `{"reply":"已进门"}`), policyCall(action, `{}`)}
-			if !strings.Contains(policy(calls), "自动进度") || noEncounterBatchPolicy()(calls) != "" {
+			if !strings.Contains(policy(calls), "自动进度") || publish != "begin_scene" && noEncounterBatchPolicy()(calls) != "" {
 				t.Errorf("未区分有无规则: %s + %s", action, publish)
 			}
 		}
@@ -273,14 +274,15 @@ func TestProgressionPrivateContext(t *testing.T) {
 	}
 	turns := []models.TranscriptTurn{{Messages: llmMsgsToTranscript(msgs)}}
 	archive := directorArchive{prefix: msgs}
-	for _, view := range [][]llm.ChatMessage{directorChainForWriter(msgs), directorSummaryFormat.messages(&ContextManager{}, turns), archive.forSettlement().prefix} {
+	for _, view := range [][]llm.ChatMessage{directorSummaryFormat.messages(&ContextManager{}, turns), archive.forSettlement().prefix} {
 		b, _ := json.Marshal(view)
 		if strings.Contains(string(b), "私密") || strings.Contains(string(b), "secret") || !strings.Contains(string(b), "门口") || view[1].ToolCallID != "m" {
 			t.Fatal("私有上下文未隔离或破坏工具配对")
 		}
 	}
 	summary := directorSummaryFormat.wrap(turns, "已到达")
-	short := directorChainForWriter([]llm.ChatMessage{{Role: "user", Content: summary}, msgs[2]})
+	short := []llm.ChatMessage{{Role: "user", Content: summary}, msgs[2]}
+	redactKeeperContext(short)
 	if short[1].Reasoning != "" || strings.Contains(short[1].Content, "私密") || !strings.Contains(short[0].Content, "已到达") {
 		t.Fatal("总结后的推理泄露了私有提醒")
 	}

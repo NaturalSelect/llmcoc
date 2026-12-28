@@ -4,13 +4,21 @@ import (
 	"github.com/llmcoc/server/internal/services/llm"
 )
 
-// NOTE: 新会话里 Writer 的正文以提醒消息追加进 Director 历史（见 writer_notice.go）。
-// 这个机制上线前的旧会话，transcript 里的 write 结果没有正文；首次进入时一次性按调用 ID 补进旧的 tool 结果，
-// 并把水位推到已写完的连续前缀的末尾，之后历史只追加、不再改写。
+// NOTE: 升级前最后一批异步正文可能还没送达。新正文已在 assistant 消息中，不能再从消息表补一次。
+func (c *ContextManager) legacyProseNotice() []llm.ChatMessage {
+	if c.data.DirectScenes || c.IsEmpty() {
+		return nil
+	}
+	ns := loadFinishedWriters(c.sessionID, c.WriterSeen(), 0)
+	if len(ns) == 0 {
+		return nil
+	}
+	return []llm.ChatMessage{renderWriterNotice(ns)}
+}
 
 // initProseHistory 在 transcript 第一次被这个机制使用时做一次回填并初始化水位，返回是否改动了历史。
 func (c *ContextManager) initProseHistory() bool {
-	if c.data.ProseInHistory {
+	if c.data.DirectScenes || c.data.ProseInHistory {
 		return false
 	}
 	ns := loadFinishedWriters(c.sessionID, 0, 0)

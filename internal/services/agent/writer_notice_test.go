@@ -1,9 +1,8 @@
-// NOTE: writer_notice_test.go 覆盖 write 不阻塞 Director 之后的正文投递：提醒的渲染与解析、水位随单元落库、
-// 旧会话的一次性回填、周期中与周期之间的投递、Writer 的缺口提醒，以及总结里的正文。
 package agent
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -168,15 +167,6 @@ func TestInitProseHistory_EmptyTranscriptLeavesNoRecord(t *testing.T) {
 	}
 }
 
-func lastUserNotice(msgs []llm.ChatMessage) (llm.ChatMessage, bool) {
-	for i := len(msgs) - 1; i >= 0; i-- {
-		if msgs[i].Role == "user" && strings.HasPrefix(msgs[i].Content, writerNoticeHead) {
-			return msgs[i], true
-		}
-	}
-	return llm.ChatMessage{}, false
-}
-
 func countNotices(msgs []llm.ChatMessage) int {
 	n := 0
 	for _, m := range msgs {
@@ -185,79 +175,6 @@ func countNotices(msgs []llm.ChatMessage) int {
 		}
 	}
 	return n
-}
-
-// NOTE: write 不等 Writer：第二轮请求里没有正文；Writer 在第二轮之后写完，第三轮请求末尾追加提醒并落进 transcript；
-// 之后的周期不再重复投递。
-func TestFloor_WriterProseArrivesAsReminderAfterDirectorMovedOn(t *testing.T) {
-	const sid = 211
-	newFloorSession(t, sid)
-	writerID := seedWriterRow(t, sid, models.MessageStatusPending, "c1", "")
-	prov := &scriptedDirectorProvider{script: func(n int, _ []llm.ChatMessage) (llm.ToolChatResult, error) {
-		switch n {
-		case 1:
-			return toolRound(floorCall("c1", "write", map[string]any{"direction": "- 雾从港口漫上来"})), nil
-		case 2:
-			return toolRound(floorCall("c2", "narrate", map[string]any{"reply": "你听见钟声。"})), nil
-		case 3:
-			return toolRound(floorCall("c3", "narrate", map[string]any{"reply": "钟声停了。"})), nil
-		default:
-			return toolRound(floorCall("c4", "ask_players", map[string]any{"targets": []string{"甲"}, "question": "你要做什么？"})), nil
-		}
-	}}
-	setFloorHandles(t, sid, prov)
-
-	var published []RoundOutputs
-	g := floorGctx(sid, &published)
-	g.Publish = func(ro RoundOutputs) error {
-		published = append(published, ro)
-		// NOTE: Director 已经在第二轮发出 narrate 之后，Writer 才写完：第三轮请求之前正文到达。
-		if len(published) == 2 {
-			finishWriterRow(t, writerID, "雾气从港口漫上来，淹没了码头。")
-		}
-		return nil
-	}
-	if _, err := run(context.Background(), g); err != nil {
-		t.Fatalf("run(): %v", err)
-	}
-
-	if len(prov.calls) != 4 {
-		t.Fatalf("provider calls = %d, want 4", len(prov.calls))
-	}
-	for i := 0; i < 2; i++ {
-		if countNotices(prov.calls[i]) != 0 {
-			t.Errorf("request %d is made while the writer is still pending: no prose yet", i+1)
-		}
-	}
-	if len(published) == 0 || published[0].ProseSeen != 0 {
-		t.Errorf("first publish must carry the director's watermark (0), got %+v", published)
-	}
-	n, ok := lastUserNotice(prov.calls[2])
-	if !ok || countNotices(prov.calls[2]) != 1 {
-		t.Fatalf("the request after the writer finished must end with exactly one prose reminder, got %d", countNotices(prov.calls[2]))
-	}
-	if !strings.Contains(n.Content, "雾气从港口漫上来，淹没了码头。") || !strings.Contains(n.Content, `call_id="c1"`) {
-		t.Errorf("reminder content = %q", n.Content)
-	}
-	if countNotices(prov.calls[3]) != 1 {
-		t.Errorf("the next request carries %d reminders, want the same single one (no duplicates)", countNotices(prov.calls[3]))
-	}
-
-	data := loadTranscript(t, sid, "director")
-	if data.WriterSeen != writerID {
-		t.Errorf("transcript WriterSeen = %d, want %d", data.WriterSeen, writerID)
-	}
-	found := false
-	for _, turn := range data.Turns {
-		for _, m := range turn.Messages {
-			if m.Role == "user" && strings.Contains(m.Content, "雾气从港口漫上来，淹没了码头。") {
-				found = true
-			}
-		}
-	}
-	if !found {
-		t.Error("the reminder must be persisted in the director transcript")
-	}
 }
 
 // NOTE: 周期结束之后才写完的正文，在下一个周期开头、opening 之前投递；已经投递过的不再重复；排在 pending 之后的不越过它。
@@ -277,9 +194,23 @@ func TestFloor_ProseFinishedBetweenFloorsIsDeliveredBeforeOpening(t *testing.T) 
 		t.Fatalf("nothing was written yet, first request carries %d reminders", n)
 	}
 
+	legacy := LoadContext(sid, "director", nil, ContextOptions{})
+	legacy.data.DirectScenes = false
+	legacy.save()
 	id1 := seedWriterRow(t, sid, models.MessageStatusDone, "c1", "第一段正文。")
 	id2 := seedWriterRow(t, sid, models.MessageStatusFailed, "c2", "")
 	seedWriterRow(t, sid, models.MessageStatusPending, "c3", "")
+
+	failed := &scriptedDirectorProvider{script: func(int, []llm.ChatMessage) (llm.ToolChatResult, error) {
+		return llm.ToolChatResult{}, errors.New("请求中断")
+	}}
+	setFloorHandles(t, sid, failed)
+	if _, err := run(t.Context(), floorGctx(sid, &published)); err == nil || countNotices(failed.calls[0]) != 1 {
+		t.Fatal("首次升级请求应包含旧正文并失败")
+	}
+	if data := loadTranscript(t, sid, "director"); data.DirectScenes || data.WriterSeen != 0 {
+		t.Fatal("首轮失败不应提交升级标记或推进水位")
+	}
 
 	prov2 := &scriptedDirectorProvider{script: prov.script}
 	setFloorHandles(t, sid, prov2)
@@ -308,6 +239,7 @@ func TestFloor_ProseFinishedBetweenFloorsIsDeliveredBeforeOpening(t *testing.T) 
 		t.Errorf("WriterSeen = %d, want %d", got, id2)
 	}
 
+	finishWriterRow(t, id2+1, "本轮直接写的正文，不应重复投递")
 	prov3 := &scriptedDirectorProvider{script: prov.script}
 	setFloorHandles(t, sid, prov3)
 	published = nil
@@ -316,56 +248,6 @@ func TestFloor_ProseFinishedBetweenFloorsIsDeliveredBeforeOpening(t *testing.T) 
 	}
 	if n := countNotices(prov3.calls[0]); n != 1 {
 		t.Errorf("third floor request carries %d reminders, want only the one delivered in the second floor", n)
-	}
-}
-
-// NOTE: 缺口提醒：Writer 的 Director 快照里没有排在前面、刚写完的 writer 的正文，RunWriterStream 在指令之前补上；
-// 快照里已经有的（id <= ProseAfter）和排在自己后面的都不补。
-func TestRunWriterStream_AddsGapReminderForEarlierFinishedWriters(t *testing.T) {
-	initAgentTestDB(t)
-	const sessionID = 213
-	if err := models.DB.Create(&models.GameSession{ID: sessionID}).Error; err != nil {
-		t.Fatalf("create session: %v", err)
-	}
-	w1 := seedWriterRow(t, sessionID, models.MessageStatusDone, "w1", "他推开了门。")
-	w2 := seedWriterRow(t, sessionID, models.MessageStatusPending, "w2", "")
-	seedWriterRow(t, sessionID, models.MessageStatusDone, "w3", "排在后面的，不该出现")
-
-	prov := &writerFakeProvider{responses: []string{"第二段。", "第二段。"}}
-	sessionAgents.Store(uint(sessionID), map[models.AgentRole]agentHandle{models.AgentRoleWriter: newWriterTestHandle(prov)})
-	t.Cleanup(func() { deleteCachedAgents(sessionID) })
-
-	director := []llm.ChatMessage{
-		{Role: "system", Content: "director-system"},
-		{Role: "assistant", ToolCalls: []llm.ToolCall{fakeToolCall("w1", "write", `{"direction":"推门"}`)}},
-		{Role: "tool", ToolCallID: "w1", Content: "已入队"},
-		{Role: "assistant", ToolCalls: []llm.ToolCall{fakeToolCall("w2", "write", `{"direction":"走廊"}`)}},
-		{Role: "tool", ToolCallID: "w2", Content: "已入队"},
-	}
-	gctx := GameContext{Session: models.GameSession{ID: sessionID}}
-	req := WriterRequest{Direction: "走廊", CallID: "w2", Director: director, MessageID: w2, ProseAfter: 0}
-	if _, err := RunWriterStream(context.Background(), gctx, req, func(string) {}); err != nil {
-		t.Fatalf("RunWriterStream: %v", err)
-	}
-	msgs := prov.msgsAt(0)
-	if len(msgs) != len(director)+2 {
-		t.Fatalf("msgs = %d, want director(%d)+gap reminder+instruction", len(msgs), len(director))
-	}
-	gap := msgs[len(msgs)-2]
-	if gap.Role != "user" || !strings.HasPrefix(gap.Content, writerNoticeHead) || !strings.Contains(gap.Content, "他推开了门。") || strings.Contains(gap.Content, "排在后面的") {
-		t.Errorf("gap reminder = %+v, want only the earlier finished writer", gap)
-	}
-	if last := msgs[len(msgs)-1]; !strings.Contains(last.Content, `call_id="w2"`) {
-		t.Errorf("last message should still be the continuation instruction, got %+v", last)
-	}
-
-	// 快照水位已经覆盖 w1：不重复补。
-	req.ProseAfter = w1
-	if _, err := RunWriterStream(context.Background(), gctx, req, func(string) {}); err != nil {
-		t.Fatalf("RunWriterStream #2: %v", err)
-	}
-	if got := prov.msgsAt(1); len(got) != len(director)+1 {
-		t.Errorf("no gap expected when the snapshot already has w1, got %d messages", len(got))
 	}
 }
 

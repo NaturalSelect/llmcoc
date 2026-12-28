@@ -133,20 +133,46 @@ func redactKeeperHint(m *llm.ChatMessage, pending map[string]bool) bool {
 func redactKeeperContext(msgs []llm.ChatMessage) {
 	readPrivate := false
 	pendingHints := make(map[string]bool)
+	var sceneBatch []llm.ToolCall
+	publicScene := false
 	for i := range msgs {
 		m := &msgs[i]
+		// NOTE: 防循环提醒夹在回执和正文之间，不算新周期。只认本批次的原样提醒。
+		if publicScene && m.Role == "user" && m.Content == loopReminder(sceneBatch) {
+			continue
+		}
 		if redactKeeperHint(m, pendingHints) {
 			readPrivate = true
 		}
 		if redactProgression(m) {
 			readPrivate = true
 		}
-		if readPrivate && m.Role == "assistant" {
-			m.Reasoning, m.ReasoningBlocks = "", nil
-			m.Content = ""
-			if len(m.ToolCalls) == 0 {
-				m.Content = "本轮未调用工具。"
+		if m.Role == "assistant" {
+			sceneBatch = nil
+			for j, call := range m.ToolCalls {
+				if call.Name == string(ToolBeginScene) {
+					sceneBatch = m.ToolCalls
+					m.ToolCalls = slices.Clone(m.ToolCalls)
+					m.ToolCalls[j].Arguments = `{}`
+				}
 			}
+		}
+		if m.Role == "assistant" && (readPrivate || sceneBatch != nil || strings.Contains(m.Content, sceneOpen)) {
+			m.Reasoning, m.ReasoningBlocks = "", nil
+			if body := sceneBody(m.Content); !publicScene || body == "" {
+				m.Content = ""
+				if len(m.ToolCalls) == 0 {
+					m.Content = "本轮未调用工具。"
+				}
+			} else {
+				m.Content = sceneOpen + body + sceneClose
+			}
+		}
+		// NOTE: 只有成功开启后的下一轮正文才公开，不能仅凭标签放行私有文本。
+		if m.Role != "tool" {
+			publicScene = false
+		} else if sceneBatch != nil && strings.HasPrefix(m.Content, `<tool_result name="begin_scene" status="ok">`) {
+			publicScene = true
 		}
 		if !carriesDiaryContext(m.Role, m.Content) {
 			continue

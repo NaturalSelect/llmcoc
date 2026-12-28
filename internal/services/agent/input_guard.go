@@ -207,7 +207,7 @@ func renderInputGuardLog(msgs []models.Message) string {
 	return strings.Join(lines, "\n")
 }
 
-// NOTE: inputGuardLogLine 渲染一条消息，没有可读正文时返回空串。writer 的叙事正文在这里一律跳过：
+// NOTE: inputGuardLogLine 渲染一条消息，没有可读正文时返回空串。长段叙事在这里一律跳过：
 // 它篇幅长、可能含模组细节，分类器靠玩家发言和 KP 的话就够判断语境，即使调用方误传也不会发出去。
 func inputGuardLogLine(m models.Message) string {
 	if m.Kind == models.MessageKindWriter || m.Kind == models.MessageKindSystem || m.Role == models.MessageRoleSystem || !renderableMessage(m) {

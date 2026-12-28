@@ -169,12 +169,12 @@ func AdminUpdateAgent(c *gin.Context) {
 	role := c.Param("role")
 	adminConfigLog.Info("update agent", "role", role)
 	validRoles := map[string]bool{
-		"director": true, "director_nsfw": true, "writer": true, "writer_nsfw": true, "lawyer": true,
+		"director": true, "director_nsfw": true, "lawyer": true,
 		"scripter": true, "architect": true, "compiler": true, "lore_researcher": true, "encounter_designer": true, "qa_guard": true,
 		"parser": true, "painter": true, "painter_nsfw": true, "painter_hq": true, "diffusion_translator": true, "embedding": true, "systemone": true,
 		// NOTE: companion 是 AI 陪玩，被点名时扮演 AI 卡池里的调查员。
 		"companion": true,
-		// NOTE: chore 承接人物卡生成、取名、立绘描述等杂活，未启用时回落到 Writer。
+		// NOTE: chore 承接人物卡生成、取名、立绘描述等杂活，未启用时回落到普通 Director。
 		"chore": true,
 	}
 	if !validRoles[role] {

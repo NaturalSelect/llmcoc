@@ -48,7 +48,7 @@ func TestDirectorBatchPolicyNPCNameSequencing(t *testing.T) {
 		{"单独取名", []string{"generate_npc_name"}, false},
 		{"取名与建卡同批", []string{"generate_npc_name", "create_npc"}, true},
 		{"取名与narrate同批", []string{"generate_npc_name", "narrate"}, true},
-		{"取名与write同批", []string{"generate_npc_name", "write"}, false},
+		{"取名与开启正文同批", []string{"generate_npc_name", "begin_scene"}, true},
 		{"单独建卡", []string{"create_npc"}, false},
 	}
 	for _, tc := range cases {
@@ -74,8 +74,8 @@ func npcNamePolicyArgs(name string) string {
 		return `{"char_card":{"name":"X","race":"人类","description":"d","attitude":"a","goal":"g"}}`
 	case "narrate":
 		return `{"reply":"你好"}`
-	case "write":
-		return `{"direction":"雨夜","nsfw":false}`
+	case "begin_scene":
+		return `{"nsfw":false}`
 	}
 	return `{}`
 }
@@ -183,16 +183,16 @@ func (p *nameChatProvider) Chat(_ context.Context, _ string, _ []llm.ChatMessage
 	return name, nil
 }
 
-// TestGenerateNPCNameActionUsesWriterForLocalizedNames 验证中日文取名借用 Writer 角色的模型，
+// TestGenerateNPCNameActionUsesDirectorForLocalizedNames 验证中日文取名借用 Director 角色的模型，
 // 房间里没有任何 NPC 角色也能取名。
-func TestGenerateNPCNameActionUsesWriterForLocalizedNames(t *testing.T) {
+func TestGenerateNPCNameActionUsesDirectorForLocalizedNames(t *testing.T) {
 	prov := &nameChatProvider{names: []string{"陈守拙", "苏闻笛", "韩知远"}}
 	gctx := &GameContext{}
 	var npcs []models.SessionNPC
 	actx := ActionContext{
 		GCtx:     gctx,
 		TempNPCs: &npcs,
-		Handles:  map[models.AgentRole]agentHandle{models.AgentRoleWriter: newWriterTestHandle(prov)},
+		Handles:  map[models.AgentRole]agentHandle{models.AgentRoleDirector: newDirectorTestHandle(prov)},
 	}
 
 	results := generateNPCNameAction{}.Execute(ToolCall{Action: ToolGenerateNPCName, Culture: "chinese", Gender: "male", Count: 2}, actx)
@@ -201,7 +201,7 @@ func TestGenerateNPCNameActionUsesWriterForLocalizedNames(t *testing.T) {
 		t.Fatalf("results = %+v, want one non-reject result", results)
 	}
 	if prov.calls == 0 {
-		t.Fatal("中文取名应调用 Writer 的 provider")
+		t.Fatal("中文取名应调用 Director 的 provider")
 	}
 	for _, want := range []string{"陈守拙", "苏闻笛"} {
 		if !strings.Contains(results[0].Result, want) {

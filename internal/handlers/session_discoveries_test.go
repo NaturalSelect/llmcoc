@@ -47,10 +47,7 @@ func TestFloor_DiscoveriesAndEndingWaitForPublicScene(t *testing.T) {
 
 	ready, release := make(chan struct{}), make(chan struct{})
 	runner := &fakeRunner{}
-	runner.writer = func(context.Context, agent.GameContext, string, bool, func(string)) (string, error) {
-		<-release
-		return "暗室里的铜盒盖着同样的印章。", nil
-	}
+	committed, end := make(chan struct{}), make(chan struct{})
 	var cardID uint
 	runner.run = func(_ context.Context, g agent.GameContext) (agent.RunOutput, error) {
 		for i := range g.Session.Players {
@@ -72,11 +69,16 @@ func TestFloor_DiscoveriesAndEndingWaitForPublicScene(t *testing.T) {
 		}})
 		publish(t, g, agent.RoundOutputs{Floor: 1, Events: []models.GameEvent{{Type: "location", Character: "乙", Location: "暗室"}}})
 		publish(t, g, agent.RoundOutputs{Floor: 1, Items: []agent.Output{{Kind: agent.OutputKP, VisibleTo: []uint{alice}, Text: "甲的密讯"}}})
-		publish(t, g, agent.RoundOutputs{Floor: 1, Items: []agent.Output{{Kind: agent.OutputWriter, Text: "描写发现"}}, Events: []models.GameEvent{{Type: "item", Name: "铜盒"}}})
+		publish(t, g, agent.RoundOutputs{Floor: 1, Events: []models.GameEvent{{Type: "item", Name: "铜盒"}}})
+		g.SceneToken("墙后")
 		models.DB.Model(&models.GameSession{}).Where("id = ?", sid).Update("status", models.SessionStatusEnded)
 		models.DB.Model(&models.CharacterCard{}).Where("id = ?", cardID).Update("backstory", "结局后的经历")
-		publish(t, g, agent.RoundOutputs{Floor: 1, Items: []agent.Output{{Kind: agent.OutputKP, Text: "故事落幕。", Ended: true}}, Events: []models.GameEvent{{Type: "coins", Amount: 67}}})
 		close(ready)
+		<-release
+		publish(t, g, agent.RoundOutputs{Floor: 1, Items: []agent.Output{{Kind: agent.OutputScene, Text: "暗室里的铜盒盖着同样的印章。"}}})
+		close(committed)
+		<-end
+		publish(t, g, agent.RoundOutputs{Floor: 1, Items: []agent.Output{{Kind: agent.OutputKP, Text: "故事落幕。", Ended: true}}, Events: []models.GameEvent{{Type: "coins", Amount: 67}}})
 		return agent.RunOutput{Ended: true, Messages: 3}, nil
 	}
 	h := NewSessionHandlers(runner)
@@ -93,6 +95,8 @@ func TestFloor_DiscoveriesAndEndingWaitForPublicScene(t *testing.T) {
 		return w.Body.String()
 	}
 	base := "/sessions/" + itoa(sid)
+	hub := hubFor(sid)
+	since := hub.Seq()
 	decodeChatAccepted(t, postKPTurn(hostRouter(t, h, sid), sid))
 	<-ready
 	tap.waitCount("message_new", 3)
@@ -108,12 +112,33 @@ func TestFloor_DiscoveriesAndEndingWaitForPublicScene(t *testing.T) {
 			t.Errorf("重连时提前公开 %q", secret)
 		}
 	}
-	inFlight := loadMessages(t, sid)
-	close(release)
-	tap.waitCount("floor_end", 1)
-	if snapshot := publishedMessages(sid, inFlight); len(snapshot) != 3 || snapshot[2].Status != models.MessageStatusPending {
-		t.Error("读取消息期间队列排空，也不能把尚无正文的旧快照与后续发现拼在一起")
+	if inFlight := loadMessages(t, sid); len(inFlight) != 3 || inFlight[2].Status != models.MessageStatusPending || inFlight[2].Content != "" {
+		t.Errorf("定稿前不能写入发现和结算：%+v", inFlight)
 	}
+	sub, replay, gap := hub.SubscribeFor(since, bob, false)
+	hub.Unsubscribe(sub)
+	var kinds []models.MessageKind
+	for _, ev := range replay {
+		if ev.Type == "message_new" {
+			kinds = append(kinds, eventMessage(ev).Kind)
+		}
+	}
+	if gap || !equalKinds(kinds, []models.MessageKind{models.MessageKindEvent, models.MessageKindWriter}) {
+		t.Errorf("另一位玩家的重连回放只能有暗骰提示和正文占位：%v", kinds)
+	}
+	close(release)
+	<-committed
+	room, board = get(base, 200), get(base+"/handbook", 200)
+	messages = get(base+"/messages", 200)
+	card = get("/characters/"+itoa(cardID), 200)
+	if !strings.Contains(room, "暗室") || !strings.Contains(board, "相同的印章") || !strings.Contains(card, "铜盒") || !strings.Contains(messages, "暗室里的铜盒") {
+		t.Error("场景提交后应立即公开这一拍的发现")
+	}
+	if !strings.Contains(room, `"status":"playing"`) || strings.Contains(messages, "甲的密讯") || strings.Contains(card, "结局后的经历") {
+		t.Error("发布场景不能提前开放结局、复盘和其他玩家的密讯")
+	}
+	close(end)
+	tap.waitCount("floor_end", 1)
 	var order []string
 	for _, e := range tap.got {
 		switch e.Type {
@@ -174,17 +199,14 @@ func TestFloor_DiscoveriesFollowDirectAsk(t *testing.T) {
 func TestFloor_DiscoveriesAdvanceAcrossHostStop(t *testing.T) {
 	initTestDB(t)
 	sid, _, _ := seedTwoPlayerSession(t, "甲", "乙")
-	releaseWriter, nextReady, finish := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	nextReady, finish := make(chan struct{}), make(chan struct{})
 	runner := &fakeRunner{}
-	runner.writer = func(context.Context, agent.GameContext, string, bool, func(string)) (string, error) {
-		<-releaseWriter
-		return "门上有一道新刻痕。", nil
-	}
 	runner.run = func(_ context.Context, g agent.GameContext) (agent.RunOutput, error) {
 		if g.KPFloor == agent.KPFloorOpening {
 			models.DB.Create(&models.SessionClue{SessionID: sid, Title: "刻痕"})
-			publish(t, g, agent.RoundOutputs{Floor: 1, Events: []models.GameEvent{{Type: "clue", Name: "刻痕"}}, Items: []agent.Output{{Kind: agent.OutputWriter, Text: "描写门上的刻痕"}}})
-			return agent.RunOutput{Messages: 1, Stop: agent.StopHostStop}, nil
+			publish(t, g, agent.RoundOutputs{Floor: 1, Events: []models.GameEvent{{Type: "clue", Name: "刻痕"}}})
+			g.SceneToken("门上有")
+			return agent.RunOutput{Stop: agent.StopHostStop}, nil
 		}
 		models.DB.Create(&models.SessionClue{SessionID: sid, Title: "门后的人"})
 		publish(t, g, agent.RoundOutputs{Floor: 2, Events: []models.GameEvent{{Type: "clue", Name: "门后的人"}}})
@@ -201,23 +223,18 @@ func TestFloor_DiscoveriesAdvanceAcrossHostStop(t *testing.T) {
 	decodeChatAccepted(t, postKPTurn(router, sid))
 	<-nextReady
 	room := models.GameSession{ID: sid}
-	if view := visibleSession(&room); view == nil || len(view.clues) != 0 {
-		t.Error("续跑不能提前放出上个周期的发现")
-	}
-	close(releaseWriter)
-	waitOutboxIdle(t.Context(), sid)
 	var clues []models.SessionClue
 	models.DB.Where("session_id = ?", sid).Order("id ASC").Find(&clues)
 	if view := visibleSession(&room); view != nil {
 		clues = view.visibleClues(clues)
 	}
 	if len(clues) != 1 || clues[0].Title != "刻痕" {
-		t.Error("旧正文送达后只能看到旧周期的发现，新周期仍应隐藏")
+		t.Error("打断后只能看到已交付的旧周期发现，新周期的发现仍应隐藏")
 	}
 	close(finish)
 	tap.waitCount("floor_end", 2)
 	if visibleSession(&room) != nil {
-		t.Error("队列排空且周期结束后不应保留快照")
+		t.Error("周期结束后不应保留快照")
 	}
 }
 
@@ -240,7 +257,6 @@ func TestFloor_DiscoveriesSurviveInterruptedDelivery(t *testing.T) {
 			tap := tapRoom(t, sid)
 			decodeChatAccepted(t, postKPTurn(hostRouter(t, NewSessionHandlers(runner), sid), sid))
 			tap.waitCount("floor_end", 1)
-			waitOutboxIdle(t.Context(), sid)
 			msgs := loadMessages(t, sid)
 			if len(msgs) != 1 || msgs[0].Kind != models.MessageKindEvent || msgs[0].Meta.Data.Events[0].Name != "印章" {
 				t.Fatalf("中断时应保留一次已登记的发现：%+v", msgs)

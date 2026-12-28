@@ -28,6 +28,7 @@ func directorBatchPolicy(combat **models.CombatState, chase **models.ChaseState,
 		hasNonCompatible := false
 		respStr := ""
 		narrateCalls, askCalls := 0, 0
+		scenes, hints := 0, 0
 		for _, call := range calls {
 			action := ToolCallType(call.Name)
 			switch action {
@@ -37,7 +38,12 @@ func directorBatchPolicy(combat **models.CombatState, chase **models.ChaseState,
 				askCalls++
 			case ToolUpdateLocation, ToolRevealClue:
 				changesProgression = true
-			case ToolWrite, ToolWhisper:
+			case ToolHint:
+				hints++
+			case ToolBeginScene:
+				scenes++
+				publishesProse = true
+			case ToolWhisper:
 				publishesProse = true
 			}
 			if action == ToolNarrate || action == ToolEndGame || action == ToolAskPlayers {
@@ -58,11 +64,14 @@ func directorBatchPolicy(combat **models.CombatState, chase **models.ChaseState,
 		}
 		if hasProgression && changesProgression && (hasResponse || publishesProse) {
 			emitProgress(progressThinking)
-			return "SYSTEM REJECT: 本模组有自动进度规则，整批未执行。请先用 reveal_clue 或 update_location 登记，读到回执后再调用 write、narrate、whisper、ask_players 或 end_game。"
+			return "SYSTEM REJECT: 本模组有自动进度规则，整批未执行。请先用 reveal_clue 或 update_location 登记，读到回执后再调用 begin_scene、narrate、whisper、ask_players 或 end_game。"
+		}
+		if scenes > 0 && (scenes != 1 || len(calls) != 1+hints) {
+			return "SYSTEM REJECT: begin_scene 单独调用，只可搭配 hint。先完成结算，下一轮亲自写正文后再点名或结团。"
 		}
 		if hasResponse && hasNonCompatible {
 			emitProgress(progressThinking)
-			return "SYSTEM REJECT: your entire batch was rejected. narrate/ask_players/end_game must not share a batch with check_rule/roll_dice/query_clues/query_character/query_relation_history/query_npc_card/grep_story/read_story/generate_npc_name — their results have to be read in an earlier round first. Split into two rounds: call the result-producing tools now, then call narrate/ask_players/end_game after reading the results. Write and state-update tools may stay in the same batch as narrate."
+			return "SYSTEM REJECT: your entire batch was rejected. narrate/ask_players/end_game must not share a batch with check_rule/roll_dice/query_clues/query_character/query_relation_history/query_npc_card/grep_story/read_story/generate_npc_name — their results have to be read in an earlier round first. Split into two rounds: call the result-producing tools now, then call narrate/ask_players/end_game after reading the results. State-update tools may stay in the same batch as narrate."
 		}
 		if hasResponse && respStr == "" {
 			emitProgress(progressThinking)
@@ -359,7 +368,7 @@ type directorDispatchState struct {
 // 唯一对应的 tool 消息内容。旧协议里多个 ToolResult 会被聚合进同一条组合消息按
 // Action 类型分流(如 query_character/query_npc_card 单独放进 XML 块)；原生协议下
 // 每个 tool_call 都有自己独立的 tool 消息，不再需要那层聚合/分流包装，直接把结果
-// 文本原样返回即可。没有返回值的工具(write/narrate/hint/end_game等)必须给出非空
+// 文本原样返回即可。没有返回值的工具(narrate/hint/end_game等)必须给出非空
 // 占位内容，避免产出空 tool 消息。
 func joinToolResults(results []ToolResult) string {
 	if len(results) == 0 {

@@ -147,19 +147,19 @@ GET /api/sessions/:id/ws?token=<JWT>&since=<N>&epoch=<E>
 | 值 | 含义 |
 | --- | --- |
 | `player` | 玩家本轮声明的行动 |
-| `writer` | KP 的一次 `write`：由 Writer 展开的白字正文，markdown。正文里可以有 `![说明](illust://<slot>)`，是 Writer 调用 `paint` 配的图，图片画完后由 `illustration` 事件和 `meta.illustrations` 给出结果 |
+| `writer` | KP 通过 `begin_scene` 开启的公开正文，沿用旧类型名。Markdown 中的 `![说明](illust://<slot>)` 是配图占位，结果由 `illustration` 事件和 `meta.illustrations` 给出 |
 | `image` | 旧数据：早期由 KP 的 `generate_image` 产生的独立配图消息，新对局不再产生。画完（`done`，`images` 带落盘地址）或失败（`failed`）后才落库，并经 `message_new` 送达 |
 | `kp` | KP 的一次 `narrate` 或 `end_game` 的回复 |
 | `ask` | KP 的一次 `ask_players`：点名并交出发言权 |
 | `system` | 复活提示，复活时经 `message_new` 送达。加入、离开的系统提示不会推送，也不出现在 `GET /messages` 里，客户端以 `session` 事件刷新成员列表 |
-| `event` | KP 一轮工具调用里玩家可见的结算(骰子、属性、物品、疯狂、场景)。`content` 为空，内容在 `meta.events`。每轮工具执行完就发布，不等这一拍的叙事，`id` 排在同轮其他消息之前 |
+| `event` | KP 一轮工具调用里玩家可见的结算(骰子、属性、物品、疯狂、场景)。`content` 为空，内容在 `meta.events`。公开骰等即时发布。线索、位置、物品等发现排在公开叙事或点名之后，结局奖励排在结束语之后；强制停止时仍交付已生效的记录 |
 
 `status`（正文是否就绪）：
 
 | 值 | 含义 |
 | --- | --- |
 | `done` | 已就绪。除下面两种情况外的消息都是它 |
-| `pending` | 只有 `writer` 会带它：先以此状态落库并广播，等异步补全。排在它后面的所有消息（同一周期或之后的 `writer`、`kp`、`ask`、`event`）按 id 顺序等它结束才广播，所以 `GET /messages` 不返回尚未广播的消息，重连后的快照也不会让 KP 的话先于叙事出现。`image` 不会以 `pending` 出现：画完才落库和广播，`GET /messages` 里也没有未画完的图 |
+| `pending` | 只有 `writer` 会带它。第一段公开正文到达时落库并广播空占位，流式草稿只保存在内存。定稿和延后的发现同事务提交，先广播定稿再广播发现，之后才处理同轮点名。无流式增量时直接以 `done` 发布 |
 | `failed` | 生成失败，原因在 `meta.error` |
 
 `floor` 是所属周期编号，`system` 消息为 0。`meta` 是结构化附加信息，字段都可省略，只有下表列出的消息类型会带对应字段：
@@ -171,7 +171,7 @@ GET /api/sessions/:id/ws?token=<JWT>&since=<N>&epoch=<E>
 | `time_point` | `kp`、`ask` | 剧中时间点，RFC 3339 本地时间 `YYYY-MM-DDTHH:MM`，不带时区和秒，例如 `1924-09-03T21:30`。旧消息可能是 `第N天 HH:MM(距开局已过…)` |
 | `ask` | `ask` | `{"user_ids": [...], "names": [...]}`，被点名的玩家 |
 | `ended` | `kp` | 为 true 表示这条回复同时结束了游戏 |
-| `auto` | `writer` | 由后端兜底自动补出，不是 KP 显式调用 |
+| `auto`、`call_id` | `writer` | 仅旧版消息使用，分别表示自动补写和关联的工具调用 ID |
 | `nsfw` | `writer`、`image` | 该消息按成人内容生成 |
 | `error` | `writer`、`image` | `status=failed` 时的失败原因 |
 | `events` | `event` | 本轮的结算事件数组，按调用顺序，见下表 |
@@ -193,7 +193,7 @@ GET /api/sessions/:id/ws?token=<JWT>&since=<N>&epoch=<E>
 
 #### `message_update`
 
-更新已有消息（writer 生成结束、生成失败）。只有出现的字段才需要更新，不会改动 `meta`，配图结果走 `illustration` 事件。
+更新已有的正文占位。只更新出现的字段，`error`、`nsfw` 写入 `meta`，不要覆盖走 `illustration` 事件的配图结果。
 
 ```json
 {"id": 123, "status": "done", "content": "...", "error": "..."}
@@ -205,6 +205,7 @@ GET /api/sessions/:id/ws?token=<JWT>&since=<N>&epoch=<E>
 | `status` | 新状态（必有），取值 `done` 或 `failed` |
 | `content` | 可选，终态全文，直接覆盖本地内容（用来纠正可能丢失的 `writer_token`） |
 | `error` | 可选，失败原因 |
+| `nsfw` | 可选，正文的成人内容标记 |
 
 #### `floor_start`
 
@@ -379,7 +380,7 @@ KP 当前状态的提示文案，用于"KP 正在思考…"这类状态栏。
 
 #### `writer_token`
 
-Writer 流式输出的一段文字。服务端每 100ms 合并一次，不是逐 token 推送。
+KP 已开启的公开正文片段，不包含控制标签、推理或工具参数。服务端每 100ms 合并一次，不是逐 token 推送。
 
 ```json
 {"message_id": 123, "offset": 40, "text": "雨夜，钟声响了"}
@@ -391,16 +392,16 @@ Writer 流式输出的一段文字。服务端每 100ms 合并一次，不是逐
 
 #### `writer_reset`
 
-Writer 的流在中途被上游断开（EOF）时，服务端会丢弃当前这次请求的半截正文并重新请求；Writer 写到一半发现不对、调用 `reset_text` 工具清空已写正文重写时也会发这个事件（`offset` 恒为 0）。这个事件通知客户端作废已经拼接的那部分流式正文。
+上游断流或正文格式不合规时，服务端重试当前正文请求。此事件通知客户端清空该消息的流式草稿。
 
 ```json
 {"message_id": 123, "offset": 0}
 ```
 
-- `offset`：要保留的正文长度，单位是 UTF-16 码元。`0`（或缺省）表示整段作废，客户端清掉 `message_id` 对应的本地流式文字；大于 0 表示 Writer 在配图后的续写轮中途断流，只撤回当前轮，客户端保留前 `offset` 个码元（`本地文本.slice(0, offset)`）。
+- `offset`：要保留的正文长度，单位是 UTF-16 码元。`0`（或缺省）表示整段作废，客户端清掉 `message_id` 对应的本地流式文字；旧协议的非零值表示客户端保留前 `offset` 个码元（`本地文本.slice(0, offset)`）。
 - 之后的 `writer_token` 从 `offset` 处接着开始。
-- 重试期间服务端不再广播旧的半截内容，新连接补发的全文也只包含保留部分加重试后的正文。
-- 重试用尽仍失败时，已生成的半截正文会保留，以 `message_update` 的终态为准。
+- 若断线期间发生过重试，重连时先发重置帧，再补发当前草稿。
+- 重试用尽、生成失败或被房主打断时，`message_update` 把占位标为 `failed`，正文清空。
 
 #### `illustration`
 

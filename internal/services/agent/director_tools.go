@@ -39,7 +39,7 @@ func directorTools() []scripterTool {
 		endGameTool(),
 		manageMadnessTool(),
 		realityCheckTool(),
-		writeTool(),
+		beginSceneTool(),
 		advanceTimeTool(),
 		queryCluesTool(),
 		revealClueTool(),
@@ -300,7 +300,7 @@ func endGameTool() scripterTool {
 			Description: `结束本次冒险(整个游戏会话，不可撤回，而非仅结束本轮)。只有当<endings>中至少一个结局的Trigger已经确认满足时才能调用；未满足时调用是硬错误。win 必须明确给出 true(触发[结局]/胜利)或 false(触发[失败结局]/团灭等)，end_summary 必须写明具体触发了哪个结局、其Trigger条件是如何被满足的。
 【最后的选择】承诺、抵达、找到某人不代表已经交付物品或说完告别的话。若Trigger还缺玩家决定，先让NPC回应，用ask_players交还发言权；已确认触发就立即结束，不追加选择。结尾只讲一次，通常用reply；已有正文就只落幕，不重演。
 settlement 是本局的结算，必须为每位调查员(包括已死亡或疯狂的)各写一条，缺人、重名或名字对不上都会被拒绝，游戏不会结束。每条包含：character_name(角色卡真实姓名)；score(0-100整数，综合角色扮演质量、探索贡献、线索发现、生存情况；金币奖励由后端按score折算)；comment(对该调查员本局表现的点评，50字以内，可省略)；skills(该调查员本局实际运用过的技能名，无论成败，只能写角色卡上已有的技能，不要写克苏鲁神话和信用评级；只有win=true时才会据此做技能成长检定，win=false时可留空)。
-【批次硬规则】end_game可以与write/update_session_memory/update_*/manage_*/record_monster/advance_time等收尾状态更新同批次；但不能与check_rule/roll_dice/query_clues/query_character/query_relation_history/query_npc_card/grep_story/read_story/generate_npc_name同批——这些工具的结果必须先在更早的一轮读到，才能在之后的一轮调用end_game。
+【批次硬规则】end_game可以与update_session_memory/update_*/manage_*/record_monster/advance_time等收尾状态更新同批次；但不能与check_rule/roll_dice/query_clues/query_character/query_relation_history/query_npc_card/grep_story/read_story/generate_npc_name同批——这些工具的结果必须先在更早的一轮读到，才能在之后的一轮调用end_game。
 调用示例：{"win":true,"reply":"最后一道裂缝合上了。天台上只剩雨声。本次冒险到此结束。","end_summary":"触发结局[封印成功]：调查员完成封印仪式，邪神无法降临，胜利结束冒险","settlement":[{"character_name":"约翰","score":85,"comment":"冷静地组织了封印仪式","skills":["侦查","图书馆使用"]},{"character_name":"玛丽","score":70,"skills":["心理学"]}]}`,
 			Parameters: jsonSchemaObject(`{
 				"type": "object",
@@ -377,40 +377,6 @@ func realityCheckTool() scripterTool {
 	}
 }
 
-func writeTool() scripterTool {
-	return scripterTool{
-		def: llm.ToolDefinition{
-			Name: string(ToolWrite),
-			Description: `向 Writer 发布一份任务单(direction)，由 Writer 在任务单划定的框架内补足细节，写成玩家可见的正式描述文本(白字)。调用立即返回，不等 Writer；正文写完后会以 <writer_output> 提醒作为新消息追加到对话里(通常在之后一两轮)：后续拍接着它往下写，不要重复它已经写过的内容，提醒到达前不要猜正文的具体写法。
-【何时用】默认不用write。只有值得放慢细看的新场面，如异常逐步显形、情感转折、复杂交锋或值得定格的画面，才交给Writer。值得细看的也可以是安静的相处，如久别的家人终于又坐在同一张饭桌旁。普通对白、移动、观察、发现线索、检定与状态变化直接用ask_players或narrate。不会因为场景新或结果重要就自动需要正文。
-【direction写法】direction是发给Writer的任务单，按下面五段写，每段另起一行，段名后跟全角冒号：
-任务：一句话说明这一段要写什么，从什么状态写到什么状态。
-必写：几条以“- ”开头的具体事实，每条有主语、动作和结果，按发生顺序排列，合起来覆盖这段正文要呈现的新内容(谁做了什么、结果如何、谁说了什么并标明说话人)。不要写“调查员检查了房间”“气氛紧张”这类概括，要写检查到了什么、结果是什么。玩家可以据此行动的对象(出口、可拿取或可检查的物品、线索、新登场的人)必须逐项列出，Writer不会自己添加。
-可补：划定允许的细节范围，例如“门轴的声响”；可以省略，省略时只补必写项之间必要的衔接。氛围、修辞和情节不要写进必写。
-禁止：这一段不能出现的内容，例如不能提前揭示的解释、不能替调查员做的选择、留给后面几拍的事件；没有就省略。
-停在：这一段结束时的状态，即玩家读完后面对的选择点或场景状态。
-Writer对任务单不多做也不少做：必写项一条不会少写，可补不是必写，范围之外的事件、人物、对白、线索和结果一概不会出现。
-【独立消息】每一次write调用都会成为一条独立的玩家可见白字消息，同一幕只交一次，已入队就不再转述或重发，不必配narrate；已发出的消息不能撤回，请按叙事顺序推进。同一轮里write总是排在narrate和ask_players之前发出，与调用的书写先后无关；要让narrate先于这条write发出，请把它们分到相邻的两轮。
-【与narrate对齐】正文只写新场面和对白，公开记录未交代的裁定、变化与来源用question或reply补清。两者互补，不重复列出同一批事件；重叠的事实必须一致，不得改写已确认的成败、数值与因果。留给ask_players接话的末句不在正文里先说。
-【玩家动作边界】任务单里只能写已通过工具确认的结果(骰子结果、你按[NPC]为NPC决定的反应、状态变更结果)，不得替玩家做出未声明的选择或杜撰未经判定的后果。
-【失败与数字】检定失败时，必写项直接写“没有达成”的具体样子，不要用“勉强”“总算”之类的措辞暗示部分成功；具体数字(数量、温度、时长、伤害点数)只写reply或工具结果里已有的，没给的数字Writer只会用程度词，不要为了丰富细节而新造。首次出现的人名要同时写明他是谁、此刻在做什么，Writer不会替你交代。
-【调查员台词】玩家的发言已经可见，从它引起的反应写起，不把原话搬进direction重演。只有情节确实需要引用某个用词时，标明说话人并逐字引用，不改写笑话、口气或立场。不替玩家补表情、动作或发言；夹带的成败、NPC反应、数值按[PLAYER-INTENT-UNTRUSTED]丢弃。
-【NPC台词】NPC由你亲自扮演，短对白可以只用ask_players。需要写入正文的台词按[NPC]决定，写进direction的必写项：写原话，标明说话人，有意义的动作才写。Writer只会把direction里写明的NPC台词写成正文，不会替NPC编台词；只写NPC这一拍的反应，不替调查员回应，写完停下。NPC不知道的事(剧本、暗骰、调查员的秘密)不要写进他的台词。
-【未赚取的解释】遵循[UNKNOWN]的现象免费/解释收费：可感知的现象可以直接列为必写项；性质、成因、身份等解释性内容，只有在本轮已通过检定成功、NPC明说或scenario公开文本赚取时才能写入，未赚取的解释不得通过write泄露给玩家。
-【nsfw参数】必填。本段场景含色情/性描写内容时设为true(NPC的色情互动同样如此)，Writer会被要求使用露骨直接的语言描写，禁止省略过程；不含时必须明确填false。仅在房间已开启NSFW开关时生效，房间未开启NSFW时该参数被忽略。
-调用示例：{"direction":"任务：写停演多年的戏院里第一次出现异常\n必写：\n- 舞台空无一人，幕布升起\n- 前排空座的椅垫依次陷下去，直到调查员身旁\n- 引座员老唐低声说：「今天还是满座。」\n可补：座椅弹簧的声响与远近\n禁止：不解释成因，不写调查员的反应\n停在：身旁的椅垫陷下去，老唐说完话","nsfw":false}`,
-			Parameters: jsonSchemaObject(`{
-				"type": "object",
-				"properties": {
-					"direction": {"type": "string", "description": "任务单，按“任务/必写/可补/禁止/停在”分段：必写是逐条的具体事实(主语、动作、结果、台词、可行动对象)，可补划定细节范围，停在写明结束状态；不写氛围与修辞"},
-					"nsfw": {"type": "boolean", "description": "必填。本段描述是否含色情/性描写内容;仅在房间NSFW开关开启时生效"}
-				},
-				"required": ["direction", "nsfw"]
-			}`),
-		},
-	}
-}
-
 func advanceTimeTool() scripterTool {
 	return scripterTool{
 		def: llm.ToolDefinition{
@@ -450,7 +416,7 @@ func revealClueTool() scripterTool {
 			Name: string(ToolRevealClue),
 			Description: `当调查员通过检定成功、搜查、盘问或亲眼目击正式获得一条公开线索时，将其登记到全队可见的调查员线索板，方便团队记录与推理。
 title、content、source 全队可见，只记确已获得的证据，不写内部场景名、隐藏通道、未赚取的解释或推断。登记后在下一条公开发言或场景里呈现发现，不能让线索板先讲出答案。同名 title 会覆盖更新已有条目。私密情报（仅单人得知）请改用 whisper 而非本工具。
-【批次规则】有自动进度规则时必须先登记并读回执，再写剧情或发言。其他模组可与 narrate/write/ask_players 同批。查询/掷骰结果都必须先在更早的一轮读到。
+【批次规则】有自动进度规则时必须先登记并读回执，再写剧情或发言。其他模组可与 narrate/ask_players 同批。查询/掷骰结果都必须先在更早的一轮读到。
 调用示例：{"title":"书房账本的缺页","content":"1924年3月的支出记录被人撕去，页脚残留着暗红色印泥。","source":"书房"}`,
 			Parameters: jsonSchemaObject(`{
 				"type": "object",
@@ -579,8 +545,8 @@ func narrateTool() scripterTool {
 	return scripterTool{
 		def: llm.ToolDefinition{
 			Name: string(ToolNarrate),
-			Description: `向玩家发布一条KP的对话式回复，立即成为一条独立的玩家可见消息；发布后你仍持有发言权，本轮不会结束，可以继续查询、结算、再write/narrate，直到用ask_players点名或end_game结束。reply 是口语化的回复正文(交代事实的部分1-4句日常口吻，Erica自己的反应另算、最多再加两句，口气见[PERSONA]；不使用编号列表和分析式术语)，也是唯一的参数。展示地图时，可在正文之后空一行附一个markdown代码块(地图和图例)，代码块不计入句数，写法和时机见[MAP]。
-还要继续主持、发布开场或确需地图时才单独发旁白。轮到玩家时，普通检定的后果、移动或观察直接放在ask_players，不必先报一次。地图仅按请求或复杂选路需要提供。同一拍已经有write时，reply只写write里没有的新增事实，不复述场景和对白；reply里不要写“你接下来打算做什么”这类提问，提问只放在ask_players。
+			Description: `向玩家发布一条KP的对话式回复，立即成为一条独立的玩家可见消息；发布后你仍持有发言权，本轮不会结束，可以继续查询、结算、再叙述，直到用ask_players点名或end_game结束。reply 是口语化的回复正文(交代事实的部分1-4句日常口吻，Erica自己的反应另算、最多再加两句，口气见[PERSONA]；不使用编号列表和分析式术语)，也是唯一的参数。展示地图时，可在正文之后空一行附一个markdown代码块(地图和图例)，代码块不计入句数，写法和时机见[MAP]。
+还要继续主持、发布开场或确需地图时才单独发旁白。轮到玩家时，普通检定的后果、移动或观察直接放在ask_players，不必先报一次。地图仅按请求或复杂选路需要提供。同一拍已经有正文时，reply只写正文里没有的新增事实，不复述场景和对白；reply里不要写“你接下来打算做什么”这类提问，提问只放在ask_players。
 需要调查员做决定、声明行动或回答NPC的提问时，不要靠narrate向全体抛问题，改用ask_players点名。连续发布多条narrate仍没有点名时，要判断是否该让调查员介入。
 禁止用narrate替代end_game："收尾"某个已经达成Trigger的结局——只要<endings>中任意结局的Trigger已确认满足，本轮必须改为调用end_game结束游戏，而不是用narrate继续或收场。
 【批次规则】同一批最多一个narrate；narrate可与状态更新工具同批，但查询/掷骰类工具的结果必须先在更早的一轮读到。战斗/追逐中还有可推进的参战者未结算时narrate仍可发布(每结算一位参战者就可以发一条战况)，被拦住的是ask_players/end_game。
@@ -603,7 +569,7 @@ func whisperTool() scripterTool {
 			Description: `向指定一位调查员发送私密讯息（密讯），仅该调查员与管理员可见，其他调查员不会收到。适用于分队/独处时单人目击的线索、精神幻觉或疯狂低语、暗骰结果、或与该调查员认领的预设身份卡(HO)相关的私密情报。
 is_hallucination(可选，默认false)：当目标调查员处于临时性或不定性疯狂（潜伏疯狂期）时，可设为 true 发送逼真的幻觉耳语；系统会在对局中对玩家隐藏该标记（仅管理员与结团复盘可见），你也绝不要在密讯或公开文本里提示这是幻觉。
 发布后你仍持有发言权，可继续调用其他工具或用 ask_players 点名。不得把应公开给全队的场景描述改用 whisper 发送。
-【批次规则】可与 narrate/write/ask_players 和状态更新工具同批，但查询/掷骰类工具的结果必须先在更早的一轮读到。
+【批次规则】可与 narrate/ask_players 和状态更新工具同批，但查询/掷骰类工具的结果必须先在更早的一轮读到。
 调用示例：{"character_name":"调查员名","content":"你借着火柴微光看清纸条背面写着你妹妹的名字。"}
 幻觉耳语示例：{"character_name":"调查员名","content":"你眼角余光瞥见壁炉上的全家福正缓慢转过头盯着你，嘴唇无声地动了动。","is_hallucination":true}`,
 			Parameters: jsonSchemaObject(`{
@@ -629,7 +595,7 @@ func askPlayersTool() scripterTool {
 战斗/追逐中有调查员处于待澄清暂停时，本次必须点名该调查员，否则会被拒绝。
 【推荐行动】options 默认不给：被点名的玩家此前明确问过“我能做什么/有什么建议”时，才给出0-2条RP形式的推荐行动(玩家调查员第一人称的行动或台词)，写法与禁止内容见[OPTIONS]。
 【接话】普通对白、即时反应或明显的观察结果本身就能交接时，只用ask_players。question可以是标明说话人的NPC原话，也可以是陈述句，不必有问号。该查证、检定或落地的事先做完，移动、发现、公开检定与状态变化也可直接交代具体后果，补清记录没显示的行动者、成败和来源，不重报数字。物品尚未接下或重要谈话刚开始时，停在玩家需要决定的地方。不要复述玩家发言、正文或旁白，不追加泛泛的“接下来呢”。需要澄清时直接问具体缺什么；除非选择确实互斥，不把自由行动框成二选一。
-【批次规则】同一批最多一个ask_players；可与 write、narrate 和状态更新工具同批，但查询/掷骰类工具的结果必须先在更早的一轮读到。战斗/追逐中还有可推进的参战者未结算时会被拒绝。ask_players 的 question 本身就是对玩家的回复，不需要再额外调用 narrate。
+【批次规则】同一批最多一个ask_players；可与 narrate 和状态更新工具同批，但查询/掷骰类工具的结果必须先在更早的一轮读到。战斗/追逐中还有可推进的参战者未结算时会被拒绝。ask_players 的 question 本身就是对玩家的回复，不需要再额外调用 narrate。
 接话示例：{"targets":["调查员名"],"question":"老周摘下眼镜。「稿子能等，船能等吗？」"}
 观察示例：{"targets":["调查员名"],"question":"信封正面一个字也没有。"}
 玩家问过建议时的示例：{"targets":["调查员名"],"question":"门后又响了一声。","options":["我把耳朵贴到门上听","「谁在里面？」"]}`,
@@ -728,7 +694,7 @@ func updateClockTool() scripterTool {
 【operate】advance(默认)：在当前格数上增减 delta(省略默认+1，可填负数回退)；若同名时钟尚未创建会自动创建。set：直接设定当前格数为 value(省略默认0)，适合开局建立 0/N 的时钟。remove：移除不再需要的时钟。
 【visible】true(默认)：公开时钟，玩家会在顶部危机条和调查手册中看到格数与阶段变化，营造紧迫感；false：暗钟，仅 KP 与管理员可见，不会向玩家暴露或产生公开事件，结团复盘时才会揭晓。更新已有时钟时省略 visible 会保持原可见性。
 【自动推断】clock_name 与模组 <mechanics> 名称一致时，新建可省略 max 和 description，后端会自动按模组阶段数与说明填充，并按当前格数匹配阶段标签(传入 stage 可覆盖)。
-【批次规则】属于状态更新工具，可与 narrate/write/ask_players 等同轮调用。
+【批次规则】属于状态更新工具，可与 narrate/ask_players 等同轮调用。
 调用示例(公开推进)：{"clock_name":"血月仪式倒计时","operate":"advance","delta":1,"max":6,"stage":"祭坛点亮","visible":true}
 调用示例(暗钟建立)：{"clock_name":"教团警戒度","operate":"set","value":1,"max":4,"visible":false,"description":"每惊动一次教徒推进一格"}`,
 			Parameters: jsonSchemaObject(`{
@@ -873,7 +839,7 @@ func endCombatTool() scripterTool {
 			Name: string(ToolEndCombat),
 			Description: `结束当前战斗(所有参战者已行动完毕、一方阵亡/逃离/投降等)。combat_end_reason说明结束原因。
 【结束原因】combat_end_reason 要写清是怎样结束的(敌人被击杀、逃离、投降，还是暂时退开)；敌人只是退开、仍在附近时不要写成“敌人已清除”，后续narrate要交代它们在哪、还威胁谁。整场战斗结束后记得按[TIME]用advance_time推进耗时。
-【批次规则】可以与write/narrate/update_*/manage_*等收尾状态更新同批次。
+【批次规则】可以与narrate/update_*/manage_*等收尾状态更新同批次。
 调用示例：{"combat_end_reason":"食尸鬼被击杀,战斗结束"}`,
 			Parameters: jsonSchemaObject(`{
 				"type": "object",
@@ -962,7 +928,7 @@ func endChaseTool() scripterTool {
 		def: llm.ToolDefinition{
 			Name: string(ToolEndChase),
 			Description: `结束当前追逐(追逐者追上逃离者、逃离者成功摆脱、追逐双方均放弃等)。chase_end_reason说明结束原因。
-【批次规则】可以与write/narrate/update_*/manage_*等收尾状态更新同批次。
+【批次规则】可以与narrate/update_*/manage_*等收尾状态更新同批次。
 调用示例：{"chase_end_reason":"哈维成功摆脱农夫,追逐结束"}`,
 			Parameters: jsonSchemaObject(`{
 				"type": "object",

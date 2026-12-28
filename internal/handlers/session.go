@@ -811,11 +811,10 @@ func GetMessages(c *gin.Context) {
 		return
 	}
 
-	var messages []models.Message
-	q := models.DB.Where("session_id = ? AND (role != ? OR content LIKE ?)", sessionID, models.MessageRoleSystem, "管理员「%」复活了房间，游戏继续。")
-	q.Order("created_at ASC, id ASC").Find(&messages)
+	// NOTE: 先确定能否查看结团密讯，再读取消息，避免旧的待定稿快照套用刚解锁的复盘权限。
 	visibleSession(&session)
-	messages = publishedMessages(session.ID, messages)
+	q := models.DB.Where("session_id = ? AND (role != ? OR content LIKE ?)", sessionID, models.MessageRoleSystem, "管理员「%」复活了房间，游戏继续。")
+	messages := readPublishedMessages(session.ID, q.Order("created_at ASC, id ASC"))
 	isAdmin := isAdminUser(c, userID)
 	visible := make([]models.Message, 0, len(messages))
 	for _, m := range messages {

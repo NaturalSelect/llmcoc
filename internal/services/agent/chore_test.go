@@ -17,7 +17,7 @@ func newChoreTestHandle(prov llm.Provider) agentHandle {
 
 func TestChoreHandle(t *testing.T) {
 	prov := &nameChatProvider{names: []string{"x"}}
-	writer := newWriterTestHandle(prov)
+	director := newDirectorTestHandle(prov)
 	chore := newChoreTestHandle(prov)
 	disabledChore := agentHandle{config: &models.AgentConfig{Role: models.AgentRoleChore}, enabled: false}
 
@@ -27,9 +27,9 @@ func TestChoreHandle(t *testing.T) {
 		wantRole models.AgentRole
 		wantNone bool
 	}{
-		{"Chore 启用时优先用 Chore", map[models.AgentRole]agentHandle{models.AgentRoleWriter: writer, models.AgentRoleChore: chore}, models.AgentRoleChore, false},
-		{"Chore 未启用时回落 Writer", map[models.AgentRole]agentHandle{models.AgentRoleWriter: writer, models.AgentRoleChore: disabledChore}, models.AgentRoleWriter, false},
-		{"没有 Chore 时回落 Writer", map[models.AgentRole]agentHandle{models.AgentRoleWriter: writer}, models.AgentRoleWriter, false},
+		{"Chore 启用时优先用 Chore", map[models.AgentRole]agentHandle{models.AgentRoleDirector: director, models.AgentRoleChore: chore}, models.AgentRoleChore, false},
+		{"Chore 未启用时回落 Director", map[models.AgentRole]agentHandle{models.AgentRoleDirector: director, models.AgentRoleChore: disabledChore}, models.AgentRoleDirector, false},
+		{"没有 Chore 时回落 Director", map[models.AgentRole]agentHandle{models.AgentRoleDirector: director}, models.AgentRoleDirector, false},
 		{"两者都没有时得到未启用的零值", map[models.AgentRole]agentHandle{}, "", true},
 	}
 	for _, tt := range tests {
@@ -70,26 +70,26 @@ func TestLoadChoreAgent(t *testing.T) {
 		wantErr  bool
 	}{
 		{"Chore 启用且绑定 provider", func(t *testing.T, p *uint) {
-			create(t, models.AgentRoleWriter, p, true)
+			create(t, models.AgentRoleDirector, p, true)
 			create(t, models.AgentRoleChore, p, true)
 		}, models.AgentRoleChore, false},
-		{"Chore 未启用时回落 Writer", func(t *testing.T, p *uint) {
-			create(t, models.AgentRoleWriter, p, true)
+		{"Chore 未启用时回落 Director", func(t *testing.T, p *uint) {
+			create(t, models.AgentRoleDirector, p, true)
 			create(t, models.AgentRoleChore, p, false)
-		}, models.AgentRoleWriter, false},
-		{"Chore 未绑定 provider 时回落 Writer", func(t *testing.T, p *uint) {
-			create(t, models.AgentRoleWriter, p, true)
+		}, models.AgentRoleDirector, false},
+		{"Chore 未绑定 provider 时回落 Director", func(t *testing.T, p *uint) {
+			create(t, models.AgentRoleDirector, p, true)
 			create(t, models.AgentRoleChore, nil, true)
-		}, models.AgentRoleWriter, false},
-		{"没有 Chore 行时回落 Writer", func(t *testing.T, p *uint) {
-			create(t, models.AgentRoleWriter, p, true)
-		}, models.AgentRoleWriter, false},
-		{"Chore 可用而 Writer 不可用时仍用 Chore", func(t *testing.T, p *uint) {
-			create(t, models.AgentRoleWriter, p, false)
+		}, models.AgentRoleDirector, false},
+		{"没有 Chore 行时回落 Director", func(t *testing.T, p *uint) {
+			create(t, models.AgentRoleDirector, p, true)
+		}, models.AgentRoleDirector, false},
+		{"Chore 可用而 Director 不可用时仍用 Chore", func(t *testing.T, p *uint) {
+			create(t, models.AgentRoleDirector, p, false)
 			create(t, models.AgentRoleChore, p, true)
 		}, models.AgentRoleChore, false},
 		{"两者都不可用时报错", func(t *testing.T, p *uint) {
-			create(t, models.AgentRoleWriter, p, false)
+			create(t, models.AgentRoleDirector, p, false)
 			create(t, models.AgentRoleChore, p, false)
 		}, "", true},
 	}
@@ -122,17 +122,17 @@ func TestLoadChoreAgent(t *testing.T) {
 	}
 }
 
-// TestGenerateNPCNameActionPrefersChore 验证两个角色都可用时，中文取名走 Chore 的模型而不是 Writer 的。
+// TestGenerateNPCNameActionPrefersChore 验证两个角色都可用时，中文取名走 Chore 的模型而不是 Director 的。
 func TestGenerateNPCNameActionPrefersChore(t *testing.T) {
-	writerProv := &nameChatProvider{names: []string{"写手甲"}}
+	directorProv := &nameChatProvider{names: []string{"导演甲"}}
 	choreProv := &nameChatProvider{names: []string{"陈守拙", "苏闻笛", "韩知远"}}
 	var npcs []models.SessionNPC
 	actx := ActionContext{
 		GCtx:     &GameContext{},
 		TempNPCs: &npcs,
 		Handles: map[models.AgentRole]agentHandle{
-			models.AgentRoleWriter: newWriterTestHandle(writerProv),
-			models.AgentRoleChore:  newChoreTestHandle(choreProv),
+			models.AgentRoleDirector: newDirectorTestHandle(directorProv),
+			models.AgentRoleChore:    newChoreTestHandle(choreProv),
 		},
 	}
 
@@ -141,8 +141,8 @@ func TestGenerateNPCNameActionPrefersChore(t *testing.T) {
 	if choreProv.calls == 0 {
 		t.Fatal("中文取名应调用 Chore 的 provider")
 	}
-	if writerProv.calls != 0 {
-		t.Fatalf("Writer 的 provider 被调用了 %d 次，想要 0 次", writerProv.calls)
+	if directorProv.calls != 0 {
+		t.Fatalf("Director 的 provider 被调用了 %d 次，想要 0 次", directorProv.calls)
 	}
 }
 
@@ -164,10 +164,10 @@ func batchLoadTestDB(t *testing.T, roles ...models.AgentRole) {
 	}
 }
 
-// TestBatchLoadAgentsLoadsEveryRole 守住批量加载结果里有 Director、Lawyer、Writer 和 Chore：
+// TestBatchLoadAgentsLoadsEveryRole 守住批量加载结果里有 Director、Lawyer 和 Chore：
 // 漏掉 Lawyer 时 check_rule 等规则查询拿到的是空句柄。
 func TestBatchLoadAgentsLoadsEveryRole(t *testing.T) {
-	want := []models.AgentRole{models.AgentRoleDirector, models.AgentRoleLawyer, models.AgentRoleWriter, models.AgentRoleChore}
+	want := []models.AgentRole{models.AgentRoleDirector, models.AgentRoleLawyer, models.AgentRoleChore}
 	batchLoadTestDB(t, want...)
 
 	handles, err := batchLoadAgents()
@@ -183,7 +183,7 @@ func TestBatchLoadAgentsLoadsEveryRole(t *testing.T) {
 
 // TestBatchLoadAgentsRequiresLawyer 验证缺少 Lawyer 配置时整体加载失败，而不是悄悄返回没有 Lawyer 的结果。
 func TestBatchLoadAgentsRequiresLawyer(t *testing.T) {
-	batchLoadTestDB(t, models.AgentRoleDirector, models.AgentRoleWriter)
+	batchLoadTestDB(t, models.AgentRoleDirector)
 
 	if _, err := batchLoadAgents(); err == nil {
 		t.Fatal("batchLoadAgents() err = nil, want error when lawyer is not configured")

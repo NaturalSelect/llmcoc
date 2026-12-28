@@ -238,9 +238,9 @@ func TestAskPlayersPendingClarificationMustBeTargeted(t *testing.T) {
 }
 
 func TestDirectorBatchPolicyAskPlayers(t *testing.T) {
-	t.Run("ask_players可与write和状态更新同批", func(t *testing.T) {
+	t.Run("无自动进度时ask_players可与旁白和状态更新同批", func(t *testing.T) {
 		reject := noEncounterBatchPolicy()([]llm.ToolCall{
-			policyCall("write", `{"direction":"雨夜"}`),
+			policyCall("narrate", `{"reply":"门厅里亮着灯。"}`),
 			policyCall("update_location", `{"character_name":"甲","new_location":"门厅"}`),
 			policyCall("ask_players", `{"targets":["甲"],"question":"你怎么办？"}`),
 		})
@@ -275,7 +275,7 @@ func TestKPFloorRendering(t *testing.T) {
 		if !strings.Contains(out, "<kp_floor reason='opening'>") || strings.Contains(out, "<intent") {
 			t.Errorf("got %q", out)
 		}
-		for _, want := range []string{"先根据玩家装备更新属性", "query_character", "update_characters", "update_armor", "描述没有写明的效果不要编造", "必须先用narrate发布一段旁白", "不需要先调用write", "[UNKNOWN]", "不替调查员说话"} {
+		for _, want := range []string{"先根据玩家装备更新属性", "query_character", "update_characters", "update_armor", "描述没有写明的效果不要编造", "必须先用narrate发布一段旁白", "不需要先调用begin_scene", "[UNKNOWN]", "不替调查员说话"} {
 			if !strings.Contains(out, want) {
 				t.Errorf("opening floor should contain %q, got %q", want, out)
 			}
@@ -385,7 +385,7 @@ func TestPrivateWhisperDoesNotClosePublicBeat(t *testing.T) {
 		t.Fatalf("flush whisper-only: %v", err)
 	}
 	if len(published) != 1 || len(published[0].Items) != 1 || published[0].Items[0].Kind != OutputKP {
-		t.Fatalf("whisper-only flush should not synthesize public writer, got %+v", published)
+		t.Fatalf("whisper-only flush should not synthesize public prose, got %+v", published)
 	}
 	if fr.beatRounds != 2 || published[0].Steps != 0 || len(published[0].Items[0].VisibleTo) != 1 {
 		t.Error("密讯不应公开或结束当前拍")

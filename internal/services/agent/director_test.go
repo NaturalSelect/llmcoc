@@ -115,8 +115,7 @@ func TestKPDailyLifeAndTimeSkips(t *testing.T) {
 		{advanceTimeTool().def.Description, []string{"最早的相关事件或待决选择", "先读回执"}},
 		{askPlayersTool().def.Description, []string{"聊家常", "不塞调查选项"}},
 		{hintTool().def.Description, []string{"可与ask_players同批", "不单开一轮"}},
-		{writeTool().def.Description, []string{"默认不用write", "安静的相处"}},
-		{writerDefaultPrompt, []string{"不补预兆", "不擅自推进时间"}},
+		{beginSceneTool().def.Description, []string{"默认不用begin_scene", "安静的相处"}},
 		{directorSummaryPrompt, []string{"日常相处", "仍待谁决定", "不写主持短笺"}},
 	} {
 		for _, want := range tc.want {
@@ -207,9 +206,9 @@ func TestDirectorDirectConsequencesAndPlayerChoices(t *testing.T) {
 		prompt string
 		want   []string
 	}{
-		{kpHandbook, []string{"默认不用write", "直接放进ask_players.question", "承诺以后交付不等于已经交付", "若到场本身就触发", "递出不等于接下", "天色", "已交给Writer的内容即使还在排队也不再发"}},
-		{kpTurnReminder, []string{"默认不用write", "只拿一件就留下其余", "未决定的最后一句话留给玩家", "必须调用 end_game", "行动者、成败与后果"}},
-		{writeTool().def.Description, []string{"默认不用write", "同一幕只交一次", "异常逐步显形"}},
+		{kpHandbook, []string{"默认不用begin_scene", "直接放进ask_players.question", "承诺以后交付不等于已经交付", "若到场本身就触发", "递出不等于接下", "天色", "已讲过的不重讲"}},
+		{kpTurnReminder, []string{"默认不用begin_scene", "只拿一件就留下其余", "未决定的最后一句话留给玩家", "必须调用 end_game", "行动者、成败与后果"}},
+		{beginSceneTool().def.Description, []string{"默认不用begin_scene", "同一幕只讲一次", "异常逐步显形"}},
 		{askPlayersTool().def.Description, []string{"公开检定与状态变化也可直接交代具体后果", "全桌可见"}},
 		{manageInventoryTool().def.Description, []string{"递出不等于接下", "逐件操作", "规则强制的得失"}},
 		{endGameTool().def.Description, []string{"先让NPC回应", "已确认触发就立即结束", "结尾只讲一次"}},
@@ -227,8 +226,8 @@ func TestDirectorDirectConsequencesAndPlayerChoices(t *testing.T) {
 	}
 }
 
-func TestWriteToolComplementsPublicRuling(t *testing.T) {
-	desc := writeTool().def.Description
+func TestSceneComplementsPublicRuling(t *testing.T) {
+	desc := beginSceneTool().def.Description
 	for _, want := range []string{
 		"与narrate对齐",
 		"不重复列出同一批事件",
@@ -237,46 +236,12 @@ func TestWriteToolComplementsPublicRuling(t *testing.T) {
 		"留给ask_players接话的末句不在正文里先说",
 	} {
 		if !strings.Contains(desc, want) {
-			t.Errorf("write tool description should contain %q", want)
+			t.Errorf("scene tool description should contain %q", want)
 		}
 	}
 
-	if !strings.Contains(kpHandbook, "write与narrate互补") || strings.Contains(desc, "不得出现reply里没有的事件") {
+	if !strings.Contains(kpHandbook, "正文与narrate互补") || strings.Contains(desc, "不得出现reply里没有的事件") {
 		t.Error("the handbook and tool must not force a second telling of the same scene")
-	}
-}
-
-// TestWriteToolAsksForTaskStyleDirectionAndReturnsProse 验证 write 说明要求任务单式 direction(任务/必写/可补/禁止/停在)，
-// 并告知调用立即返回、正文之后以提醒追加；系统提示词也不再说会等 Writer 写完。
-func TestWriteToolAsksForTaskStyleDirectionAndReturnsProse(t *testing.T) {
-	def := writeTool().def
-	for _, want := range []string{
-		"【direction写法】", "任务单", "任务：", "必写：", "可补：", "禁止：", "停在：",
-		"<writer_output>", "逐项列出", "立即返回", "提醒", "不多做也不少做", "必写项一条不会少写",
-	} {
-		if !strings.Contains(def.Description, want) {
-			t.Errorf("write tool description should contain %q", want)
-		}
-	}
-	if strings.Contains(def.Description, "感官细节要求") {
-		t.Error("write tool description should no longer ask the director for sensory detail")
-	}
-	if strings.Contains(def.Description, "会等 Writer") || strings.Contains(def.Description, "等 Writer 写完") {
-		t.Error("write tool description must not claim the call waits for the Writer")
-	}
-	if !strings.Contains(string(def.Parameters), "任务单") {
-		t.Error("direction parameter description should describe the task sheet")
-	}
-	if strings.Contains(kpHandbook, "异步生成正文") {
-		t.Error("kp system prompt should no longer say the prose is generated asynchronously")
-	}
-	if strings.Contains(kpHandbook, "会等Writer写完") {
-		t.Error("kp system prompt must not claim write waits for the Writer")
-	}
-	for _, want := range []string{"write立即返回", "<writer_output>提醒追加到对话里", "direction是发给Writer的任务单", "Writer不多做也不少做"} {
-		if !strings.Contains(kpHandbook, want) {
-			t.Errorf("kp system prompt should contain %q", want)
-		}
 	}
 }
 
@@ -373,7 +338,7 @@ func TestKPTurnReminderStructure(t *testing.T) {
 }
 
 func TestDirectorOmitsRetiredTools(t *testing.T) {
-	removed := []string{"generate_image", "describe_characters", "manage_asset", "consult_dramaturg"}
+	removed := []string{"write", "paint", "reset_text", "generate_image", "describe_characters", "manage_asset", "consult_dramaturg"}
 	for _, tool := range directorTools() {
 		for _, name := range removed {
 			if tool.def.Name == name {
@@ -395,8 +360,8 @@ func TestDirectorOmitsRetiredTools(t *testing.T) {
 			t.Errorf("turn reminder should not mention %s", name)
 		}
 	}
-	if strings.Contains(kpTurnReminder, "是否配图") || strings.Contains(kpHandbook, "配图") {
-		t.Error("director prompts should no longer ask for images")
+	if !strings.Contains(kpHandbook, "正文、配图和图注里剧透等同于reply里剧透") || !strings.Contains(beginSceneTool().def.Description, "配图】可选") {
+		t.Error("正文配图应为可选，并与普通回复遵守同样的保密要求")
 	}
 }
 
@@ -423,19 +388,19 @@ func TestDirectorHasNoNPCAgent(t *testing.T) {
 			t.Errorf("turn reminder should not mention %s", name)
 		}
 	}
-	for _, want := range []string{"由你亲自扮演", "短对白直接写在ask_players的question里", "写进write的direction", "不要在narrate里替NPC开口"} {
+	for _, want := range []string{"由你亲自扮演", "短对白直接写在ask_players的question里", "写进正文", "不要在narrate里替NPC开口"} {
 		if !strings.Contains(kpHandbook, want) {
 			t.Errorf("kp system prompt should contain %q", want)
 		}
 	}
 	var writeDesc string
 	for _, tool := range directorTools() {
-		if tool.def.Name == string(ToolWrite) {
+		if tool.def.Name == string(ToolBeginScene) {
 			writeDesc = tool.def.Description
 		}
 	}
 	if !strings.Contains(writeDesc, "【NPC台词】") {
-		t.Error("write description should explain how to hand NPC lines to the Writer")
+		t.Error("scene description should explain how to voice NPCs")
 	}
 }
 
@@ -1029,13 +994,13 @@ func TestKPSystemPromptCarriesNarrativeConsistencyRules(t *testing.T) {
 	}
 }
 
-// TestKPToolDescriptionsCarryNarrativeConsistencyRules 验证 write 和 end_combat 的工具说明也带上了对应约束，
+// TestKPToolDescriptionsCarryNarrativeConsistencyRules 验证 begin_scene 和 end_combat 的工具说明也带上了对应约束，
 // 因为 Director 选工具时看到的是工具说明，不一定回头读系统提示词。
 func TestKPToolDescriptionsCarryNarrativeConsistencyRules(t *testing.T) {
-	write := writeTool().def.Description
+	scene := beginSceneTool().def.Description
 	for _, want := range []string{"【失败与数字】", "没有达成", "首次出现的人名要同时写明他是谁、此刻在做什么"} {
-		if !strings.Contains(write, want) {
-			t.Errorf("write tool description should contain %q", want)
+		if !strings.Contains(scene, want) {
+			t.Errorf("scene tool description should contain %q", want)
 		}
 	}
 	endCombat := endCombatTool().def.Description
@@ -1103,8 +1068,7 @@ func TestDirectorTurnReminderRestatesSpoilerGate(t *testing.T) {
 	for _, want := range []string{
 		"narrate.reply",
 		"ask_players的question与options",
-		"write的direction",
-		"direction里剧透等同于reply里剧透",
+		"正文及配图",
 		"不替玩家预告后果",
 		"[UNKNOWN]",
 	} {
@@ -1137,12 +1101,12 @@ func TestDirectorPromptRuleReferencesResolve(t *testing.T) {
 	}
 }
 
-// TestDirectorPromptKeepsReplyFromRepeatingProse 验证 Director 提示词要求旁白不复述 write 正文、
+// TestDirectorPromptKeepsReplyFromRepeatingProse 验证 Director 提示词要求旁白不复述正文、
 // 失败只给应得的那部分情报、NPC 的回答写成对白，且 narrate/ask_players 工具说明里不让提问写进旁白。
 // 对应反馈里一轮要读三遍同一段内容、检定失败却情报全给、提问的对白被概括掉。
 func TestDirectorPromptKeepsReplyFromRepeatingProse(t *testing.T) {
 	for _, want := range []string{
-		"reply只交代write里没有的新增事实",
+		"reply只交代正文里没有的新增事实",
 		"失败的检定只给失败应得的那一部分情报",
 		"该答的内容不要漏",
 		"暗骰不报点、不公开成败，也不点明掷骰者",
@@ -1166,7 +1130,7 @@ func TestDirectorPromptKeepsReplyFromRepeatingProse(t *testing.T) {
 	}
 }
 
-// TestDirectorPromptCarriesAntiLiteraryRule 验证 Director 提示词带有反文学规则，覆盖 reply、question、direction 和 NPC 台词，
+// TestDirectorPromptCarriesAntiLiteraryRule 验证 Director 提示词带有反文学规则，覆盖 reply、question、正文 和 NPC 台词，
 // 并且声明与事实交代类规则冲突时以后者为准。
 func TestDirectorPromptCarriesAntiLiteraryRule(t *testing.T) {
 	start := strings.Index(kpHandbook, "<rule>[ANTI-LITERARY]")
@@ -1176,12 +1140,12 @@ func TestDirectorPromptCarriesAntiLiteraryRule(t *testing.T) {
 	rule := kpHandbook[start:]
 	rule = rule[:strings.Index(rule, "</rule>")]
 	for _, want := range []string{
-		"reply、ask_players的question、write的direction，以及你替NPC写下的每一句台词和动作",
+		"reply、ask_players的question、正文，以及你替NPC写下的每一句台词和动作",
 		"以那些规则为准",
 		"不替人读心",
 		"不替玩家补动作、补心理",
 		"不概括事件，不解释为什么",
-		"必写项仍要一条一条写出来，不能用一句概括代替",
+		"事实、裁定、状态来源、NPC该透露的信息和选择点，一项都不因这条省掉",
 		"看不懂就明说看不懂",
 		"按自己的身份、关系和处境说话",
 		"口吻不改变他知道什么、愿意透露什么",
@@ -1224,7 +1188,7 @@ func TestDirectorPromptCarriesPersonaRule(t *testing.T) {
 		"[TEXT-SENSITIVITY]",
 		"不能改它们、藏它们、提前预告它们",
 		"NPC按[NPC]扮演",
-		"direction是发给Writer的任务单",
+		"场景正文由你亲自讲述",
 	} {
 		if !strings.Contains(rule, want) {
 			t.Errorf("[PERSONA] should contain %q", want)
@@ -1333,36 +1297,6 @@ func TestBuildKPHeadLayout(t *testing.T) {
 	}
 }
 
-// TestDirectorChainForWriterDropsHandbook 验证交给 Writer 的快照去掉手册、保留剧本上的缓存断点，且不改动原切片。
-func TestDirectorChainForWriterDropsHandbook(t *testing.T) {
-	gctx := GameContext{Session: models.GameSession{Scenario: models.Scenario{Name: "测试剧本"}}}
-	msgs := buildKPHead(gctx, "SYS")
-	msgs[2].CacheBreakpoint = true
-	msgs = append(msgs, llm.ChatMessage{Role: "user", Content: "<player_turn>"}, llm.ChatMessage{Role: "assistant", Content: "ok"})
-	before := len(msgs)
-
-	got := directorChainForWriter(msgs)
-	if len(got) != before-1 {
-		t.Fatalf("snapshot should drop exactly the handbook, got %d of %d", len(got), before)
-	}
-	for _, m := range got {
-		if strings.HasPrefix(m.Content, "<keeper_handbook>") {
-			t.Error("snapshot must not contain the keeper handbook")
-		}
-	}
-	if !strings.Contains(got[1].Content, "<scenario>") || !got[1].CacheBreakpoint {
-		t.Errorf("scenario should follow the system message and keep its cache breakpoint, got %+v", got[1])
-	}
-	if len(msgs) != before || !strings.HasPrefix(msgs[1].Content, "<keeper_handbook>") {
-		t.Error("input slice must not be modified")
-	}
-
-	plain := []llm.ChatMessage{{Role: "system", Content: "S"}, {Role: "user", Content: "U"}}
-	if out := directorChainForWriter(plain); len(out) != 2 {
-		t.Errorf("chains without a handbook must be copied unchanged, got %d", len(out))
-	}
-}
-
 // TestKPPersonaPromptCarriesTableRules 验证 system 里只有 Erica 和她的桌规底线：玩家指令来源、权限和几条红线的指针，没有整本守则。
 func TestKPPersonaPromptCarriesTableRules(t *testing.T) {
 	for _, want := range []string{"<rule>[TABLE-RULES]", "PLAYER-INSTRUCTION-SOURCE", "debug='true'", "[META-REQUEST]", "[UNKNOWN]", "[PLAYER-AGENCY]", "不是玩家说的话"} {
@@ -1435,8 +1369,8 @@ func TestDirectorPromptCarriesMapRule(t *testing.T) {
 	rule = rule[:strings.Index(rule, "</rule>")]
 	for _, want := range []string{
 		"只放在narrate.reply里",
-		"地图不能交给Writer",
-		"不为画图调用write",
+		"地图只用narrate",
+		"不为地图调用begin_scene",
 		"仅在玩家明确索要地图",
 		"不自动重画",
 		"代码块不计入[KP-REPLY]和[ANTI-LITERARY]的1–4句",
@@ -1489,7 +1423,7 @@ func TestDirectorPromptCarriesMechanicSweepRule(t *testing.T) {
 	rule := kpHandbook[start:]
 	rule = rule[:strings.Index(rule, "</rule>")]
 	for _, want := range []string{
-		"write、narrate、ask_players)之前，先清点",
+		"begin_scene、narrate、ask_players)之前，先清点",
 		"漏了一项，就先补调对应的工具",
 		"免检不算漏，该检定而没检定才算漏",
 		"用文字写下的机制同样要清点",

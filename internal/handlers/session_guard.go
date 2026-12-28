@@ -19,7 +19,7 @@ var guardContextKinds = []models.MessageKind{
 }
 
 // NOTE: loadGuardContext 取分类器要用的背景：提交者扮演的调查员名，以及房间里最近的公开消息（旧到新）。
-// 结果会发给第三方，所以只放全员可见且已经广播出去的内容：密讯（含幻觉耳语）、系统消息、还在排队的消息一律不要，叙事正文和推荐行动也不带。
+// 结果会发给第三方，只放全员可见的消息，排除密讯（含幻觉耳语）、系统消息、叙事正文和推荐行动。
 // 任何一步失败都只是少一块背景，不影响分类本身。
 func loadGuardContext(sessionID, userID uint) agent.InputContext {
 	var ic agent.InputContext
@@ -30,14 +30,10 @@ func loadGuardContext(sessionID, userID uint) agent.InputContext {
 		ic.Character = player.CharacterCard.Name
 	}
 
-	held := heldMessageIDs(sessionID)
 	var newestFirst []models.Message
 	var cursor uint
 	for batch := 0; batch < guardContextMaxBatches && len(newestFirst) < agent.InputContextMessages; batch++ {
 		q := models.DB.Where("session_id = ? AND role != ? AND kind IN ?", sessionID, models.MessageRoleSystem, guardContextKinds)
-		if len(held) > 0 {
-			q = q.Where("id NOT IN ?", held)
-		}
 		if cursor > 0 {
 			q = q.Where("id < ?", cursor)
 		}

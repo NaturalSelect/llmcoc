@@ -14,12 +14,11 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/llmcoc/server/internal/models"
 	"github.com/llmcoc/server/internal/services/agent"
-	"github.com/llmcoc/server/internal/services/llm"
 )
 
 func publish(t *testing.T, gctx agent.GameContext, ro agent.RoundOutputs) {
 	t.Helper()
-	ro.WriterCtx = gctx
+	ro.Snapshot = gctx
 	if err := gctx.Publish(ro); err != nil {
 		t.Errorf("Publish: %v", err)
 	}
@@ -251,19 +250,17 @@ func TestFloor_PublishesRoundsAsSeparateMessages(t *testing.T) {
 	initTestDB(t)
 	sessionID, user1ID, _ := seedTwoPlayerSession(t, "爱丽丝", "鲍勃")
 
-	directorChain := []llm.ChatMessage{
-		{Role: "system", Content: "director-system"},
-		{Role: "assistant", ToolCalls: []llm.ToolCall{{ID: "call_w1", Name: "write", Arguments: `{}`}}},
-		{Role: "tool", ToolCallID: "call_w1", Content: "已发布"},
-	}
 	runner := &fakeRunner{}
 	runner.run = func(_ context.Context, gctx agent.GameContext) (agent.RunOutput, error) {
-		publish(t, gctx, agent.RoundOutputs{Floor: 1, Round: 2, Steps: 2, ElapsedMs: 1200, Director: directorChain, Items: []agent.Output{
-			{Kind: agent.OutputWriter, Text: "描述走廊", NSFW: true, CallID: "call_w1"},
+		gctx.SceneToken("走廊")
+		publish(t, gctx, agent.RoundOutputs{Floor: 1, Items: []agent.Output{{Kind: agent.OutputScene, Text: "**走廊**空无一人。", NSFW: true}}})
+		publish(t, gctx, agent.RoundOutputs{Floor: 1, Round: 2, Steps: 2, ElapsedMs: 1200, Items: []agent.Output{
 			{Kind: agent.OutputKP, Text: "你站在走廊里。", TimePoint: "1924-09-03T08:00"},
 		}})
+		gctx.SceneToken("")
+		gctx.SceneReset()
+		publish(t, gctx, agent.RoundOutputs{Floor: 1, Items: []agent.Output{{Kind: agent.OutputScene, Text: "门后有响动。"}}})
 		publish(t, gctx, agent.RoundOutputs{Floor: 1, Round: 3, Steps: 1, ElapsedMs: 10, Items: []agent.Output{
-			{Kind: agent.OutputWriter, Text: "描述门后"},
 			{Kind: agent.OutputAsk, Text: "你要开门吗？", Options: []string{"我推开门"}, Ask: &agent.AskResult{UserIDs: []uint{user1ID}, Names: []string{"爱丽丝"}, Question: "你要开门吗？"}},
 		}})
 		return agent.RunOutput{Messages: 4, Ask: &agent.AskResult{UserIDs: []uint{user1ID}, Names: []string{"爱丽丝"}, Question: "你要开门吗？"}}, nil
@@ -272,9 +269,10 @@ func TestFloor_PublishesRoundsAsSeparateMessages(t *testing.T) {
 	tap := tapRoom(t, sessionID)
 
 	decodeChatAccepted(t, postKPTurn(hostRouter(t, h, sessionID), sessionID))
-	tap.waitCount("message_new", 4)
-	tap.waitCount("message_update", 2)
 	tap.waitCount("floor_end", 1)
+	if len(tap.ofType("message_update")) != 1 || len(tap.ofType("writer_reset")) != 0 {
+		t.Fatalf("无增量的场景只发一次定稿：%v", tap.types())
+	}
 
 	var news []models.MessageKind
 	for _, ev := range tap.ofType("message_new") {
@@ -294,8 +292,12 @@ func TestFloor_PublishesRoundsAsSeparateMessages(t *testing.T) {
 			t.Errorf("message %d: floor=%d status=%s role=%s", m.ID, m.Floor, m.Status, m.Role)
 		}
 	}
-	if msgs[0].Content != "正文:描述走廊" || msgs[2].Content != "正文:描述门后" {
-		t.Errorf("writer contents = %q, %q", msgs[0].Content, msgs[2].Content)
+	update := tap.ofType("message_update")[0].Data.(messageUpdateEvent)
+	if update.ID != msgs[0].ID || update.Status != models.MessageStatusDone || !update.NSFW || update.Content == nil || *update.Content != "**走廊**空无一人。" || msgs[0].Content != *update.Content {
+		t.Errorf("流式正文应由定稿覆盖：%+v / %+v", msgs[0], update)
+	}
+	if direct := eventMessage(tap.ofType("message_new")[2]); direct.ID != msgs[2].ID || direct.Status != models.MessageStatusDone || direct.Content != "门后有响动。" || direct.Content != msgs[2].Content {
+		t.Errorf("未流式传输的正文：%+v", direct)
 	}
 	if msgs[1].Content != "你站在走廊里。" || strings.Contains(msgs[1].Content, "KP:") {
 		t.Errorf("kp content = %q, want the plain reply", msgs[1].Content)
@@ -303,13 +305,13 @@ func TestFloor_PublishesRoundsAsSeparateMessages(t *testing.T) {
 	if meta := msgs[1].Meta.Data; meta == nil || meta.Dice != "" || meta.TimePoint != "1924-09-03T08:00" || len(meta.Options) != 0 {
 		t.Errorf("kp meta = %+v", meta)
 	}
-	if meta := msgs[0].Meta.Data; meta == nil || !meta.NSFW || meta.CallID != "call_w1" {
-		t.Errorf("first writer meta = %+v, want nsfw with the write call id", meta)
+	if meta := msgs[0].Meta.Data; meta == nil || !meta.NSFW || meta.CallID != "" {
+		t.Errorf("定稿应保留 NSFW 标记，不再带工具调用 ID：%+v", meta)
 	}
 	if meta := msgs[2].Meta.Data; meta == nil || meta.NSFW || meta.CallID != "" {
 		t.Errorf("second writer meta = %+v, want sfw without call id", meta)
 	}
-	if msgs[0].WriterDirection != "描述走廊" || msgs[1].WriterDirection != "" || msgs[2].WriterDirection != "描述门后" {
+	if msgs[0].WriterDirection != "" || msgs[1].WriterDirection != "" || msgs[2].WriterDirection != "" {
 		t.Errorf("writer directions = %q, %q, %q", msgs[0].WriterDirection, msgs[1].WriterDirection, msgs[2].WriterDirection)
 	}
 	if meta := msgs[3].Meta.Data; meta == nil || meta.Ask == nil || len(meta.Ask.UserIDs) != 1 || meta.Ask.Names[0] != "爱丽丝" ||
@@ -324,25 +326,6 @@ func TestFloor_PublishesRoundsAsSeparateMessages(t *testing.T) {
 	}
 	if msgs[0].DirectorSteps != nil {
 		t.Error("writer messages must not carry director metrics")
-	}
-
-	if got := runner.writerDirections(); len(got) != 2 || got[0] != "描述走廊" || got[1] != "描述门后" {
-		t.Errorf("writer directions = %v, want FIFO order", got)
-	}
-	if runner.maxWriterConcurrency() != 1 {
-		t.Errorf("writers ran concurrently: %d", runner.maxWriterConcurrency())
-	}
-	if flags := runner.nsfwFlags; len(flags) != 2 || !flags[0] || flags[1] {
-		t.Errorf("nsfw flags = %v, want [true false]", flags)
-	}
-	if runner.writerCtxs[0].Session.ID != sessionID {
-		t.Error("writer must receive the round's game context")
-	}
-	if req := runner.writerReqs[0]; req.CallID != "call_w1" || len(req.Director) != len(directorChain) || req.Direction != "描述走廊" {
-		t.Errorf("first writer request = %+v, want call id, direction and the director chain snapshot", req)
-	}
-	if req := runner.writerReqs[1]; len(req.Director) != 0 {
-		t.Errorf("second round published no director snapshot, got %d messages", len(req.Director))
 	}
 
 	sp := loadSpotlight(t, sessionID)
@@ -387,52 +370,51 @@ func getMessageIDs(t *testing.T, h *SessionHandlers, userID, sessionID uint) []u
 	return ids
 }
 
-// NOTE: write 不阻塞 Director：Publish 在 Writer 还没写完时就返回；出站队列按 id 顺序放出消息，
-// 排在未写完的 writer 后面的消息先扣住(不广播、GET /messages 也不返回)，自然结束的周期等队列放完才交出发言权。
-func TestFloor_PublishDoesNotWaitAndOutboxHoldsLaterMessages(t *testing.T) {
+func TestFloor_StreamRetryCatchUpAndOrderedHandoff(t *testing.T) {
 	initTestDB(t)
 	sessionID, user1ID, _ := seedTwoPlayerSession(t, "爱丽丝", "鲍勃")
 
-	releaseWriter := make(chan struct{})
+	retry, finish := make(chan struct{}), make(chan struct{})
 	runner := &fakeRunner{}
-	runner.writer = func(_ context.Context, _ agent.GameContext, direction string, _ bool, onToken func(string)) (string, error) {
-		<-releaseWriter
-		onToken("正文:" + direction)
-		return "正文:" + direction, nil
-	}
-	published := make(chan struct{})
 	ask := &agent.AskResult{UserIDs: []uint{user1ID}, Names: []string{"爱丽丝"}}
 	runner.run = func(_ context.Context, gctx agent.GameContext) (agent.RunOutput, error) {
-		publish(t, gctx, agent.RoundOutputs{Floor: 1, ProseSeen: 7, Items: []agent.Output{{Kind: agent.OutputWriter, Text: "第一拍", CallID: "c1"}}})
-		publish(t, gctx, agent.RoundOutputs{Floor: 1, ProseSeen: 7, Items: []agent.Output{
-			{Kind: agent.OutputWriter, Text: "门后", CallID: "c2"},
-			{Kind: agent.OutputAsk, Text: "你要开门吗？", Ask: ask},
-		}})
-		close(published)
+		gctx.SceneToken("这一段将被重试替换")
+		<-retry
+		gctx.SceneReset()
+		gctx.SceneToken("𠮷")
+		<-finish
+		gctx.SceneToken("推门。")
+		publish(t, gctx, agent.RoundOutputs{Floor: 1, Items: []agent.Output{{Kind: agent.OutputScene, Text: "𠮷推门。"}}})
+		gctx.SceneToken("门后")
+		publish(t, gctx, agent.RoundOutputs{Floor: 1, Items: []agent.Output{{Kind: agent.OutputScene, Text: "门后一片漆黑。"}}})
+		publish(t, gctx, agent.RoundOutputs{Floor: 1, Items: []agent.Output{{Kind: agent.OutputAsk, Text: "你要开门吗？", Ask: ask}}})
 		return agent.RunOutput{Messages: 3, Ask: ask}, nil
 	}
 	h := NewSessionHandlers(runner)
 	tap := tapRoom(t, sessionID)
 
 	decodeChatAccepted(t, postKPTurn(hostRouter(t, h, sessionID), sessionID))
-	<-published
-	tap.waitCount("message_new", 1)
-
-	msgs := loadMessages(t, sessionID)
-	if got, want := messageKinds(msgs), []models.MessageKind{models.MessageKindWriter, models.MessageKindWriter, models.MessageKindAsk}; !equalKinds(got, want) {
-		t.Fatalf("stored kinds = %v, want %v: every message is saved before it is broadcast", got, want)
+	tap.waitCount("writer_token", 1)
+	pending := eventMessage(tap.ofType("message_new")[0])
+	if pending.Kind != models.MessageKindWriter || pending.Status != models.MessageStatusPending || pending.Floor != 1 || pending.Content != "" {
+		t.Errorf("首段增量应先广播空占位：%+v", pending)
 	}
-	if held := heldMessageIDs(sessionID); len(held) != 2 || held[0] != msgs[1].ID || held[1] != msgs[2].ID {
-		t.Errorf("held = %v, want the second writer and the ask", held)
+	if msgs := loadMessages(t, sessionID); len(msgs) != 1 || msgs[0].ID != pending.ID || msgs[0].Status != models.MessageStatusPending || msgs[0].Content != "" {
+		t.Errorf("流式草稿不能写入历史：%+v", msgs)
 	}
-	if ids := getMessageIDs(t, h, user1ID, sessionID); len(ids) != 1 || ids[0] != msgs[0].ID {
-		t.Errorf("snapshot ids = %v, want only the first writer", ids)
+	if ids := getMessageIDs(t, h, user1ID, sessionID); len(ids) != 1 || ids[0] != pending.ID {
+		t.Errorf("快照应只有当前占位：%v", ids)
 	}
 	if _, running := getSessionProcessing(sessionID); !running {
-		t.Error("floor must keep the room until the outbox has released the ask")
+		t.Error("正文未完成时不能交出发言权")
 	}
-
-	close(releaseWriter)
+	close(retry)
+	tap.waitCount("writer_token", 2)
+	frames := writerCatchUp(sessionID)
+	if len(frames) != 2 || frames[0].Type != "writer_reset" || frames[1].Data != (writerTokenEvent{MessageID: pending.ID, Text: "𠮷"}) {
+		t.Errorf("重连要先丢弃旧稿，再补发新稿：%+v", frames)
+	}
+	close(finish)
 	tap.waitCount("floor_end", 1)
 
 	var order []string
@@ -453,148 +435,111 @@ func TestFloor_PublishDoesNotWaitAndOutboxHoldsLaterMessages(t *testing.T) {
 	if ids := getMessageIDs(t, h, user1ID, sessionID); len(ids) != 3 {
 		t.Errorf("snapshot after release = %v, want all three messages", ids)
 	}
-	for i, m := range loadMessages(t, sessionID)[:2] {
-		if m.Status != models.MessageStatusDone {
-			t.Errorf("writer %d status = %s", m.ID, m.Status)
+	msgs := loadMessages(t, sessionID)
+	if len(msgs) != 3 || msgs[0].ID != pending.ID || msgs[0].Content != "𠮷推门。" || msgs[1].Content != "门后一片漆黑。" || len(writerCatchUp(sessionID)) != 0 {
+		t.Fatalf("重试应复用占位，定稿后不再补发：%+v", msgs)
+	}
+	var stream []string
+	for _, ev := range tap.got {
+		switch ev.Type {
+		case "writer_token":
+			tok := ev.Data.(writerTokenEvent)
+			if ev.Seq != 0 || tok.MessageID != msgs[0].ID && tok.MessageID != msgs[1].ID {
+				t.Errorf("错误的临时增量：%+v", ev)
+			}
+			stream = append(stream, fmt.Sprintf("%d:%s", tok.Offset, tok.Text))
+		case "writer_reset":
+			if ev.Seq != 0 || ev.Data != (writerResetEvent{MessageID: pending.ID}) {
+				t.Errorf("应清空本条消息的全部草稿：%+v", ev)
+			}
+			stream = append(stream, "reset")
 		}
-		req := runner.writerReqs[i]
-		if req.MessageID != m.ID || req.ProseAfter != 7 {
-			t.Errorf("writer %d request = %+v, want its own message id and the director's prose watermark 7", i, req)
-		}
+	}
+	if got := fmt.Sprint(stream); got != "[0:这一段将被重试替换 reset 0:𠮷 2:推门。 0:门后]" {
+		t.Errorf("重试与下一拍要从零开始，偏移应按 UTF-16 计算：%s", got)
 	}
 }
 
-// NOTE: 打断不等出站队列，也不取消 Writer：被扣住的消息已经落库，Writer 写完之后才按顺序广播。
-func TestFloor_HostStopDoesNotWaitForOutbox(t *testing.T) {
+func TestFloor_HostStopClearsPendingScene(t *testing.T) {
 	initTestDB(t)
 	sessionID, user1ID, _ := seedTwoPlayerSession(t, "爱丽丝", "鲍勃")
 
-	releaseWriter := make(chan struct{})
 	runner := &fakeRunner{}
-	runner.writer = func(context.Context, agent.GameContext, string, bool, func(string)) (string, error) {
-		<-releaseWriter
-		return "迟到的正文", nil
-	}
 	runner.run = func(ctx context.Context, gctx agent.GameContext) (agent.RunOutput, error) {
-		publish(t, gctx, agent.RoundOutputs{Floor: 1, Items: []agent.Output{
-			{Kind: agent.OutputWriter, Text: "描述"},
-			{Kind: agent.OutputKP, Text: "你听见脚步声。"},
-		}})
+		gctx.SceneToken("未定稿的文字")
 		<-ctx.Done()
-		return agent.RunOutput{Messages: 2, Stop: agent.StopHostStop}, context.Cause(ctx)
+		return agent.RunOutput{Stop: agent.StopHostStop}, context.Cause(ctx)
 	}
 	h := NewSessionHandlers(runner)
 	tap := tapRoom(t, sessionID)
 
 	decodeChatAccepted(t, postKPTurn(hostRouter(t, h, sessionID), sessionID))
-	tap.waitCount("message_new", 1)
+	tap.waitCount("writer_token", 1)
 	if w := postKPStop(hostRouter(t, h, sessionID), sessionID); w.Code != http.StatusAccepted {
 		t.Fatalf("kp-stop = %d: %s", w.Code, w.Body.String())
 	}
 	tap.waitCount("floor_end", 1)
 
 	msgs := loadMessages(t, sessionID)
-	if len(msgs) != 2 || msgs[0].Status != models.MessageStatusPending || msgs[1].Kind != models.MessageKindKP {
-		t.Fatalf("after host stop, stored = %+v", msgs)
+	if len(msgs) != 1 || msgs[0].Status != models.MessageStatusFailed || msgs[0].Content != "" || len(writerCatchUp(sessionID)) != 0 {
+		t.Fatalf("打断后不能留下半截正文或可补发的草稿：%+v", msgs)
 	}
 	if ids := getMessageIDs(t, h, user1ID, sessionID); len(ids) != 1 || ids[0] != msgs[0].ID {
-		t.Errorf("snapshot ids = %v, want the pending writer only: the kp message is still held", ids)
+		t.Errorf("重连应仍能看到失败的消息：%v", ids)
 	}
-	if _, running := getSessionProcessing(sessionID); running {
-		t.Error("a forced stop must release the room without waiting for the writer")
+	if got := fmt.Sprint(tap.persistentTypes()); got != "[spotlight floor_start message_new message_update spotlight floor_end]" {
+		t.Fatalf("打断应先清空正文再释放发言权：%s", got)
 	}
-
-	close(releaseWriter)
-	waitOutboxIdle(t.Context(), sessionID)
-	tap.waitCount("message_update", 1)
-	tap.waitCount("message_new", 2)
-	var order []string
-	for _, ev := range tap.got {
-		switch ev.Type {
-		case "message_new":
-			order = append(order, "new:"+string(eventMessage(ev).Kind))
-		case "message_update":
-			order = append(order, "update")
-		}
+	update := tap.ofType("message_update")[0].Data.(messageUpdateEvent)
+	if update.ID != msgs[0].ID || update.Status != models.MessageStatusFailed || update.Content == nil || *update.Content != "" || update.Error != writerFailedText {
+		t.Errorf("失败帧必须显式覆盖旧稿：%+v", update)
 	}
-	if got, want := fmt.Sprint(order), "[new:writer update new:kp]"; got != want {
-		t.Errorf("event order = %s, want %s", got, want)
-	}
-	if m := loadMessages(t, sessionID)[0]; m.Status != models.MessageStatusDone || m.Content != "迟到的正文" {
-		t.Errorf("writer after release = %+v", m)
+	if eventField(tap.ofType("floor_end")[0], "reason") != "host_stop" {
+		t.Error("收尾不能覆盖打断原因")
 	}
 }
 
-func TestFloor_WriterQueueKeepsOrderAcrossRounds(t *testing.T) {
+func TestFloor_SceneRollsBackWithFailedDiscovery(t *testing.T) {
 	initTestDB(t)
-	sessionID, user1ID, _ := seedTwoPlayerSession(t, "爱丽丝", "鲍勃")
-
-	release := make(chan struct{})
-	runner := &fakeRunner{}
-	runner.writer = func(_ context.Context, _ agent.GameContext, direction string, _ bool, onToken func(string)) (string, error) {
-		<-release
-		onToken("[" + direction + "]")
-		return "[" + direction + "]", nil
+	sid, _, _ := seedTwoPlayerSession(t, "甲", "乙")
+	if err := models.DB.Exec(`CREATE TRIGGER reject_discovery BEFORE INSERT ON messages
+		WHEN NEW.kind = 'event' BEGIN SELECT RAISE(ABORT, 'reject discovery'); END`).Error; err != nil {
+		t.Fatal(err)
 	}
-	published := make(chan struct{})
-	runner.run = func(_ context.Context, gctx agent.GameContext) (agent.RunOutput, error) {
-		for _, d := range []string{"一", "二", "三"} {
-			publish(t, gctx, agent.RoundOutputs{Floor: 1, Items: []agent.Output{{Kind: agent.OutputWriter, Text: d}}})
+	runner := &fakeRunner{run: func(_ context.Context, g agent.GameContext) (agent.RunOutput, error) {
+		publish(t, g, agent.RoundOutputs{Floor: 1, Events: []models.GameEvent{{Type: "clue", Name: "印记"}}})
+		g.SceneToken("草稿")
+		err := g.Publish(agent.RoundOutputs{Floor: 1, Snapshot: g, Items: []agent.Output{{Kind: agent.OutputScene, Text: "定稿"}}})
+		if err == nil {
+			t.Error("事件落库失败应让整轮发布失败")
 		}
-		close(published)
-		return agent.RunOutput{Messages: 3, Ask: &agent.AskResult{UserIDs: []uint{user1ID}, Names: []string{"爱丽丝"}}}, nil
-	}
-	tap := tapRoom(t, sessionID)
-
-	decodeChatAccepted(t, postKPTurn(hostRouter(t, NewSessionHandlers(runner), sessionID), sessionID))
-	<-published
-	close(release)
+		if msgs := loadMessages(t, sid); len(msgs) != 1 || msgs[0].Status != models.MessageStatusPending || msgs[0].Content != "" {
+			t.Errorf("同一拍的定稿没有回滚：%+v", msgs)
+		}
+		if dropErr := models.DB.Exec("DROP TRIGGER reject_discovery").Error; dropErr != nil {
+			t.Error(dropErr)
+		}
+		return agent.RunOutput{}, err
+	}}
+	tap := tapRoom(t, sid)
+	decodeChatAccepted(t, postKPTurn(hostRouter(t, NewSessionHandlers(runner), sid), sid))
 	tap.waitCount("floor_end", 1)
-
-	if got := runner.writerDirections(); strings.Join(got, "") != "一二三" {
-		t.Errorf("writer order = %v", got)
+	msgs := loadMessages(t, sid)
+	if len(msgs) != 2 || msgs[0].Status != models.MessageStatusFailed || msgs[1].Kind != models.MessageKindEvent || msgs[1].Meta.Data.Events[0].Name != "印记" {
+		t.Errorf("发布失败后应清空草稿并补发发现：%+v", msgs)
 	}
-	if got := runner.maxWriterConcurrency(); got != 1 {
-		t.Errorf("writers ran %d at a time, want strictly one", got)
-	}
-	var order []string
-	var tokens []string
-	for _, ev := range tap.got {
-		switch ev.Type {
-		case "message_new":
-			order = append(order, "new")
-		case "message_update":
-			order = append(order, "update")
-		case "writer_token":
-			tok := ev.Data.(writerTokenEvent)
-			if tok.Offset != 0 {
-				t.Errorf("token %+v: first flush of a message must start at offset 0", tok)
-			}
-			tokens = append(tokens, tok.Text)
-			if ev.Seq != 0 {
-				t.Error("writer_token must be an ephemeral event")
-			}
-		}
-	}
-	if got, want := fmt.Sprint(order), "[new update new update new update]"; got != want {
-		t.Errorf("event order = %s, want %s", got, want)
-	}
-	if strings.Join(tokens, "") != "[一][二][三]" {
-		t.Errorf("tokens = %v", tokens)
-	}
-	for i, m := range loadMessages(t, sessionID) {
-		if m.Status != models.MessageStatusDone || m.Content != "["+[]string{"一", "二", "三"}[i]+"]" {
-			t.Errorf("message %d = %+v", i, m)
-		}
+	if updates := tap.ofType("message_update"); len(updates) != 1 || updates[0].Data.(messageUpdateEvent).Status != models.MessageStatusFailed {
+		t.Errorf("不得广播已回滚的定稿：%v", updates)
 	}
 }
 
-// NOTE: 重启后出站队列在内存里已经丢失，pending 的 writer 永远写不完，会卡住 Director 的正文投递，所以启动时统一标成失败。
+// NOTE: 旧版 Writer 和新场景共用占位格式，重启后都无法续写。
 func TestFailOrphanWriters_MarksOnlyPendingWritersFailed(t *testing.T) {
 	initTestDB(t)
 	sessionID, _ := seedPlayingSession(t)
 	pending := models.Message{SessionID: sessionID, Role: models.MessageRoleAssistant, Kind: models.MessageKindWriter, Status: models.MessageStatusPending, Floor: 1, Username: "KP"}
 	finished := models.Message{SessionID: sessionID, Role: models.MessageRoleAssistant, Kind: models.MessageKindWriter, Status: models.MessageStatusDone, Floor: 1, Content: "正文", Username: "KP"}
+	pending.Content, pending.WriterDirection = "旧稿", "历史指令"
 	if err := models.DB.Create(&pending).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -607,7 +552,7 @@ func TestFailOrphanWriters_MarksOnlyPendingWritersFailed(t *testing.T) {
 	var gotPending, gotDone models.Message
 	models.DB.First(&gotPending, pending.ID)
 	models.DB.First(&gotDone, finished.ID)
-	if gotPending.Status != models.MessageStatusFailed || gotPending.Meta.Data == nil || gotPending.Meta.Data.Error != writerFailedText {
+	if gotPending.Status != models.MessageStatusFailed || gotPending.Content != "" || gotPending.WriterDirection != "历史指令" || gotPending.Meta.Data == nil || gotPending.Meta.Data.Error != writerFailedText {
 		t.Errorf("pending writer after cleanup = %+v meta=%+v", gotPending, gotPending.Meta.Data)
 	}
 	if gotDone.Status != models.MessageStatusDone || gotDone.Content != "正文" {
@@ -615,60 +560,14 @@ func TestFailOrphanWriters_MarksOnlyPendingWritersFailed(t *testing.T) {
 	}
 }
 
-// NOTE: Writer 流中途断开重试：reset 广播 writer_reset 并清空已生成正文，之后的 token 从 offset=0 重新开始，新连接补发的也只有重试后的正文。
-func TestLiveWriter_ResetRestartsStreamFromOffsetZero(t *testing.T) {
+func TestFloor_SceneErrorFailsDraftBeforeDiscoveries(t *testing.T) {
 	initTestDB(t)
 	sessionID, _, _ := seedTwoPlayerSession(t, "爱丽丝", "鲍勃")
-	tap := tapRoom(t, sessionID)
-
-	lw := startLiveWriter(sessionID, 42)
-	t.Cleanup(lw.stop)
-	lw.append("半截")
-	lw.flush()
-	lw.resetTo(0)
-	if _, ok := writerCatchUp(sessionID); ok {
-		t.Error("catch-up after reset must have no text to replay")
-	}
-	lw.append("完整正文")
-	lw.flush()
-	if ev, ok := writerCatchUp(sessionID); !ok || ev.Data.(writerTokenEvent).Text != "完整正文" {
-		t.Errorf("catch-up after restart = %+v ok=%v, want only the retried text", ev, ok)
-	}
-
-	tap.waitCount("writer_token", 2)
-	tap.waitCount("writer_reset", 1)
-	var seq []string
-	for _, ev := range tap.got {
-		if ev.Seq != 0 {
-			t.Errorf("%s must be an ephemeral event", ev.Type)
-		}
-		switch ev.Type {
-		case "writer_token":
-			tok := ev.Data.(writerTokenEvent)
-			seq = append(seq, fmt.Sprintf("token@%d:%s", tok.Offset, tok.Text))
-		case "writer_reset":
-			if got := ev.Data.(writerResetEvent).MessageID; got != 42 {
-				t.Errorf("writer_reset message_id = %d, want 42", got)
-			}
-			seq = append(seq, "reset")
-		}
-	}
-	if got, want := fmt.Sprint(seq), "[token@0:半截 reset token@0:完整正文]"; got != want {
-		t.Errorf("stream events = %s, want %s", got, want)
-	}
-}
-
-func TestFloor_WriterFailureMarksMessageFailed(t *testing.T) {
-	initTestDB(t)
-	sessionID, user1ID, _ := seedTwoPlayerSession(t, "爱丽丝", "鲍勃")
 	runner := &fakeRunner{}
-	runner.writer = func(context.Context, agent.GameContext, string, bool, func(string)) (string, error) {
-		return "", errors.New("writer provider down")
-	}
 	runner.run = func(_ context.Context, gctx agent.GameContext) (agent.RunOutput, error) {
 		publish(t, gctx, agent.RoundOutputs{Floor: 1, Events: []models.GameEvent{{Type: "clue", Name: "铜锁"}}})
-		publish(t, gctx, agent.RoundOutputs{Floor: 1, Items: []agent.Output{{Kind: agent.OutputWriter, Text: "描述"}}})
-		return agent.RunOutput{Messages: 1, Ask: &agent.AskResult{UserIDs: []uint{user1ID}, Names: []string{"爱丽丝"}}}, nil
+		gctx.SceneToken("锁孔里")
+		return agent.RunOutput{}, errors.New("director unavailable")
 	}
 	tap := tapRoom(t, sessionID)
 
@@ -685,8 +584,11 @@ func TestFloor_WriterFailureMarksMessageFailed(t *testing.T) {
 		t.Fatalf("failed writer message = %+v meta=%+v", m, m.Meta.Data)
 	}
 	update := tap.ofType("message_update")[0].Data.(messageUpdateEvent)
-	if update.Status != models.MessageStatusFailed || update.Error != writerFailedText {
+	if update.Status != models.MessageStatusFailed || update.Error != writerFailedText || update.Content == nil || *update.Content != "" {
 		t.Errorf("message_update = %+v", update)
+	}
+	if tap.ofType("message_update")[0].Seq >= tap.ofType("message_new")[1].Seq || eventField(tap.ofType("floor_end")[0], "reason") != "error" {
+		t.Errorf("应先清空草稿，再交付发现并报告错误：%v", tap.types())
 	}
 }
 
@@ -699,7 +601,7 @@ func TestFloor_PublishErrorEndsFloorWithError(t *testing.T) {
 		if err := models.DB.Migrator().DropTable(&models.Message{}); err != nil {
 			t.Errorf("drop table: %v", err)
 		}
-		publishErr = gctx.Publish(agent.RoundOutputs{Floor: 1, WriterCtx: gctx, Items: []agent.Output{{Kind: agent.OutputKP, Text: "无法落库"}}})
+		publishErr = gctx.Publish(agent.RoundOutputs{Floor: 1, Snapshot: gctx, Items: []agent.Output{{Kind: agent.OutputKP, Text: "无法落库"}}})
 		return agent.RunOutput{Stop: agent.StopError}, publishErr
 	}
 	tap := tapRoom(t, sessionID)

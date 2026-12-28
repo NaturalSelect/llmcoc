@@ -2,13 +2,11 @@ package handlers
 
 import (
 	"slices"
-	"sync"
-	"sync/atomic"
 
 	"github.com/llmcoc/server/internal/models"
 )
 
-// NOTE: 工具先提交进度，出站队列可能还在写前一拍。刷新和重连只能看到已经讲过的发现。
+// NOTE: 工具可能在公开叙述前就提交进度。刷新和重连只能看到已经讲过的发现。
 type tableDiscoveries struct {
 	players map[uint]playerDiscoveries
 	clues   map[uint]models.SessionClue
@@ -48,42 +46,15 @@ func captureDiscoveries(session models.GameSession) *tableDiscoveries {
 	return view
 }
 
-// NOTE: 强制打断时队列仍会继续，旧周期不能清掉新周期接手的快照。
-var publicTables sync.Map // sessionID -> *activeFloor
-
-func (af *activeFloor) holdDiscoveries(session models.GameSession) {
-	if prev, ok := publicTables.Load(session.ID); ok {
-		// NOTE: 同一出站队列共享可见进度，旧周期尚未送达的正文也能按顺序推进新周期的视图。
-		af.visible = prev.(*activeFloor).visible
-	} else {
-		af.visible = new(atomic.Pointer[tableDiscoveries])
-		af.visible.Store(captureDiscoveries(session))
-	}
-	publicTables.Store(session.ID, af)
-}
-
-func (h *SessionHandlers) releaseDiscoveries(af *activeFloor) {
-	if done := outboxDone(af.sessionID); done != nil {
-		select {
-		case <-done:
-		default:
-			h.enqueueOutbox(af.sessionID, outboxTask{after: func() {
-				if publicTables.CompareAndDelete(af.sessionID, af) {
-					publishCardsChanged(af.sessionID)
-				}
-			}})
-			return
-		}
-	}
-	publicTables.CompareAndDelete(af.sessionID, af)
-}
-
 func visibleSession(session *models.GameSession) *tableDiscoveries {
-	v, ok := publicTables.Load(session.ID)
-	if !ok {
+	af := getActiveFloor(session.ID)
+	if af == nil {
 		return nil
 	}
-	view := v.(*activeFloor).visible.Load()
+	view := af.visible.Load()
+	if view == nil {
+		return nil
+	}
 	if session.Status == models.SessionStatusEnded {
 		session.Status = models.SessionStatusPlaying
 	}
@@ -105,17 +76,20 @@ func (prior playerDiscoveries) applyToCard(card *models.CharacterCard) {
 	card.SocialRelations.Data = prior.socialRelations
 }
 
-// NOTE: 游戏页打开人物卡会单独取最新数据，不能绕过同一张卡的出站顺序。
+// NOTE: 游戏页单独读取人物卡时，也不能提前看到尚未公开的发现。
 func visibleCard(card *models.CharacterCard) {
-	publicTables.Range(func(_, value any) bool {
-		view := value.(*activeFloor).visible.Load()
-		prior, ok := view.players[card.UserID]
-		if !ok || prior.cardID != card.ID {
-			return true
+	activeFloors.mu.Lock()
+	defer activeFloors.mu.Unlock()
+	for _, af := range activeFloors.m {
+		view := af.visible.Load()
+		if view == nil {
+			continue
 		}
-		prior.applyToCard(card)
-		return false
-	})
+		if prior, ok := view.players[card.UserID]; ok && prior.cardID == card.ID {
+			prior.applyToCard(card)
+			return
+		}
+	}
 }
 
 func (view *tableDiscoveries) visibleClues(clues []models.SessionClue) []models.SessionClue {
