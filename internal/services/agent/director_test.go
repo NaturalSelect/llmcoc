@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -198,6 +199,36 @@ func TestPlayerInputAndOptionsAreRP(t *testing.T) {
 	}
 	if !strings.Contains(kpTurnReminder, "[PLAYER-INPUT-RP]") {
 		t.Error("turn reminder should reference [PLAYER-INPUT-RP] for the options self-check")
+	}
+}
+
+func TestDirectorKeepsPlayerDiscussionSeparateFromRulings(t *testing.T) {
+	ask := askPlayersTool().def
+	var schema struct {
+		Properties map[string]struct{ Type string }
+		Required   []string
+	}
+	if err := json.Unmarshal(ask.Parameters, &schema); err != nil {
+		t.Fatal(err)
+	}
+	if schema.Properties["relay"].Type != "boolean" || slices.Contains(schema.Required, "relay") || !slices.Contains(schema.Required, "question") {
+		t.Errorf("relay 应为可选布尔值，question 仍为必填：%+v", schema)
+	}
+	for _, tc := range []struct {
+		text string
+		want []string
+	}{
+		{kpHandbook, []string{"场外玩笑不入戏", "不逼玩家重演", "不掷骰替他们选", "哪儿变了、哪儿没变", "不自动补做旧宣言", "还去不去", "用ask_players的relay"}},
+		{kpTurnReminder, []string{"提议不是行动", "relay", "推测由玩家争论"}},
+		{ask.Description, []string{`"relay":true,"question":""`, "第一批单独调用"}},
+		{directorSummaryPrompt, []string{"谁只听过转述", "尚未证实的猜测", "仍待谁决定"}},
+		{companionSystemPrompt, []string{"同伴在等你接话"}},
+	} {
+		for _, want := range tc.want {
+			if !strings.Contains(tc.text, want) {
+				t.Errorf("缺少同伴讨论或裁定边界：%q", want)
+			}
+		}
 	}
 }
 

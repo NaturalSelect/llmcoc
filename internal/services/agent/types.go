@@ -196,6 +196,7 @@ type ToolCall struct {
 	ChaseEndReason    string                  `json:"chase_end_reason"`   // end_chase: 追逐结束原因
 	Report            string                  `json:"report"`             // report: agent self-report
 	Targets           []string                `json:"targets"`            // ask_players: 被点名的调查员名,一次只能一个
+	Relay             bool                    `json:"relay,omitempty"`
 
 	Culture string `json:"culture"`
 	Gender  string `json:"gender"`

@@ -22,8 +22,11 @@ import (
 // ——按批次收集后，不在当前批次的PC不会有声明，不能因为它们未行动就卡住narrate。
 // emitProgress 用于在拒绝分支保留原有的 SSE 提示文案。
 func directorBatchPolicy(combat **models.CombatState, chase **models.ChaseState, roundClosed *bool, pendingActions []PlayerAction, hasProgression bool, emitProgress func(string)) toolBatchPolicy {
+	// NOTE: 只允许直接接上玩家的发言，不能用无声点名略过已执行工具的后果。
+	batch := 0
 	return func(calls []llm.ToolCall) string {
-		hasResponse := false
+		batch++
+		hasResponse, relay := false, false
 		changesProgression, publishesProse := false, false
 		hasNonCompatible := false
 		respStr := ""
@@ -49,7 +52,9 @@ func directorBatchPolicy(combat **models.CombatState, chase **models.ChaseState,
 			if action == ToolNarrate || action == ToolEndGame || action == ToolAskPlayers {
 				hasResponse = true
 				if tc, err := decodeDirectorToolCall(call); err == nil {
-					if tc.Reply != "" {
+					if action == ToolAskPlayers && tc.Relay {
+						relay = true
+					} else if tc.Reply != "" {
 						respStr = tc.Reply
 					} else if tc.Question != "" {
 						respStr = tc.Question
@@ -73,7 +78,10 @@ func directorBatchPolicy(combat **models.CombatState, chase **models.ChaseState,
 			emitProgress(progressThinking)
 			return "SYSTEM REJECT: your entire batch was rejected. narrate/ask_players/end_game must not share a batch with check_rule/roll_dice/query_clues/query_character/query_relation_history/query_npc_card/grep_story/read_story/generate_npc_name — their results have to be read in an earlier round first. Split into two rounds: call the result-producing tools now, then call narrate/ask_players/end_game after reading the results. State-update tools may stay in the same batch as narrate."
 		}
-		if hasResponse && respStr == "" {
+		if relay && (batch != 1 || len(calls) != 1) {
+			return "SYSTEM REJECT: relay 只能在本周期第一批单独使用。请用普通 ask_players 交代情况并点名。"
+		}
+		if hasResponse && !relay && respStr == "" {
 			emitProgress(progressThinking)
 			return "SYSTEM REJECT: empty reply"
 		}

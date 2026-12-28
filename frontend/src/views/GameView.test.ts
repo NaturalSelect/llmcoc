@@ -529,6 +529,35 @@ describe('GameView', () => {
     wrapper.unmount()
   })
 
+  test('同伴接话保留发言权和提交回执，不在玩家之间插入空的 KP 气泡或旧选项', async () => {
+    const line = '「爱丽丝，你看的是哪座钟？」'
+    const { wrapper, ws } = await setup({
+      spotlight: { ...SPOT_ME, question: '' },
+      extraMessages: [
+        playerMessage(4, 2, { user_id: 1, content: line }),
+        { ...askMessage, id: 5, floor: 2, content: '', meta: { ask: askMessage.meta.ask } },
+      ],
+    })
+    const log = wrapper.get('[role="log"]')
+    expect(log.findAll('article').at(-1)?.text()).toContain(line)
+    expect(log.text()).not.toContain('推门进去')
+    expect(wrapper.get('[role="status"]').text()).toContain('轮到你接话')
+    await wrapper.get('footer textarea').setValue('「车站那座。」')
+    await wrapper.get('footer textarea').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    expect(log.text()).toContain('已提交你的行动')
+    ws.recv(4, 'floor_start', { floor: 3 })
+    ws.recv(5, 'message_new', { message: playerMessage(6, 3, { content: '「车站那座。」' }) })
+    ws.recv(6, 'message_new', { message: { ...askMessage, id: 7, floor: 3, content: '', meta: { ask: { user_ids: [1], names: ['鲍勃'] } } } })
+    ws.recv(7, 'spotlight', { user_ids: [1], names: ['鲍勃'], question: '', kp_floor: false })
+    ws.recv(8, 'floor_end', { floor: 3, reason: 'ask' })
+    await flushPromises()
+    expect(wrapper.find('textarea').exists()).toBe(false)
+    expect(wrapper.get('[role="status"]').text()).toContain('等 鲍勃 接话')
+    expect(log.findAll('article').slice(-2).map((a) => a.text())).toEqual([expect.stringContaining(line), expect.stringContaining('车站那座')])
+    wrapper.unmount()
+  })
+
   test('没有对应点名消息时，输入框上方保留完整的交接内容', async () => {
     const line = '信封正面一个字也没有。'
     const { wrapper } = await setup({ spotlight: { ...SPOT_ME, question: line }, extraMessages: [playerMessage(4, 2)] })

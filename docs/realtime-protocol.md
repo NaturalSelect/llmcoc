@@ -150,7 +150,7 @@ GET /api/sessions/:id/ws?token=<JWT>&since=<N>&epoch=<E>
 | `writer` | KP 通过 `begin_scene` 开启的公开正文，沿用旧类型名。Markdown 中的 `![说明](illust://<slot>)` 是配图占位，结果由 `illustration` 事件和 `meta.illustrations` 给出 |
 | `image` | 旧数据：早期由 KP 的 `generate_image` 产生的独立配图消息，新对局不再产生。画完（`done`，`images` 带落盘地址）或失败（`failed`）后才落库，并经 `message_new` 送达 |
 | `kp` | KP 的一次 `narrate` 或 `end_game` 的回复 |
-| `ask` | KP 的一次 `ask_players`：点名并交出发言权 |
+| `ask` | KP 的一次 `ask_players`：点名并交出发言权。同伴直接接话时 `content` 为空，不带推荐行动。保留此消息作为回复位置，不显示 KP 气泡 |
 | `system` | 复活提示，复活时经 `message_new` 送达。加入、离开的系统提示不会推送，也不出现在 `GET /messages` 里，客户端以 `session` 事件刷新成员列表 |
 | `event` | KP 一轮工具调用里玩家可见的结算(骰子、属性、物品、疯狂、场景)。`content` 为空，内容在 `meta.events`。公开骰等即时发布。线索、位置、物品等发现排在公开叙事或点名之后，结局奖励排在结束语之后；强制停止时仍交付已生效的记录 |
 
@@ -255,7 +255,7 @@ KP 交出（或收回）发言权。
 | 字段 | 说明 |
 | --- | --- |
 | `user_ids` / `names` | 被点名的玩家；只有他们此刻可以发言 |
-| `question` | KP 的提问 |
+| `question` | KP 的提问。同伴直接接话时为空串，仍按 `user_ids` 判断发言权 |
 | `kp_floor` | 为 true 表示 `user_ids` 为空、发言权仍在 KP 手里（玩家都不能发言，等待 KP 继续） |
 | `stop` | KP 持有发言权时，上一个周期被强制结束的原因：`host_stop`、`loop`、`stall`、`error`、`context`。空串表示没有强制结束 |
 

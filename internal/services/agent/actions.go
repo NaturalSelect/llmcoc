@@ -806,7 +806,14 @@ func (askPlayersAction) Execute(call ToolCall, actx ActionContext) []ToolResult 
 		return []ToolResult{{Action: ToolAskPlayers, Result: "SYSTEM REJECT: " + msg}}
 	}
 	question := strings.TrimSpace(call.Question)
-	if question == "" {
+	if call.Relay {
+		if question != "" || len(call.Options) != 0 {
+			return reject("relay 只交接发言权，question 必须为空且不能带 options。要说话请用普通点名。")
+		}
+		if actx.GCtx.KPFloor != "" || len(actx.GCtx.PendingActions) != 1 {
+			return reject("relay 只能接在一名玩家的发言之后，请用普通点名。")
+		}
+	} else if question == "" {
 		return reject("ask_players.question 不能为空，请写明需要被点名者决定或回应什么。")
 	}
 
@@ -889,12 +896,17 @@ func (askPlayersAction) Execute(call ToolCall, actx ActionContext) []ToolResult 
 			}
 		}
 	}
-	if actx.Combat != nil && *actx.Combat != nil && (*actx.Combat).Active {
+	combatActive := actx.Combat != nil && *actx.Combat != nil && (*actx.Combat).Active
+	chaseActive := actx.Chase != nil && *actx.Chase != nil && (*actx.Chase).Active
+	if call.Relay && (combatActive || chaseActive) {
+		return reject("战斗或追逐期间不能用 relay，请用普通点名问清行动。")
+	}
+	if combatActive {
 		for _, p := range (*actx.Combat).Participants {
 			collectPending(p.Name, p.IsNPC, p.PendingClarification, p.UserID)
 		}
 	}
-	if actx.Chase != nil && *actx.Chase != nil && (*actx.Chase).Active {
+	if chaseActive {
 		for _, p := range (*actx.Chase).Participants {
 			collectPending(p.Name, p.IsNPC, p.PendingClarification, p.UserID)
 		}
@@ -906,7 +918,11 @@ func (askPlayersAction) Execute(call ToolCall, actx ActionContext) []ToolResult 
 	if len(ids) == 0 {
 		return reject(fmt.Sprintf("ask_players.targets 没有解析出任何存活调查员，请填写一位存活调查员的角色名(当前存活：%s)。", strings.Join(aliveNames, "、")))
 	}
+	if call.Relay && hasDeclaration(actx.GCtx.PendingActions, ids[0], names[0]) {
+		return reject("relay 必须点另一位调查员接话，不能交回原发言者。")
+	}
 
+	// NOTE: 接话也保留空正文的点名记录，作为下一次提交、断线恢复和历史压缩的分界。
 	*actx.HasEnd = true
 	ask := &AskResult{UserIDs: ids, Names: names, Question: question}
 	if actx.Ask != nil {

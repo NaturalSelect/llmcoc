@@ -13,6 +13,10 @@ export function msgKind(msg: Pick<RoomMessage, 'kind' | 'role'> | null | undefin
   return 'system'
 }
 
+export function isPlayerRelay(msg: RoomMessage | undefined): boolean {
+  return msg?.kind === 'ask' && !msg.content
+}
+
 export function msgLabel(msg: RoomMessage): string {
   const kind = msgKind(msg)
   if (kind === 'player') return msg.username || '玩家'

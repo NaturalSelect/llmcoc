@@ -230,6 +230,38 @@ func TestFloor_RoundOutputsOrderedKPAsk(t *testing.T) {
 	}
 }
 
+func TestFloor_PlayerDialogueRelay(t *testing.T) {
+	const sid = 327
+	newFloorSession(t, sid)
+	prov := &sequentialFakeProvider{toolResponses: []llm.ToolChatResult{
+		toolRound(fakeToolCall("to-b", "ask_players", `{"targets":["乙"],"relay":true,"question":""}`)),
+		toolRound(fakeToolCall("to-a", "ask_players", `{"targets":["甲"],"relay":true,"question":""}`)),
+	}}
+	setFloorHandles(t, sid, prov)
+	var published []RoundOutputs
+	g := floorGctx(sid, &published)
+	g.Session.Players = askTestPlayers()
+	for i, line := range []string{"「乙，你说这钟快了多久？」", "「慢了十分钟。你看的是哪座钟？」"} {
+		speaker, listener := g.Session.Players[i], g.Session.Players[1-i]
+		g.UserName, g.UserInput = speaker.CharacterCard.Name, line
+		g.PendingActions = []PlayerAction{{UserID: speaker.UserID, PlayerName: g.UserName, Content: line}}
+		out, err := run(t.Context(), g)
+		if err != nil || out.Ask == nil || len(out.Ask.UserIDs) != 1 || out.Ask.UserIDs[0] != listener.UserID || out.Ask.Question != "" || out.DirectorSteps != 1 {
+			t.Fatalf("同伴应直接接话：%+v err=%v", out, err)
+		}
+		if len(published) != i+1 || !equalKinds(outputKinds(published[i].Items), []OutputKind{OutputAsk}) {
+			t.Fatalf("接话只应留下点名记录：%+v", published)
+		}
+		if ask := published[i].Items[0]; ask.Text != "" || len(ask.Options) != 0 || ask.Ask != out.Ask {
+			t.Fatalf("不应插入KP台词或推荐行动：%+v", ask)
+		}
+	}
+	turns := loadTranscript(t, sid, "director").Turns
+	if len(turns) != 2 || !strings.Contains(turns[0].Messages[0].Content, "钟快了多久") || !strings.Contains(turns[1].Messages[0].Content, "慢了十分钟") || strings.Contains(turns[1].Messages[0].Content, "<asked>") {
+		t.Fatal("应保留两位玩家的原话，不补写KP提问")
+	}
+}
+
 func TestFloor_PacingHintSurvivesReloadWithoutExtraRound(t *testing.T) {
 	const sid = 321
 	newFloorSession(t, sid)

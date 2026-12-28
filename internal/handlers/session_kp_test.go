@@ -246,6 +246,35 @@ func TestRoundEventMessage_SkipsRoundsWithoutEvents(t *testing.T) {
 	}
 }
 
+func TestFloor_PlayerRelayKeepsSpotlightOnReconnect(t *testing.T) {
+	initTestDB(t)
+	sid, alice, bob := seedTwoPlayerSession(t, "爱丽丝", "鲍勃")
+	setSpotlight(t, sid, &models.SpotlightState{UserIDs: []uint{alice}, Names: []string{"爱丽丝"}, Question: "钟还在走。"})
+	ask := &agent.AskResult{UserIDs: []uint{bob}, Names: []string{"鲍勃"}}
+	h := NewSessionHandlers(&fakeRunner{run: func(_ context.Context, g agent.GameContext) (agent.RunOutput, error) {
+		publish(t, g, agent.RoundOutputs{Floor: 1, Items: []agent.Output{{Kind: agent.OutputAsk, Ask: ask}}})
+		return agent.RunOutput{Messages: 1, Ask: ask}, nil
+	}})
+	tap := tapRoom(t, sid)
+	r := makeTestRouter(h, alice, "mp_user1")
+	decodeChatAccepted(t, postChat(r, sid, "「鲍勃，你听见几声？」"))
+	tap.waitCount("floor_end", 1)
+	msgs := loadMessages(t, sid)
+	if len(msgs) != 2 || msgs[0].Kind != models.MessageKindPlayer || msgs[1].Kind != models.MessageKindAsk || msgs[1].Content != "" {
+		t.Fatalf("同伴接话应保留空点名记录：%+v", msgs)
+	}
+	if meta := msgs[1].Meta.Data; meta == nil || meta.Ask == nil || len(meta.Ask.UserIDs) != 1 || meta.Ask.UserIDs[0] != bob || len(meta.Options) != 0 {
+		t.Fatalf("接话对象或选项错误：%+v", meta)
+	}
+	status := getChatStatus(t, makeTestRouter(h, bob, "mp_user2"), sid)
+	if status.Phase != "awaiting_me" || !status.Spotlight.AskedMe || status.Spotlight.Question != "" {
+		t.Fatalf("重连后仍应等待鲍勃接话：%+v", status)
+	}
+	if w := postChat(r, sid, "我又说了一句"); w.Code != http.StatusForbidden {
+		t.Fatalf("原发言者不应继续提交：%d", w.Code)
+	}
+}
+
 func TestFloor_PublishesRoundsAsSeparateMessages(t *testing.T) {
 	initTestDB(t)
 	sessionID, user1ID, _ := seedTwoPlayerSession(t, "爱丽丝", "鲍勃")

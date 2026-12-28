@@ -1,4 +1,5 @@
 // NOTE: 房间状态横幅与底部状态栏的文案。全部是 room 的纯函数
+import { isPlayerRelay } from './messages'
 import * as RS from './roomState'
 import type { Room } from './roomState'
 
@@ -76,8 +77,9 @@ export function roomBanner(room: Room | null): Banner {
     return { text: 'KP 已暂停：' + why + (room.isHost ? '，请点击「让 KP 继续」' : '，等待房主让 KP 继续'), tone: 'info', busy: false }
   }
   const names = (sp.names || []).join('、')
+  const relay = !sp.question && isPlayerRelay(room.messages.at(-1))
   if (sp.askedMe) {
-    if (!room.me.submitted) return { text: 'KP 在等你回应', tone: 'me', busy: false }
+    if (!room.me.submitted) return { text: relay ? '轮到你接话' : 'KP 在等你回应', tone: 'me', busy: false }
     const waitFor = (room.waiting.pendingNames || []).join('、')
     return {
       text: waitFor ? '已提交行动，还在等 ' + waitFor : '已提交行动，等待 KP',
@@ -88,6 +90,7 @@ export function roomBanner(room: Room | null): Banner {
   if (sp.userIds.length > 0) {
     // NOTE: 被点名的是别人（轮到我的情况已在上面返回）时，AI 陪玩在后台跑 LLM 循环，状态栏显示它的「正在思考…」；空串表示没有在想
     if (room.companionStatus) return { text: room.companionStatus, tone: 'info', busy: true }
+    if (relay) return { text: `等 ${names} 接话`, tone: 'info', busy: true }
     const w = room.waiting
     const progress = w.total > 1 ? '（' + (w.total - w.pending) + '/' + w.total + ' 已提交）' : ''
     return { text: 'KP 在等 ' + (names || '玩家') + ' 回应' + progress, tone: 'info', busy: true }

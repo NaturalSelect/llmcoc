@@ -38,7 +38,7 @@ import { emptyHandbook, normalizeHandbook } from '@/game/handbookTypes'
 import type { HandbookData } from '@/game/handbookTypes'
 import { diffHud, endSessionMessage, isInSession, myCard, NO_FLASH, ownCardAccess, playerCardAccess } from '@/game/hud'
 import type { HudFlash, HudSnapshot } from '@/game/hud'
-import { currentGameTime, msgKind, writerText } from '@/game/messages'
+import { currentGameTime, isPlayerRelay, msgKind, writerText } from '@/game/messages'
 import { buildReplayMarkdown } from '@/game/replayExport'
 import { createRoomController } from '@/game/roomController'
 import type { Frame, RoomMessage } from '@/game/roomState'
@@ -556,6 +556,7 @@ defineExpose({ viewCard })
               <ClassifierOrphanRow v-for="log in classifierPlacement.leading" :key="log.id" :log="log" />
               <template v-for="m in visibleMessages" :key="m.id">
                 <MessageItem
+                  v-if="!isPlayerRelay(m)"
                   :msg="m"
                   :room="room"
                   :players="session?.players"

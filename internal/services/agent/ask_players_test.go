@@ -269,6 +269,56 @@ func TestDirectorBatchPolicyAskPlayers(t *testing.T) {
 	})
 }
 
+func TestPlayerRelayRequiresDirectHandoff(t *testing.T) {
+	const args = `{"targets":["乙"],"question":"","relay":true}`
+	speaker := PlayerAction{UserID: 1, PlayerName: "甲", Content: "「乙？」"}
+	for _, tc := range []struct {
+		name   string
+		args   string
+		floor  string
+		extra  []PlayerAction
+		combat *models.CombatState
+		chase  *models.ChaseState
+	}{
+		{name: "未点名", args: `{"targets":[],"relay":true}`},
+		{name: "自己", args: `{"targets":["甲"],"relay":true}`},
+		{name: "多条宣言", args: args, extra: []PlayerAction{{UserID: 4, PlayerName: "丁", Content: "我开门"}}},
+		{name: "已死亡", args: `{"targets":["丙"],"relay":true}`},
+		{name: "夹带提问", args: `{"targets":["乙"],"relay":true,"question":"走吗？"}`},
+		{name: "夹带建议", args: `{"targets":["乙"],"relay":true,"options":["我走"]}`},
+		{name: "房主继续", args: args, floor: KPFloorHostContinue},
+		{name: "战斗", args: args, combat: &models.CombatState{Active: true}},
+		{name: "追逐", args: args, chase: &models.ChaseState{Active: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := GameContext{Session: models.GameSession{Players: askTestPlayers()}, KPFloor: tc.floor, PendingActions: append([]PlayerAction{speaker}, tc.extra...)}
+			var ended bool
+			var out []Output
+			call, err := decodeDirectorToolCall(policyCall("ask_players", tc.args))
+			if err != nil {
+				t.Fatal(err)
+			}
+			result := askPlayersAction{}.Execute(call, ActionContext{GCtx: &g, Combat: &tc.combat, Chase: &tc.chase, HasEnd: &ended, Outbox: &out})
+			if !strings.HasPrefix(result[0].Result, "SYSTEM REJECT") || ended || len(out) != 0 {
+				t.Fatalf("不应交接：%+v, %+v", result, out)
+			}
+		})
+	}
+	relay := policyCall("ask_players", args)
+	update := policyCall("update_location", `{"character_name":"甲","new_location":"码头"}`)
+	policy := noEncounterBatchPolicy()
+	if policy([]llm.ToolCall{update, relay}) == "" || policy([]llm.ToolCall{relay}) == "" {
+		t.Fatal("直接接话不能和其他工具同批，首批被拒后也不能再用")
+	}
+	if reject := policy([]llm.ToolCall{policyCall("ask_players", `{"targets":["乙"],"question":"码头的钟停了。"}`)}); reject != "" {
+		t.Fatalf("应允许改用普通点名：%s", reject)
+	}
+	policy = noEncounterBatchPolicy()
+	if policy([]llm.ToolCall{update}) != "" || policy([]llm.ToolCall{relay}) == "" {
+		t.Fatal("已执行过其他工具时不能略去KP交代")
+	}
+}
+
 func TestKPFloorRendering(t *testing.T) {
 	t.Run("opening不渲染intent", func(t *testing.T) {
 		out := buildKPCurrentActionBlock(GameContext{KPFloor: KPFloorOpening})

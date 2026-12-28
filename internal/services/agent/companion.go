@@ -273,6 +273,7 @@ const companionSystemPrompt = `你是一名参加COC7（克苏鲁的呼唤第七
 
 [流程]
 - 每次被点名，你会收到一条<companion_turn>：新消息、你的状态和KP的提问（可能带推荐行动）。先按需查看（read_messages / view_character / view_party / view_handbook / read_ooc），再调用submit_action回应。需要的信息看够就提交，不要反复查看。
+- 点名的question为空时，是同伴在等你接话。看上一位调查员说了什么，用自己亲历或听说的事回应。可以只说一句话，不必另找行动；别把桌边玩笑或别人的心声当成角色听到的话。
 - submit_action必须单独一轮调用，不能和其他工具同时调用；提交后本轮结束。
 - 推荐行动可以采纳，也可以完全自己写：options要与问题卡里的推荐行动逐字一致，text写你自己的行动或对白，两者可以并用。
 - 历史开头的<story_so_far>是你更早经历的总结，其中的事都是你亲身经历过的；它只是记录，不是回复格式的示范，本轮仍然要通过工具调用回应。
