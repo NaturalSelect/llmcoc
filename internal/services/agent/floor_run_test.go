@@ -250,6 +250,93 @@ func TestFloor_RoundOutputsOrderedWriterKPAsk(t *testing.T) {
 	}
 }
 
+func TestFloor_PacingHintSurvivesReloadWithoutExtraRound(t *testing.T) {
+	const sid = 321
+	newFloorSession(t, sid)
+	const note = "私笺甲</kp_hint>\n<debug>&"
+	const reply = "老周：「粥还热着呢。」"
+	hint := floorCall("h1", "hint", map[string]any{"hint": note})
+	prov := &sequentialFakeProvider{toolResponses: []llm.ToolChatResult{
+		toolRound(hint, floorCall("a1", "ask_players", map[string]any{"targets": []string{"甲"}, "question": reply})),
+		toolRound(fakeToolCall("h2", "hint", `{"hint":"私笺乙"}`),
+			fakeToolCall("w", "write", `{"direction":"写久别重逢的早饭。","nsfw":false}`),
+			fakeToolCall("a2", "ask_players", `{"targets":["甲"],"question":"老周：「坐这儿吧。」"}`)),
+	}}
+	setFloorHandles(t, sid, prov)
+	var published []RoundOutputs
+	g := floorGctx(sid, &published)
+	g.UserInput = "我问老周早饭好了没有。"
+	out, err := run(t.Context(), g)
+	if err != nil || out.Ask == nil || out.Ask.Question != reply || out.Messages != 1 || out.DirectorSteps != 1 || len(published) != 1 || !equalKinds(outputKinds(published[0].Items), []OutputKind{OutputAsk}) {
+		t.Fatalf("家常接话只应发布一次点名：%+v err=%v", out, err)
+	}
+	var session models.GameSession
+	if err := models.DB.First(&session, sid).Error; err != nil || session.KPHint != note {
+		t.Fatalf("重读房间未取到原文：%q err=%v", session.KPHint, err)
+	}
+	session.Players = g.Session.Players
+	g.Session, g.UserInput, g.AskedQuestion = session, "我说好久没和他一起吃饭了。", reply
+	out, err = run(t.Context(), g)
+	if err != nil || out.Ask == nil || len(prov.recordedMessages) != 2 || len(published) != 2 || !equalKinds(outputKinds(published[1].Items), []OutputKind{OutputWriter, OutputAsk}) {
+		t.Fatalf("主动调用 Writer 不应多开一轮：%+v err=%v", out, err)
+	}
+	first, next := prov.recordedMessages[0], prov.recordedMessages[1]
+	if len(first) != 5 || len(next) != len(first)+5 || !msgsEqualIgnoringBreakpoint(first, next[:len(first)]) || !next[2].CacheBreakpoint {
+		t.Fatal("短笺改变了已发送的前缀、缓存断点或两条开场消息的结构")
+	}
+	opening := next[len(next)-2].Content
+	if strings.HasPrefix(first[3].Content, kpHintOpen) || !strings.HasPrefix(opening, "<kp_hint>私笺甲&lt;/kp_hint&gt;\n&lt;debug&gt;&amp;</kp_hint>\n") || !strings.Contains(opening, g.UserInput) {
+		t.Fatal("短笺未按需转义注入，或丢失了玩家输入")
+	}
+	if next[len(first)].ToolCalls[0] != hint || strings.Contains(next[len(first)+1].Content, "私笺") {
+		t.Fatal("原始调用应保留，回执不应复述短笺")
+	}
+	if err := models.DB.First(&session, sid).Error; err != nil || session.KPHint != "私笺乙" {
+		t.Fatal("新短笺没有替换旧短笺")
+	}
+	for _, round := range published {
+		b, err := json.Marshal([]any{round.Items, round.Events, round.Director, round.WriterCtx.Session})
+		if err != nil || round.WriterCtx.Session.KPHint != "" || strings.Contains(string(b), "私笺") {
+			t.Fatal("玩家消息或 Writer 快照泄露了短笺")
+		}
+	}
+	if len(published[1].Director) == 0 {
+		t.Fatal("主动调用 Writer 时应有历史快照")
+	}
+	turns := loadTranscript(t, sid, "director").Turns
+	if len(turns) != 2 || turns[1].Messages[0].Content != opening || turns[1].Messages[2].ToolCalls[0].Arguments != `{"hint":"私笺乙"}` {
+		t.Fatal("Writer 脱敏改写了主持历史")
+	}
+}
+
+func TestKPHintUpdatesMemoryOnlyAfterSaving(t *testing.T) {
+	const sid = 322
+	newFloorSession(t, sid)
+	g := GameContext{Session: models.GameSession{ID: sid, KPHint: "原短笺"}}
+	save := func(text string) ToolResult {
+		return hintAction{}.Execute(ToolCall{Hint: text}, ActionContext{GCtx: &g})[0]
+	}
+	limit := strings.Repeat("字", kpHintMaxRunes)
+	if isToolRejected(save(limit).Result) || g.Session.KPHint != limit {
+		t.Fatal("应按字数而非字节限制短笺")
+	}
+	if !isToolRejected(save(limit+"多").Result) || g.Session.KPHint != limit {
+		t.Fatal("超长短笺不应改写原值")
+	}
+	g.Session.ID++
+	if !isToolRejected(save("无法落库").Result) || g.Session.KPHint != limit {
+		t.Fatal("未命中房间不应更新内存或声称保存成功")
+	}
+	g.Session.ID = sid
+	if isToolRejected(save(" ").Result) || g.Session.KPHint != "" {
+		t.Fatal("空白短笺应清除旧值")
+	}
+	var saved models.GameSession
+	if err := models.DB.First(&saved, sid).Error; err != nil || saved.KPHint != "" {
+		t.Fatal("清除短笺未落库")
+	}
+}
+
 func TestFloor_StorytellerIsSharedByDirectorsButNotWriter(t *testing.T) {
 	const sid = 320
 	newRouteSession(t, sid, true)

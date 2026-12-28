@@ -75,8 +75,11 @@ func TestEndGameArchivesWithActiveDirector(t *testing.T) {
 	if nsfw.recordedKeys[3] != "315:director_nsfw" || !reflect.DeepEqual(nsfw.recordedMessages[0][:3], prefix[:3]) || prefix[len(prefix)-1].ToolCallID != "h" {
 		t.Fatal("总结和结团必须使用实际主持的角色、head 和未落库的最后一轮结果")
 	}
+	safe := append([]llm.ChatMessage(nil), prefix...)
+	safe[len(safe)-2].ToolCalls = []llm.ToolCall{fakeToolCall("h", "hint", `{}`)}
+	safe[len(safe)-1].Content = renderDirectorToolResult(safe[len(safe)-2].ToolCalls[0], toolOutcome{result: "主持短笺已省略。"})
 	for _, idx := range []int{4, 5} {
-		assertArchivePrefix(t, nsfw, idx, prefix)
+		assertArchivePrefix(t, nsfw, idx, safe)
 		task := nsfw.recordedMessages[idx][len(prefix)].Content
 		if !strings.Contains(task, "大雾散了。") || strings.Contains(task, "暗中保留了借据") != (idx == 5) {
 			t.Fatalf("结束语缺失或草稿归属错误：%s", task)
@@ -100,6 +103,39 @@ func TestEndGameArchivesWithActiveDirector(t *testing.T) {
 	}
 	if strings.Contains(string(visible), "借据") || strings.Contains(string(visible), "后台归档") {
 		t.Fatal("归档请求或私记被追加到普通历史或发布内容里")
+	}
+}
+
+func TestKPHintRedactedFromAuxiliaryRequests(t *testing.T) {
+	hint := fakeToolCall("h", "hint", `{"hint":"私密参数"}`)
+	move := fakeToolCall("m", "update_location", `{"scene_id":"私密地点","new_location":"厨房"}`)
+	for _, receipt := range []string{
+		"私密旧回执",
+		renderDirectorToolResult(hint, toolOutcome{result: "私密回显"}),
+		renderDirectorToolResult(hint, toolOutcome{reject: "私密拒绝原因"}),
+	} {
+		msgs := []llm.ChatMessage{
+			{Role: "assistant", ToolCalls: []llm.ToolCall{hint, move}, Content: "私密说明", Reasoning: "私密推理", ReasoningBlocks: []llm.ReasoningBlock{{Text: "私密内容"}}},
+			ckTool(hint.ID, receipt), ckTool(move.ID, "已进厨房"),
+			{Role: "assistant", Content: "私密后续"},
+		}
+		turns := []models.TranscriptTurn{{Messages: llmMsgsToTranscript(msgs)}}
+		archive := directorArchive{prefix: msgs}
+		for _, view := range [][]llm.ChatMessage{directorChainForWriter(msgs), directorSummaryFormat.messages(&ContextManager{}, turns), archive.forSettlement().prefix} {
+			assertValidToolSequence(t, llmMsgsToTranscript(view))
+			b, err := json.Marshal(view)
+			if err != nil || strings.Contains(string(b), "私密") || !strings.Contains(view[0].ToolCalls[1].Arguments, "厨房") || view[1].ToolCallID != hint.ID || isToolRejected(view[1].Content) != isToolRejected(receipt) {
+				t.Fatal("短笺或进度泄露，或丢失了公开地点、回执状态与配对")
+			}
+		}
+		summary := directorSummaryFormat.wrap(turns, "公开摘要")
+		short := directorChainForWriter([]llm.ChatMessage{{Role: "user", Content: summary}, msgs[3]})
+		if strings.Contains(short[1].Content, "私密") || !strings.Contains(short[0].Content, "公开摘要") {
+			t.Fatal("短笺被总结后，后续消息仍可能引用它")
+		}
+		if !reflect.DeepEqual(llmMsgsToTranscript(msgs), turns[0].Messages) {
+			t.Fatal("脱敏改写了主持历史")
+		}
 	}
 }
 

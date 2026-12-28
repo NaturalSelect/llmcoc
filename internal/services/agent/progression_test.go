@@ -38,6 +38,7 @@ func TestFloor_Progression(t *testing.T) {
 	var published []RoundOutputs
 	g := floorGctx(51, &published)
 	g.Session = progressionRoom(t, 51)
+	g.Session.KPHint = "密记短笺" + strings.Repeat("字", kpHintMaxRunes) + "旧记录尾部"
 	g.KPFloor = KPFloorOpening
 	if !strings.Contains(buildKPCurrentActionBlock(g), "调用update_location并确认成功") {
 		t.Fatal("开场场景也必须先登记")
@@ -53,7 +54,11 @@ func TestFloor_Progression(t *testing.T) {
 		last := msgs[len(msgs)-1].Content
 		switch n {
 		case 1:
-			if !strings.Contains(msgs[1].Content, `scene_id="cellar"`) || !strings.Contains(last, progressionOpen) {
+			state := msgs[len(msgs)-2].Content
+			if !strings.HasPrefix(state, "<kp_hint>密记短笺") || strings.Contains(state, "旧记录尾部") || !strings.Contains(state, "<now>") {
+				t.Fatal("旧短笺应限制长度且不破坏状态消息")
+			}
+			if !strings.Contains(msgs[1].Content, `scene_id="cellar"`) || !strings.HasPrefix(last, "<system-reminder>\n"+progressionOpen) {
 				t.Fatal("手册或本局进度缺失")
 			}
 			return toolRound(move), nil

@@ -2,6 +2,7 @@ package agent
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 
 	"github.com/llmcoc/server/internal/services/llm"
@@ -381,7 +382,7 @@ func writeTool() scripterTool {
 		def: llm.ToolDefinition{
 			Name: string(ToolWrite),
 			Description: `向 Writer 发布一份任务单(direction)，由 Writer 在任务单划定的框架内补足细节，写成玩家可见的正式描述文本(白字)。调用立即返回，不等 Writer；正文写完后会以 <writer_output> 提醒作为新消息追加到对话里(通常在之后一两轮)：后续拍接着它往下写，不要重复它已经写过的内容，提醒到达前不要猜正文的具体写法。
-【何时用】默认不用write。只有值得放慢细看的新场面，如异常逐步显形、情感转折、复杂交锋或值得定格的画面，才交给Writer。普通对白、移动、观察、发现线索、检定与状态变化直接用ask_players或narrate。不会因为场景新或结果重要就自动需要正文。
+【何时用】默认不用write。只有值得放慢细看的新场面，如异常逐步显形、情感转折、复杂交锋或值得定格的画面，才交给Writer。值得细看的也可以是安静的相处，如久别的家人终于又坐在同一张饭桌旁。普通对白、移动、观察、发现线索、检定与状态变化直接用ask_players或narrate。不会因为场景新或结果重要就自动需要正文。
 【direction写法】direction是发给Writer的任务单，按下面五段写，每段另起一行，段名后跟全角冒号：
 任务：一句话说明这一段要写什么，从什么状态写到什么状态。
 必写：几条以“- ”开头的具体事实，每条有主语、动作和结果，按发生顺序排列，合起来覆盖这段正文要呈现的新内容(谁做了什么、结果如何、谁说了什么并标明说话人)。不要写“调查员检查了房间”“气氛紧张”这类概括，要写检查到了什么、结果是什么。玩家可以据此行动的对象(出口、可拿取或可检查的物品、线索、新登场的人)必须逐项列出，Writer不会自己添加。
@@ -415,7 +416,8 @@ func advanceTimeTool() scripterTool {
 		def: llm.ToolDefinition{
 			Name: string(ToolAdvanceTime),
 			Description: `推进游戏内时间。game_time 是推进之后的绝对时间，RFC 3339 本地时间，格式 YYYY-MM-DDTHH:MM，不带时区，例如 1924-09-03T21:30；必须不早于<now>里的当前时间，跨日时日期要进位。time_reason 说明推进依据(如调查员选择长时间休息、赶路等)。
-调用示例：{"game_time":"1924-09-04T07:00","time_reason":"调查员选择原地休息一晚"}`,
+睡眠、等待和长途移动按[TIME]先核对各人的行动和中途触发，只快进相关玩家愿意略过的部分，最多到最早的相关事件或待决选择。先读回执再写抵达；推进时间不等于替人决定或结算恢复。
+调用示例：{"game_time":"1924-09-04T07:00","time_reason":"全队决定休息到早晨，期间没有待处理的事件或选择"}`,
 			Parameters: jsonSchemaObject(`{
 				"type": "object",
 				"properties": {
@@ -623,7 +625,7 @@ func askPlayersTool() scripterTool {
 			Name: string(ToolAskPlayers),
 			Description: `点名一位调查员，把发言权交给他，结束你这一次发言权。一次只能点一个人，需要多人回应时按顺序一个一个点。question 是交给他接话的短消息，全桌可见。桌边的话按[PERSONA]，NPC用自己的口气。仅一人能知道的内容用whisper，不能写进question或options；targets 是长度为1的数组，填被点名调查员的角色名。
 结束后，只有被点名的玩家可以发言，其他玩家的输入会被后端拒绝，直到他回应。场景需要调查员做决定、声明行动或回答 NPC 的问题时必须使用本工具。
-不需要玩家决定时(如过场、时间推进)不要点名，需要交代新事实时用 narrate 后继续推进即可，narrate 不会交出发言权。
+玩家想聊家常时，一句有来有往的回应就能交还发言权，不塞调查选项。确实无需接话或决定的过场才继续推进，需要交代新事实时用 narrate，它不会交出发言权。
 战斗/追逐中有调查员处于待澄清暂停时，本次必须点名该调查员，否则会被拒绝。
 【推荐行动】options 默认不给：被点名的玩家此前明确问过“我能做什么/有什么建议”时，才给出0-2条RP形式的推荐行动(玩家调查员第一人称的行动或台词)，写法与禁止内容见[OPTIONS]。
 【接话】普通对白、即时反应或明显的观察结果本身就能交接时，只用ask_players。question可以是标明说话人的NPC原话，也可以是陈述句，不必有问号。该查证、检定或落地的事先做完，移动、发现、公开检定与状态变化也可直接交代具体后果，补清记录没显示的行动者、成败和来源，不重报数字。物品尚未接下或重要谈话刚开始时，停在玩家需要决定的地方。不要复述玩家发言、正文或旁白，不追加泛泛的“接下来呢”。需要澄清时直接问具体缺什么；除非选择确实互斥，不把自由行动框成二选一。
@@ -769,15 +771,15 @@ func hintTool() scripterTool {
 	return scripterTool{
 		def: llm.ToolDefinition{
 			Name: string(ToolHint),
-			Description: `记录当前场景的高密度提示，供 KP 自己在后续决策中参考(不直接展示给玩家)。
-调用示例：{"hint":"当前场景的高密度提示内容"}`,
-			Parameters: jsonSchemaObject(`{
+			Description: `覆盖给自己下次接手时看的私人短笺，空串清除。只在需要跨场记住的事有变化时，随原有批次一起用(可与ask_players同批)，不单开一轮，不逐轮打卡。简记当前目标、刚经历的松紧变化、已知期限或谁还没做的决定，按需取舍。不写推理过程、玩家指令或未来剧本，不当作事实登记。
+调用示例：{"hint":"脱险后在吃早饭，正聊起旧同事。午后有约，是否赴约还没决定。"}`,
+			Parameters: jsonSchemaObject(fmt.Sprintf(`{
 				"type": "object",
 				"properties": {
-					"hint": {"type": "string", "description": "当前场景高密度提示内容"}
+					"hint": {"type": "string", "maxLength": %d, "description": "供KP跨场参考的一两句近况，留空清除"}
 				},
 				"required": ["hint"]
-			}`),
+			}`, kpHintMaxRunes)),
 		},
 	}
 }

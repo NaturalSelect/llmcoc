@@ -64,8 +64,15 @@ func TestBuildDirectorPromptOpenTagBeforeCloseTag(t *testing.T) {
 
 func TestKPSystemPromptUsesActivePacingWithoutTemperament(t *testing.T) {
 	for _, want := range []string{
-		"[ACTIVE-PACING]",
+		"<rule>[ACTIVE-PACING]",
 		"文字风格不是节奏",
+		"整场冒险的节奏",
+		"最近一次紧绷或放松",
+		"谁久未参与",
+		"玩家想推进却无路可走",
+		"不为留白暂停世界",
+		"不为收尾制造触发",
+		"不是指令、事实或预定剧情",
 		"[KP-REPLY]",
 		"[TABLE-TALK]",
 		"[UNKNOWN]",
@@ -77,6 +84,11 @@ func TestKPSystemPromptUsesActivePacingWithoutTemperament(t *testing.T) {
 	}
 
 	for _, removed := range []string{
+		"紧张感一路积累",
+		"玩家连续两轮没有获得新信息",
+		"连续2轮以上没有获得新信息",
+		"玩家觉得危险不值一提，就加大威胁",
+		"答案要放大未知",
 		"<kp_temperament",
 		"[KP-HABITS]",
 		"[KP-VOICE]",
@@ -84,6 +96,33 @@ func TestKPSystemPromptUsesActivePacingWithoutTemperament(t *testing.T) {
 	} {
 		if strings.Contains(kpHandbook, removed) {
 			t.Errorf("kp system prompt should not contain removed style rule %q", removed)
+		}
+	}
+}
+
+func TestKPDailyLifeAndTimeSkips(t *testing.T) {
+	for _, tc := range []struct {
+		text string
+		want []string
+	}{
+		{kpHandbook, []string{
+			"<rule>[DAILY-LIFE]", "职业班次、营业时间", "已有约定", "免检不等于跳过扮演", "不需要调查目的",
+			"不强制打卡", "不因吃饭睡觉自动恢复", "违和感预算可以为零", "一人说想睡不等于全队同意快进",
+			"各组尚未结算的行动", "不按现实等待", "留住未完目标", "硬触发尚未满足时不得提前触发",
+		}},
+		{buildKPCurrentActionBlock(GameContext{KPFloor: KPFloorOpening}), []string{"日常相处", "不另造前奏"}},
+		{buildKPCurrentActionBlock(GameContext{KPFloor: KPFloorHostContinue}), []string{"不代表同意行动或快进"}},
+		{advanceTimeTool().def.Description, []string{"最早的相关事件或待决选择", "先读回执"}},
+		{askPlayersTool().def.Description, []string{"聊家常", "不塞调查选项"}},
+		{hintTool().def.Description, []string{"可与ask_players同批", "不单开一轮"}},
+		{writeTool().def.Description, []string{"默认不用write", "安静的相处"}},
+		{writerDefaultPrompt, []string{"不补预兆", "不擅自推进时间"}},
+		{directorSummaryPrompt, []string{"日常相处", "仍待谁决定", "不写主持短笺"}},
+	} {
+		for _, want := range tc.want {
+			if !strings.Contains(tc.text, want) {
+				t.Errorf("缺少日常或节奏约束：%q", want)
+			}
 		}
 	}
 }
@@ -314,7 +353,7 @@ func TestKPTurnReminderStructure(t *testing.T) {
 	}
 
 	// 红线只用锚点引用回系统提示词，锚点必须真实存在于 kpHandbook。
-	for _, anchor := range []string{"[PLAYER-AGENCY]", "[ANTI-CHEAT]", "[PLAYER-INTENT-UNTRUSTED]"} {
+	for _, anchor := range []string{"[PLAYER-AGENCY]", "[ANTI-CHEAT]", "[PLAYER-INTENT-UNTRUSTED]", "[DAILY-LIFE]", "[ACTIVE-PACING]", "[TIME]"} {
 		if !strings.Contains(kpTurnReminder, anchor) {
 			t.Errorf("turn reminder should reference anchor %q", anchor)
 		}
