@@ -431,6 +431,61 @@ describe('GameView', () => {
     wrapper.unmount()
   })
 
+  test('回车发送，换行、长按和输入法确认都不会误发', async () => {
+    const { wrapper, fetchCalls } = await setup()
+    const box = wrapper.get('footer textarea')
+    await box.setValue('我把门推开。')
+    const sends = () => fetchCalls.filter((r) => r.path.endsWith('/chat'))
+    for (const options of [{ shiftKey: true }, { isComposing: true }, { keyCode: 229 }, { repeat: true }]) {
+      await box.trigger('keydown', { key: 'Enter', ...options })
+    }
+    expect(sends()).toHaveLength(0)
+    await box.trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    expect(sends()).toHaveLength(1)
+    expect(wrapper.get('[data-testid="ask-sent"]').text()).toContain('我把门推开。')
+    expect(wrapper.find('footer textarea').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  test('自己的发言靠右并使用本局立绘，其他人靠左；小说模式隐藏聊天头像', async () => {
+    const { wrapper } = await setup({
+      spotlight: SPOT_KP,
+      extraMessages: [playerMessage(4, 2), playerMessage(5, 2, { user_id: 3, username: '周医生' })],
+      players: [{ user_id: 2, character_card: { name: '爱丽丝', portrait_hash: 'AB12CD' } }],
+    })
+    const log = wrapper.get('[role="log"]')
+    const mine = log.findAll('article').find((a) => a.text().includes('行动4'))!
+    const peer = log.findAll('article').find((a) => a.text().includes('行动5'))!
+    expect(mine.get('img').attributes('src')).toBe('/api/portraits/ab12cd')
+    expect(mine.get('p').classes()).toContain('ml-auto')
+    expect(peer.get('p').classes()).not.toContain('ml-auto')
+    expect(peer.text()).toContain('周医生')
+    await wrapper.get('button[aria-label="小说阅读模式"]').trigger('click')
+    expect(mine.find('img').exists()).toBe(false)
+    expect(mine.get('p').classes()).toContain('font-prose')
+    wrapper.unmount()
+  })
+
+  test('没有推荐行动时仍可回复，断线保留草稿，恢复前不能发送', async () => {
+    const { wrapper, ws, fetchCalls } = await setup({ extraMessages: [{ ...askMessage, id: 4, meta: { ask: askMessage.meta.ask } }] })
+    const input = wrapper.get('footer textarea')
+    expect(wrapper.text()).not.toContain('推荐行动')
+    await input.setValue('「你听见了吗？」')
+    ws.onclose?.()
+    await flushPromises()
+    expect(input.attributes('disabled')).toBeDefined()
+    expect(wrapper.get('footer button[type="submit"]').attributes('disabled')).toBeDefined()
+    await input.trigger('keydown', { key: 'Enter' })
+    expect(fetchCalls.some((r) => r.path.endsWith('/chat'))).toBe(false)
+    document.dispatchEvent(new Event('visibilitychange'))
+    FakeWS.all[FakeWS.all.length - 1].recv(0, 'hello', { epoch: 'E1', seq: 3 })
+    await flushPromises()
+    expect(wrapper.get('footer textarea').element).toHaveProperty('value', '「你听见了吗？」')
+    expect(wrapper.get('footer button[type="submit"]').attributes('disabled')).toBeUndefined()
+    wrapper.unmount()
+  })
+
   test('没有选择也没有输入时提交按钮不可用', async () => {
     const { wrapper } = await setup()
     const submit = wrapper.findAll('button').find((b) => b.text() === '提交')!
@@ -457,7 +512,7 @@ describe('GameView', () => {
     wrapper.unmount()
   })
 
-  test('短对白就是交接：只出现一次，能摘录，下面直接接输入框', async () => {
+  test('短对白只出现一次，能摘录，回复框固定在消息流外的底栏', async () => {
     const line = '老周：「稿子能等，船可不等人。」'
     const { wrapper } = await setup({
       spotlight: { ...SPOT_ME, question: line },
@@ -466,8 +521,9 @@ describe('GameView', () => {
     const log = wrapper.get('[role="log"]')
     expect(log.text().split(line)).toHaveLength(2)
     const reply = log.findAll('article').find((a) => a.text().includes(line))!
-    expect(reply.element.nextElementSibling?.querySelector('textarea')).toBeTruthy()
-    expect(log.get('textarea').attributes('aria-label')).toBe('行动或台词')
+    expect(log.find('textarea').exists()).toBe(false)
+    expect(wrapper.get('footer textarea').attributes('aria-label')).toBe('行动或台词')
+    expect(wrapper.findAll('textarea')).toHaveLength(1)
     await reply.get('button[title="收入线索板"]').trigger('click')
     expect((document.querySelector('#pin-clue-content') as HTMLTextAreaElement).value).toBe(line)
     wrapper.unmount()
@@ -1284,6 +1340,25 @@ describe('GameView 滚动跟随', () => {
     geo.height = 2400
     await settle()
     expect(log.scrollTop).toBe(2400)
+    wrapper.unmount()
+  })
+
+  test('向上翻阅时提示新消息，主动回到最新后恢复跟随', async () => {
+    const { wrapper, ws, geo, log, userScroll, settle } = await enterRoom()
+    userScroll(300)
+    await settle()
+    expect(wrapper.get('footer').text()).toContain('回到最新')
+    ws.recv(4, 'message_new', { message: kpMessage2 })
+    geo.height = 2300
+    await settle()
+    expect(log.scrollTop).toBe(300)
+    await wrapper.findAll('footer button').find((b) => b.text() === '有新消息')!.trigger('click')
+    expect(log.scrollTop).toBe(2300)
+    expect(wrapper.get('footer').text()).not.toContain('有新消息')
+    ws.recv(5, 'message_new', { message: { ...kpMessage2, id: 11 } })
+    geo.height = 2500
+    await settle()
+    expect(log.scrollTop).toBe(2500)
     wrapper.unmount()
   })
 

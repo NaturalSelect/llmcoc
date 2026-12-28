@@ -10,6 +10,7 @@ export interface CardStats {
 export interface CharacterCard {
   id?: number
   name?: string
+  portrait_hash?: string
   stats?: CardStats
   [key: string]: unknown
 }

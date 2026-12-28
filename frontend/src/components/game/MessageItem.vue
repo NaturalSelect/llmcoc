@@ -9,12 +9,12 @@ import {
   Coins,
   Dices,
   EyeOff,
+  Feather,
   Footprints,
   Hand,
   HeartPulse,
   Lock,
   MapPin,
-  MessageSquareQuote,
   NotebookPen,
   Package,
   Pin,
@@ -32,6 +32,8 @@ import type { Component } from 'vue'
 import { api } from '@/api/client'
 import type { WriterDirection } from '@/api/adminTypesCore'
 import type { ClassifierLog } from '@/api/classifierTypes'
+import type { SessionPlayer } from '@/api/types'
+import { portraitSrc } from '@/components/character/characterLogic'
 import ClassifierChips from '@/components/game/ClassifierChips.vue'
 import { describeEvent, eventsOf } from '@/game/events'
 import type { EventIcon, EventTone } from '@/game/events'
@@ -54,12 +56,25 @@ import { useAuthStore } from '@/stores/auth'
 import { fmtDuration, fmtStepAvg, fmtTime } from '@/utils/format'
 import { renderProse } from '@/utils/markdown'
 
-const props = defineProps<{ msg: RoomMessage; room: Room; canPinClue?: boolean; classifierLogs?: readonly ClassifierLog[] }>()
+const props = defineProps<{
+  msg: RoomMessage
+  room: Room
+  players?: SessionPlayer[]
+  novelMode?: boolean
+  canPinClue?: boolean
+  classifierLogs?: readonly ClassifierLog[]
+}>()
 const emit = defineEmits<{ preview: [src: string]; pinClue: [msg: RoomMessage] }>()
 const auth = useAuthStore()
 
 const kind = computed(() => msgKind(props.msg))
 const mine = computed(() => isMyMessage(props.msg, props.room.userId))
+const character = computed(() => props.players?.find((p) => p.user_id === Number(props.msg.user_id))?.character_card)
+const playerName = computed(() => character.value?.name || msgLabel(props.msg))
+const portrait = computed(() => portraitSrc(character.value))
+const dialogue = computed(() => kind.value === 'kp' || kind.value === 'ask')
+const outgoing = computed(() => mine.value && !props.novelMode)
+const keeperBubble = computed(() => dialogue.value && !props.novelMode)
 // NOTE: 分类器结果是管理员的调试信息，只挂在玩家消息下。这里再检查一次角色，非管理员即使被传了记录也不会在 DOM 里出现
 const classifierShown = computed(() => (auth.isAdmin && kind.value === 'player' ? (props.classifierLogs ?? []) : []))
 const time = computed(() => timeOf(props.msg))
@@ -148,30 +163,44 @@ const EVENT_TONES: Record<EventTone, string> = {
 </script>
 
 <template>
-  <article :class="msg._new ? 'fade-up' : ''">
-    <!-- NOTE: 剧情（writer）是无框的衬线连续正文，像书页；旁白（kp / ask）是 KP 开口说话，放进淡琥珀底的对话框；系统消息居中且两侧用发丝线 -->
+  <article class="min-w-0 [overflow-wrap:anywhere]" :class="{ 'fade-up': msg._new }">
     <div v-if="kind === 'system'" class="flex items-center gap-3 text-xs text-fg-subtle">
       <span class="h-px flex-1 bg-line" aria-hidden="true" />
       <p class="max-w-[85%] whitespace-pre-wrap text-center">{{ msg.content }}</p>
       <span class="h-px flex-1 bg-line" aria-hidden="true" />
     </div>
 
-    <!-- 玩家发言：安静的气泡，不用彩色边框 -->
-    <div v-else-if="kind === 'player'" class="w-fit max-w-full rounded-xl bg-surface-2 px-4 py-3 sm:max-w-[85%]" :class="mine ? 'ml-auto' : ''">
-      <div class="mb-1 flex flex-wrap items-baseline gap-x-2">
-        <span class="text-sm font-medium text-accent">{{ msgLabel(msg) }}</span>
-        <span class="text-xs tabular-nums text-fg-subtle">{{ fmtTime(msg.created_at as string | undefined) }}</span>
-        <span v-if="time" class="ml-auto inline-flex items-center gap-1 text-xs tabular-nums text-fg-subtle" :title="time.elapsed || undefined">
-          <Clock :size="16" :stroke-width="1.75" class="shrink-0" />
-          {{ time.label }}
-        </span>
+    <div
+      v-else-if="kind === 'player'"
+      class="flex items-start gap-2 sm:gap-3"
+      :class="[novelMode ? '' : 'w-fit max-w-[92%] sm:max-w-[85%]', { 'ml-auto flex-row-reverse': outgoing }]"
+    >
+      <span
+        v-if="!novelMode"
+        class="grid size-8 shrink-0 place-items-center overflow-hidden rounded-full text-sm font-semibold sm:size-9"
+        :class="mine ? 'bg-accent/20 text-accent-strong' : 'bg-info/15 text-info'"
+        aria-hidden="true"
+      >
+        <img v-if="portrait" :src="portrait" alt="" loading="lazy" class="size-full object-cover object-top" />
+        <template v-else>{{ [...playerName][0] }}</template>
+      </span>
+      <div class="min-w-0">
+        <div class="mb-1 flex flex-wrap items-baseline gap-x-2 text-xs tabular-nums text-fg-subtle" :class="{ 'flex-row-reverse': outgoing }">
+          <span class="text-sm font-medium text-fg-muted">{{ playerName }}</span>
+          <span>{{ fmtTime(msg.created_at as string | undefined) }}</span>
+          <span v-if="time" class="inline-flex items-center gap-1" :title="time.elapsed || undefined">
+            <Clock :size="13" class="shrink-0" />{{ time.label }}
+          </span>
+        </div>
+        <p
+          class="w-fit max-w-full leading-relaxed whitespace-pre-wrap text-fg"
+          :class="novelMode ? 'font-prose text-prose' : ['rounded-2xl px-3.5 py-2.5', mine ? 'ml-auto rounded-tr-md bg-accent/20' : 'rounded-tl-md bg-surface-2']"
+        >{{ msg.content }}</p>
       </div>
-      <p class="whitespace-pre-wrap text-sm leading-relaxed text-fg">{{ msg.content }}</p>
     </div>
 
-    <!-- KP 工具结算：紧凑的一行一条，不带表头，不判成败(成败由 KP 在叙事里说) -->
-    <ul v-else-if="kind === 'event'" class="space-y-1 text-xs text-fg-muted" aria-label="KP 结算">
-      <li v-for="(ev, idx) in events" :key="idx" class="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+    <ul v-else-if="kind === 'event'" class="mx-auto flex max-w-full flex-wrap justify-center gap-1.5 text-xs text-fg-muted" aria-label="KP 结算">
+      <li v-for="(ev, idx) in events" :key="idx" class="flex max-w-full flex-wrap items-center justify-center gap-x-1.5 gap-y-0.5 rounded-xl bg-surface px-2.5 py-1">
         <component :is="EVENT_ICONS[ev.icon]" :size="16" :stroke-width="1.75" class="shrink-0" :class="EVENT_TONES[ev.tone]" />
         <span :class="ev.tone === 'danger' ? 'text-danger' : ''">{{ ev.text }}</span>
         <b v-if="ev.value" class="font-semibold tabular-nums" :class="ev.tone === 'plain' ? 'text-accent' : EVENT_TONES[ev.tone]">{{ ev.value }}</b>
@@ -179,23 +208,25 @@ const EVENT_TONES: Record<EventTone, string> = {
       </li>
     </ul>
 
-    <div
-      v-else
-      :class="
-        isPrivate
-          ? 'rounded-xl border border-info/40 bg-info/10 px-4 py-3'
-          : kind === 'kp' || kind === 'ask'
-            ? 'rounded-xl bg-accent/10 px-4 py-3'
-            : ''
-      "
-    >
-      <div class="mb-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-fg-subtle">
+    <div v-else :class="keeperBubble ? 'relative max-w-[96%] pl-10 sm:max-w-[90%] sm:pl-12' : 'py-1'">
+      <span
+        v-if="keeperBubble"
+        class="absolute top-0 left-0 grid size-8 place-items-center rounded-full sm:size-9"
+        :class="isPrivate ? 'bg-info/15 text-info' : 'bg-accent text-accent-fg'"
+        aria-hidden="true"
+      >
+        <Lock v-if="isPrivate" :size="16" />
+        <Feather v-else :size="18" />
+      </span>
+      <div class="mb-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-fg-subtle">
+        <span v-if="dialogue" class="text-sm font-semibold" :class="isPrivate ? 'text-info' : 'text-accent'">KP</span>
         <span
+          v-if="isPrivate || !dialogue || kind === 'ask'"
           class="inline-flex items-center gap-1 font-medium"
-          :class="isPrivate ? 'text-info' : kind === 'kp' || kind === 'ask' ? 'text-accent' : ''"
+          :class="isPrivate ? 'text-info' : dialogue ? 'text-accent' : 'text-fg-muted'"
         >
           <template v-if="isPrivate">
-            <Lock :size="14" :stroke-width="1.75" class="shrink-0" />
+            <Lock v-if="novelMode" :size="14" class="shrink-0" />
             密讯 · 仅 {{ recipientName || '你' }} 可见
           </template>
           <template v-else-if="kind === 'ask' && names.length">
@@ -204,8 +235,7 @@ const EVENT_TONES: Record<EventTone, string> = {
           </template>
           <template v-else>
             <BookOpenText v-if="kind === 'writer'" :size="16" :stroke-width="1.75" class="shrink-0" />
-            <MessageSquareQuote v-else-if="kind === 'kp' || kind === 'ask'" :size="16" :stroke-width="1.75" class="shrink-0" />
-            {{ msgLabel(msg) }}
+            {{ kind === 'ask' ? '点名' : msgLabel(msg) }}
           </template>
         </span>
         <span
@@ -251,16 +281,16 @@ const EVENT_TONES: Record<EventTone, string> = {
         <button
           v-if="showPinButton"
           type="button"
-          class="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 transition hover:bg-surface-3 hover:text-accent"
+          class="inline-flex size-6 items-center justify-center rounded-full transition hover:bg-surface-3 hover:text-accent"
           title="收入线索板"
           aria-label="收入线索板"
           @click="emit('pinClue', msg)"
         >
-          <Pin :size="13" :stroke-width="1.75" class="shrink-0" />
-          收线索
+          <Pin :size="14" :stroke-width="1.75" class="shrink-0" />
         </button>
-        <span v-if="time" class="ml-auto inline-flex items-center gap-1 tabular-nums" :title="time.elapsed || undefined">
-          <Clock :size="16" :stroke-width="1.75" class="shrink-0" />
+        <span v-if="kind === 'writer'" class="h-px min-w-4 flex-1 bg-line" aria-hidden="true" />
+        <span v-if="time" class="inline-flex items-center gap-1 tabular-nums" :title="time.elapsed || undefined">
+          <Clock :size="13" :stroke-width="1.75" class="shrink-0" />
           {{ time.label }}
         </span>
       </div>
@@ -317,7 +347,10 @@ const EVENT_TONES: Record<EventTone, string> = {
         </div>
       </div>
 
-      <div v-else-if="kind === 'kp' || kind === 'ask'">
+      <div
+        v-else-if="dialogue"
+        :class="novelMode ? 'font-prose' : ['w-fit max-w-full rounded-2xl rounded-tl-md px-3.5 py-2.5', isPrivate ? 'border border-info/40 bg-info/10' : 'bg-surface-2']"
+      >
         <!-- NOTE: 旁白同样是 AI 生成的不可信文字，和 writer 正文走同一个 renderProse，没有配图，所以不传 illustrations -->
         <div class="narration-md text-base leading-relaxed text-fg" v-html="renderProse(msg.content)" />
         <p v-if="isEndedMessage(msg)" class="mt-3 text-sm font-medium text-accent">— 游戏结束 —</p>

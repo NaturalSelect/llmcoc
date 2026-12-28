@@ -139,16 +139,19 @@ async function send() {
       <div
         v-for="m in messages"
         :key="m.id"
-        class="rounded-lg px-3 py-2"
-        :class="m.user_id === userId ? 'bg-accent/15' : 'bg-surface-2'"
+        class="flex max-w-[90%] flex-col gap-1"
+        :class="m.user_id === userId ? 'ml-auto items-end' : 'items-start'"
       >
-        <div class="mb-0.5 flex items-baseline justify-between gap-2 text-xs">
+        <div class="flex max-w-full items-baseline gap-2 text-xs" :class="{ 'flex-row-reverse': m.user_id === userId }">
           <span class="truncate font-medium" :class="m.user_id === userId ? 'text-accent' : 'text-fg-muted'">
             {{ senderLabel(m) }}
           </span>
           <span class="shrink-0 tabular-nums text-fg-subtle">{{ fmtTime(m.created_at) }}</span>
         </div>
-        <p class="whitespace-pre-wrap break-words text-xs leading-relaxed text-fg">{{ m.content }}</p>
+        <p
+          class="max-w-full rounded-2xl px-3 py-2 text-sm leading-relaxed whitespace-pre-wrap text-fg [overflow-wrap:anywhere]"
+          :class="m.user_id === userId ? 'rounded-tr-md bg-accent/20' : 'rounded-tl-md bg-surface-2'"
+        >{{ m.content }}</p>
       </div>
     </div>
 
@@ -160,7 +163,7 @@ async function send() {
         maxlength="500"
         placeholder="在桌边说点什么…"
         aria-label="桌边讨论输入"
-        class="min-w-0 flex-1 rounded-lg border border-line bg-bg px-3 py-1.5 text-xs text-fg placeholder:text-fg-subtle focus:border-accent focus:outline-none"
+        class="min-w-0 flex-1 rounded-full border border-line-strong bg-surface-2 px-3.5 py-2 text-base text-fg placeholder:text-fg-subtle focus:border-accent focus:outline-none lg:text-sm"
       />
       <BaseButton type="submit" size="sm" :loading="sending" :disabled="!draft.trim()" aria-label="发送桌边消息">
         <Send :size="14" :stroke-width="1.75" />

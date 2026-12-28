@@ -4,7 +4,6 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import type { Session } from '@/api/types'
 import BaseButton from '@/components/base/BaseButton.vue'
-import StampBadge from '@/components/base/StampBadge.vue'
 import { startBlockedReason } from '@/game/companion'
 import { isInSession, statusLabel } from '@/game/hud'
 
@@ -86,24 +85,27 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <header class="z-10 flex h-14 shrink-0 items-center gap-3 border-b border-line bg-bg px-4">
+  <header class="z-10 flex h-15 shrink-0 items-center gap-1 border-b border-line bg-surface px-2 sm:gap-2 sm:px-4">
     <RouterLink
       to="/sessions"
-      class="inline-flex shrink-0 items-center gap-1.5 rounded-lg p-1 text-sm text-fg-subtle transition hover:text-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+      class="grid size-9 shrink-0 place-items-center rounded-full text-fg-muted transition hover:bg-surface-2 hover:text-fg focus-visible:outline-accent"
       aria-label="返回房间列表"
     >
-      <ArrowLeft :size="16" :stroke-width="1.75" />
-      <span class="hidden sm:inline">返回</span>
+      <ArrowLeft :size="20" />
     </RouterLink>
-    <span class="min-w-0 flex-1 truncate text-base font-semibold text-fg">{{ session.name }}</span>
-    <span v-if="scenarioName" class="hidden shrink-0 truncate text-sm text-fg-subtle md:inline">{{ scenarioName }}</span>
-    <StampBadge class="shrink-0" :tone="session.status === 'playing' ? 'moss' : session.status === 'lobby' ? 'ledger' : 'faint'">
-      {{ statusLabel(session.status) }}
-    </StampBadge>
+    <div class="min-w-0 flex-1">
+      <h1 class="truncate text-base font-semibold text-fg" :title="session.name">{{ session.name }}</h1>
+      <p class="flex items-center gap-1.5 text-xs text-fg-muted">
+        <span class="size-1.5 shrink-0 rounded-full" :class="session.status === 'playing' ? 'bg-success' : session.status === 'lobby' ? 'bg-accent' : 'bg-fg-subtle'" />
+        <span class="shrink-0">{{ statusLabel(session.status) }}</span>
+        <span class="shrink-0">· {{ session.players?.length ?? 0 }} 人</span>
+        <span v-if="scenarioName" class="hidden truncate sm:inline">· {{ scenarioName }}</span>
+      </p>
+    </div>
 
     <button
       type="button"
-      class="inline-flex shrink-0 items-center justify-center rounded-lg p-1.5 text-fg-subtle transition hover:bg-surface-2 hover:text-fg lg:hidden"
+      class="inline-flex size-9 shrink-0 items-center justify-center rounded-full text-fg-muted transition hover:bg-surface-2 hover:text-fg lg:hidden"
       aria-label="打开调查手册"
       title="调查手册"
       @click="emit('openHandbook')"
@@ -113,7 +115,7 @@ onBeforeUnmount(() => {
 
     <button
       type="button"
-      class="relative inline-flex shrink-0 items-center justify-center rounded-lg p-1.5 text-fg-subtle transition hover:bg-surface-2 hover:text-fg lg:hidden"
+      class="relative inline-flex size-9 shrink-0 items-center justify-center rounded-full text-fg-muted transition hover:bg-surface-2 hover:text-fg lg:hidden"
       aria-label="打开桌边讨论"
       title="桌边讨论"
       @click="emit('openOoc')"
@@ -128,7 +130,7 @@ onBeforeUnmount(() => {
 
     <button
       type="button"
-      class="inline-flex shrink-0 items-center justify-center rounded-lg p-1.5 transition hover:bg-surface-2 hover:text-fg"
+      class="inline-flex size-9 shrink-0 items-center justify-center rounded-full transition hover:bg-surface-2 hover:text-fg"
       :class="novelMode ? 'bg-accent/15 text-accent' : 'text-fg-subtle'"
       :aria-pressed="Boolean(novelMode)"
       aria-label="小说阅读模式"
@@ -140,7 +142,7 @@ onBeforeUnmount(() => {
 
     <button
       type="button"
-      class="inline-flex shrink-0 items-center justify-center rounded-lg p-1.5 text-fg-subtle transition hover:bg-surface-2 hover:text-fg"
+      class="hidden size-9 shrink-0 items-center justify-center rounded-full text-fg-muted transition hover:bg-surface-2 hover:text-fg sm:inline-flex"
       aria-label="导出 Markdown 战报"
       title="导出 Markdown 战报"
       @click="emit('exportReplay')"
@@ -150,7 +152,7 @@ onBeforeUnmount(() => {
 
     <button
       type="button"
-      class="inline-flex shrink-0 items-center justify-center rounded-lg p-1.5 text-fg-subtle transition hover:bg-surface-2 hover:text-fg"
+      class="hidden size-9 shrink-0 items-center justify-center rounded-full text-fg-muted transition hover:bg-surface-2 hover:text-fg sm:inline-flex"
       :aria-pressed="soundEnabled !== false"
       aria-label="回合提示音开关"
       :title="soundEnabled !== false ? '已开启点名提示音（点击静音）' : '已静音点名提示音（点击开启）'"
@@ -160,7 +162,7 @@ onBeforeUnmount(() => {
       <VolumeX v-else :size="16" :stroke-width="1.75" />
     </button>
 
-    <div class="hidden shrink-0 items-center gap-2 sm:flex">
+    <div class="hidden shrink-0 items-center gap-2 md:flex">
       <BaseButton
         v-for="a in actions"
         :key="a.key"
@@ -175,7 +177,7 @@ onBeforeUnmount(() => {
       </BaseButton>
     </div>
 
-    <div ref="menuRoot" class="relative shrink-0 sm:hidden">
+    <div ref="menuRoot" class="relative shrink-0 md:hidden">
       <BaseButton
         variant="ghost"
         size="sm"
@@ -190,8 +192,25 @@ onBeforeUnmount(() => {
         v-if="menuOpen"
         id="game-header-menu"
         role="menu"
-        class="absolute right-0 top-full z-50 mt-2 min-w-36 rounded-xl border border-line bg-surface-2 p-1 shadow-panel"
+        class="absolute right-0 top-full z-50 mt-2 max-h-[65dvh] min-w-44 overflow-auto rounded-xl border border-line bg-surface-2 p-1 shadow-panel"
       >
+        <button
+          type="button"
+          role="menuitem"
+          class="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-sm text-fg hover:bg-surface-3 sm:hidden"
+          @click="menuOpen = false; emit('toggleSound')"
+        >
+          <Volume2 v-if="soundEnabled !== false" :size="16" /><VolumeX v-else :size="16" />
+          {{ soundEnabled !== false ? '关闭提示音' : '开启提示音' }}
+        </button>
+        <button
+          type="button"
+          role="menuitem"
+          class="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-sm text-fg hover:bg-surface-3 sm:hidden"
+          @click="menuOpen = false; emit('exportReplay')"
+        >
+          <Download :size="16" />导出战报
+        </button>
         <button
           v-for="a in actions"
           :key="a.key"

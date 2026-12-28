@@ -15,10 +15,10 @@ const hasLuck = computed(() => props.card.stats?.luck !== undefined)
 </script>
 
 <template>
-  <div class="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1.5 border-b border-line bg-surface px-4 py-2">
+  <div class="flex shrink-0 items-center gap-3 overflow-x-auto border-b border-line bg-surface px-3 py-1.5 whitespace-nowrap [&>*]:shrink-0 sm:gap-4 sm:px-4">
     <span class="max-w-32 truncate text-sm font-medium text-fg">{{ card.name || '调查员' }}</span>
-    <StatBar class="w-40" label="HP" tone="hp" :value="statNum(card, 'hp')" :max="statNum(card, 'max_hp')" :flash="flash.hp" />
-    <StatBar class="w-40" label="SAN" tone="san" :value="statNum(card, 'san')" :max="statNum(card, 'max_san')" :flash="flash.san" />
+    <StatBar class="max-sm:gap-1 max-sm:[&>span]:w-auto max-sm:[&>div]:hidden sm:w-40" label="HP" tone="hp" :value="statNum(card, 'hp')" :max="statNum(card, 'max_hp')" :flash="flash.hp" />
+    <StatBar class="max-sm:gap-1 max-sm:[&>span]:w-auto max-sm:[&>div]:hidden sm:w-40" label="SAN" tone="san" :value="statNum(card, 'san')" :max="statNum(card, 'max_san')" :flash="flash.san" />
     <div class="hidden w-40 sm:block">
       <StatBar label="MP" tone="mp" :value="statNum(card, 'mp')" :max="statNum(card, 'max_mp')" />
     </div>

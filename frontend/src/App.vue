@@ -44,7 +44,10 @@ async function logout() {
 
 <template>
   <div v-if="showShell" class="flex h-dvh flex-col overflow-hidden bg-bg text-fg">
-    <nav class="z-40 flex h-14 shrink-0 items-center justify-between gap-2 border-b border-line bg-surface/80 px-3 backdrop-blur sm:px-4">
+    <nav
+      class="z-40 h-14 shrink-0 items-center justify-between gap-2 border-b border-line bg-surface/80 px-3 backdrop-blur sm:px-4"
+      :class="route.name === 'game' ? 'hidden lg:flex' : 'flex'"
+    >
       <div class="nav-scroll flex min-w-0 flex-1 items-center gap-1">
         <RouterLink to="/" class="mr-2 flex shrink-0 items-center gap-2 font-semibold tracking-wide text-fg">
           <span class="flex h-7 w-7 items-center justify-center rounded-lg bg-accent/15 text-accent">

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Hourglass } from '@lucide/vue'
+import { ArrowDown, Hourglass } from '@lucide/vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api, postForm } from '@/api/client'
@@ -59,6 +59,7 @@ const ui = useUiStore()
 
 const draft = reactive(createAskDraft())
 const chatBox = ref<HTMLElement | null>(null)
+const composer = ref<HTMLElement | null>(null)
 const investigatorsOpen = ref(false)
 const joinOpen = ref(false)
 const companionOpen = ref(false)
@@ -92,7 +93,9 @@ let hudLast: HudSnapshot | null = null
 let flashTimer: ReturnType<typeof setTimeout> | null = null
 let scrollQueued = false
 // NOTE: 是否跟随最新消息只由用户的滚动动作决定，不能在内容增长之后再量：新内容一次长高超过阈值时，贴底的玩家会被误判成在翻历史
-let stickToBottom = true
+const stickToBottom = ref(true)
+const hasNewMessages = ref(false)
+let chatResize: ResizeObserver | undefined
 let initialScrollPending = true
 // NOTE: 分类器历史只认最近一次请求；失败的提示每个房间只弹一次，重连每次都会重试，不能每次都打扰
 let classifierLoadGen = 0
@@ -101,15 +104,17 @@ let classifierWarned = false
 function onChatScroll() {
   const el = chatBox.value
   if (!el) return
-  stickToBottom = el.scrollHeight - el.scrollTop - el.clientHeight < SCROLL_THRESHOLD
+  stickToBottom.value = el.scrollHeight - el.scrollTop - el.clientHeight < SCROLL_THRESHOLD
+  if (stickToBottom.value) hasNewMessages.value = false
 }
 
-// 玩家贴在底部才跟随滚动，避免打断翻阅历史；force 只用于进房后的首次定位和自己提交之后
+// NOTE: 翻阅历史时只在首次定位、自己提交或主动跳转时回到底部。
 function scrollChat(force = false) {
   const el = chatBox.value
-  if (!el || (!force && !stickToBottom)) return
+  if (!el || (!force && !stickToBottom.value)) return
   el.scrollTop = el.scrollHeight
-  stickToBottom = true
+  stickToBottom.value = true
+  hasNewMessages.value = false
 }
 
 function queueScroll() {
@@ -123,7 +128,7 @@ function queueScroll() {
 
 function onFrame(frame: Frame) {
   resetDraftOnFrame(draft, frame)
-  if (frame.type === 'message_new' || frame.type === 'message_update' || frame.type === 'writer_token' || frame.type === 'illustration') queueScroll()
+  if (frame.type === 'message_new' || frame.type === 'message_update' || frame.type === 'writer_token' || frame.type === 'writer_reset' || frame.type === 'illustration') queueScroll()
 }
 
 function authLost() {
@@ -171,7 +176,8 @@ async function enter(id: number) {
   resetAskDraft(draft)
   hudLast = null
   hudFlash.value = NO_FLASH
-  stickToBottom = true
+  stickToBottom.value = true
+  hasNewMessages.value = false
   initialScrollPending = true
   classifierWarned = false
   await controller.enter(id)
@@ -192,9 +198,9 @@ watch(
   },
 )
 
-// 问题卡出现时，贴在底部的玩家跟到卡片处；正在翻阅历史的玩家不被打断
-watch(asking, (v) => {
-  if (v === 'card') void nextTick(() => scrollChat())
+// NOTE: 主动发送时立即定位到回执。确认或失败后不再打断翻阅历史的玩家。
+watch(asking, (view) => {
+  if (view) void nextTick(() => scrollChat(view === 'sending'))
 })
 
 const canPostOoc = computed(() =>
@@ -341,11 +347,17 @@ watch(
 )
 
 onMounted(() => {
+  // NOTE: 输入框增高或软键盘弹出时，只给原本贴底的玩家保持最后一条消息可见。
+  if (chatBox.value && typeof ResizeObserver !== 'undefined') {
+    chatResize = new ResizeObserver(queueScroll)
+    chatResize.observe(chatBox.value)
+  }
   void enter(Number(route.params.id))
   if (!Object.keys(auth.shopCosts).length) void auth.loadShopCosts()
 })
 
 onBeforeUnmount(() => {
+  chatResize?.disconnect()
   controller.leave()
   if (flashTimer) clearTimeout(flashTimer)
   if (typeof document !== 'undefined' && originalTitle) document.title = originalTitle
@@ -359,7 +371,6 @@ async function submit(text: string) {
   if (!beginSend(draft)) return
   if (await controller.sendChat(text)) {
     resetAskDraft(draft)
-    void nextTick(() => scrollChat(true))
   } else {
     failSend(draft)
   }
@@ -437,6 +448,11 @@ const classifierPlacement = computed(() => {
 // NOTE: 没有点名消息可挂的问题卡放在消息流末尾、紧跟最后一条消息，所以挂在最后一条消息后面的孤儿行要排在它之后
 const tailAsk = computed(() => asking.value !== '' && askAt.value === null)
 const lastMessageId = computed(() => visibleMessages.value[visibleMessages.value.length - 1]?.id ?? null)
+
+watch([lastMessageId, novelMode], ([id, novel], [prev, wasNovel]) => {
+  if (novel !== wasNovel) queueScroll()
+  else if (!stickToBottom.value && id && prev && id > prev) hasNewMessages.value = true
+})
 
 function orphansAfter(id: number): ClassifierLog[] | undefined {
   return tailAsk.value && id === lastMessageId.value ? undefined : classifierPlacement.value.after.get(id)
@@ -534,28 +550,30 @@ defineExpose({ viewCard })
         <ClockTracker :clocks="shownHandbook.clocks" :dark-count="darkClockCount" :dark-hidden="hideDarkClocks" @toggle-dark="toggleDarkClocks" />
         <EncounterTracker :combat="handbook.combat" :chase="handbook.chase" />
 
-        <div ref="chatBox" class="min-h-0 flex-1 overflow-y-auto" role="log" aria-live="off" @scroll.passive="onChatScroll">
-          <div class="mx-auto max-w-3xl space-y-6 px-4 py-6">
+        <div ref="chatBox" class="min-h-0 flex-1 overflow-y-auto overscroll-contain" role="log" aria-label="房间消息" aria-live="off" @scroll.passive="onChatScroll" @load.capture="queueScroll">
+          <div class="mx-auto max-w-3xl px-3 py-4 sm:px-5 sm:py-6" :class="novelMode ? 'space-y-6' : 'space-y-4'">
             <template v-if="room">
               <ClassifierOrphanRow v-for="log in classifierPlacement.leading" :key="log.id" :log="log" />
               <template v-for="m in visibleMessages" :key="m.id">
                 <MessageItem
                   :msg="m"
                   :room="room"
+                  :players="session?.players"
+                  :novel-mode="novelMode"
                   :can-pin-clue="canPostOoc"
                   :classifier-logs="classifierPlacement.byMessage.get(m.id)"
                   @preview="previewSrc = $event"
                   @pin-clue="openPinClue"
                 />
-                <AskCard v-if="m.id === askAt" :room="room" :draft="draft" :card="card" @submit="submit" />
+                <AskCard v-if="m.id === askAt" :composer="composer" :room="room" :draft="draft" :card="card" @submit="submit" />
                 <ClassifierOrphanRow v-for="log in orphansAfter(m.id)" :key="log.id" :log="log" />
               </template>
               <template v-if="tailAsk">
-                <AskCard :room="room" :draft="draft" :card="card" show-question @submit="submit" />
+                <AskCard :composer="composer" :room="room" :draft="draft" :card="card" show-question @submit="submit" />
                 <ClassifierOrphanRow v-for="log in tailOrphans" :key="log.id" :log="log" />
               </template>
 
-              <div v-if="waiting" class="space-y-2 rounded-xl bg-surface-2 px-4 py-3">
+              <div v-if="waiting" class="mx-auto flex w-fit flex-wrap items-center justify-center gap-x-3 gap-y-1 py-1">
                 <p class="flex items-center gap-2 text-sm text-fg-muted">
                   <Hourglass :size="16" :stroke-width="1.75" class="shrink-0" />
                   等待其他调查员提交行动…
@@ -573,9 +591,22 @@ defineExpose({ viewCard })
           </div>
         </div>
 
-        <div v-if="room" class="mx-auto w-full max-w-3xl shrink-0 px-4 pb-4">
-          <StatusDock :room="room" @continue="controller.hostContinue()" @stop="controller.hostStop()" />
-        </div>
+        <footer v-if="room" class="shrink-0 border-t border-line bg-surface pb-[env(safe-area-inset-bottom)]">
+          <div class="relative mx-auto w-full max-w-3xl px-3 sm:px-5">
+            <button
+              v-if="!stickToBottom"
+              type="button"
+              class="absolute right-3 bottom-full z-10 mb-3 inline-flex items-center gap-1.5 rounded-full border border-line-strong bg-surface-2 px-3 py-2 text-sm shadow-panel transition hover:bg-surface-3 focus-visible:outline-accent sm:right-5"
+              :class="hasNewMessages ? 'text-accent' : 'text-fg'"
+              @click="scrollChat(true)"
+            >
+              <ArrowDown :size="16" aria-hidden="true" />
+              {{ hasNewMessages ? '有新消息' : '回到最新' }}
+            </button>
+            <StatusDock :room="room" @continue="controller.hostContinue()" @stop="controller.hostStop()" />
+            <div ref="composer" />
+          </div>
+        </footer>
       </section>
 
       <GameSidebar

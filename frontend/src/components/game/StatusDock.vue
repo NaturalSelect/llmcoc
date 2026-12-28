@@ -45,13 +45,16 @@ const toneClass = computed(
 
 <template>
   <div
-    class="flex items-center gap-3 rounded-xl bg-surface-2 px-4 py-2.5"
+    class="flex min-h-11 items-center gap-2 py-1.5 sm:gap-3"
     :data-tone="banner.tone"
     :data-busy="banner.busy ? 'true' : 'false'"
     role="status"
     aria-live="polite"
   >
-    <span class="size-2 shrink-0 rounded-full bg-current" :class="[toneClass, banner.busy ? 'dot-pulse' : '']" aria-hidden="true" />
+    <span v-if="banner.busy" class="inline-flex shrink-0 gap-1" :class="toneClass" aria-hidden="true">
+      <span v-for="i in 3" :key="i" class="typing-dot size-1.5 rounded-full bg-current" />
+    </span>
+    <span v-else class="size-2 shrink-0 rounded-full bg-current" :class="toneClass" aria-hidden="true" />
     <span class="line-clamp-2 min-w-0 flex-1 text-sm" :class="toneClass">{{ banner.text }}</span>
     <span v-if="waited" class="shrink-0 text-xs tabular-nums text-fg-subtle">{{ waited }}</span>
     <div class="flex shrink-0 items-center gap-2">
@@ -68,17 +71,24 @@ const toneClass = computed(
 </template>
 
 <style scoped>
-.dot-pulse {
-  animation: dockPulse 1.4s ease-in-out infinite;
-}
-@keyframes dockPulse {
-  50% {
-    opacity: 0.35;
+@media (prefers-reduced-motion: no-preference) {
+  .typing-dot {
+    animation: typing 1.35s ease-in-out infinite;
+  }
+  .typing-dot:nth-child(2) {
+    animation-delay: 0.15s;
+  }
+  .typing-dot:nth-child(3) {
+    animation-delay: 0.3s;
   }
 }
-@media (prefers-reduced-motion: reduce) {
-  .dot-pulse {
-    animation: none;
+@keyframes typing {
+  0%, 60%, 100% {
+    opacity: 0.4;
+  }
+  30% {
+    transform: translateY(-3px);
+    opacity: 1;
   }
 }
 </style>
