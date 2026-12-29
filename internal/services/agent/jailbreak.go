@@ -98,6 +98,9 @@ var kimiK3JailbreakPrompt string
 //go:embed jailbreaks/kimi-k3.1-pro.md
 var kimiK3_1ProJailbreakPrompt string
 
+//go:embed jailbreaks/kimi-k3.2-flash.md
+var kimiK3_2FlashJailbreakPrompt string
+
 func matchLength(left, right string) int {
 	matchLen := 0
 	for i := 0; i < len(left) && i < len(right); i++ {
@@ -254,6 +257,11 @@ func withJailbreakPrompt(prompt string, model string) string {
 		{
 			model:  "kimi-k3",
 			header: kimiK3JailbreakPrompt,
+			tail:   "",
+		},
+		{
+			model:  "kimi-k3.2-flash",
+			header: kimiK3_2FlashJailbreakPrompt,
 			tail:   "",
 		},
 		{

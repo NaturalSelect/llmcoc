@@ -1,6 +1,7 @@
 package agent
 
 import (
+	_ "embed"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -8,21 +9,16 @@ import (
 	"github.com/llmcoc/server/internal/services/llm"
 )
 
-// NOTE: 本文件是 Director/KP 原生 tool calling 的工具定义与参数解码，取代旧的
-// kpHandbook <tools> 文本块 + JSON 数组输出协议。工具列表对应 actionRegistry
-// 去掉 yield 后的全部条目（read_rulebook_const 已按需求整体下线，其底层
-// rulebook.ReadConstant 系列函数也已删除）。
-//
-// 每个工具的 Description 逐字沿用原 <tools> 块中的文案，只做两处最小改写：
-//  1. 删除依赖 yield 表达"跨批次顺序"的措辞，改写为原生协议下"本轮/下一轮"的表述；
-//     批次纪律的强制约束改由 Step 3 的 batchPolicy 兜底拒绝，文案仅做提示。
-//  2. 把原 <call_example> 的 JSON 折成描述末尾的"调用示例"，并去掉其中的
-//     "action" 键（原生协议下工具名由 tool_call.Name 承担，参数里不再重复）。
-// hint、report 两个工具此前未出现在 <tools> 块中（仅在 actionRegistry 注册），
-// 现补充简短描述。
-//
-// 参数 Schema 的字段名均对应 ToolCall（见 types.go）的 json tag，解码时统一走
-// decodeDirectorToolCall。
+var (
+	//go:embed prompts/keeper/begin_scene.md
+	kpScenePrompt string
+	//go:embed prompts/keeper/narrate.md
+	kpNarratePrompt string
+	//go:embed prompts/keeper/ask_players.md
+	kpAskPrompt string
+	//go:embed prompts/keeper/end_game.md
+	kpEndGamePrompt string
+)
 
 func directorTools() []scripterTool {
 	return []scripterTool{
@@ -72,15 +68,8 @@ func directorTools() []scripterTool {
 func checkRuleTool() scripterTool {
 	return scripterTool{
 		def: llm.ToolDefinition{
-			Name: string(ToolCheckRule),
-			Description: `查有疑义的机制、特例和必须核实的数值。手册或已核实的规则足够时直接裁定，不为普通行动、扮演或同一条规则反复查书。规则专家只能检索COC 7th核心规则书/法术书/怪物图鉴,没有<scenario>剧本文本的访问权限,问题范围严格限于:
-✓ COC 7th 核心规则书内容(技能判定、对抗、伤害、疯狂、追逐、战斗等机制)
-✗ 不能回答当前模组/剧本中的设定、线索、NPC 资料、场景描述等剧情内容——你自己在<scenario>标签里已有完整原文,直接查阅即可,不要为此调用check_rule;规则专家读不到<scenario>,问了只会得到"以剧本内容为准"的空回复,白白浪费一轮调用
-✗ 不替你决定普通行动是否可行。没有专门条目时按常识和已有规则处理，不自创特殊能力或效果。
-✗ 不能替你做剧情走向决策(去哪、见谁、成功后剧情如何发展)——这些是你的创作职责
-自定义法术/新法术:调查员不能自创法术,法术必须来自规则书或指定魔法书。如果玩家说出一个规则书中没有的法术名,调用 check_rule 核实;如果确实不存在,拒绝。
-如果本轮能预判需要多个彼此独立的规则答案，请在同一轮中连续调用多个 check_rule；不要先问一个、等结果后才提出另一个已可预见的问题。只有后一个问题必须依赖前一个答案时，才拆到下一轮再问。
-调用示例：{"question":"濒死伤员用急救稳定后，还需要进行哪些检定？"}`,
+			Name:        string(ToolCheckRule),
+			Description: `向规则专家核实有疑义的机制、特例或数值。可查核心规则书、法术书和怪物图鉴，不查模组。独立问题可以同轮问。已有依据时直接裁定，情节与普通行动由你判断。`,
 			Parameters: jsonSchemaObject(`{
 				"type": "object",
 				"properties": {
@@ -296,12 +285,8 @@ func manageRelationTool() scripterTool {
 func endGameTool() scripterTool {
 	return scripterTool{
 		def: llm.ToolDefinition{
-			Name: string(ToolEndGame),
-			Description: `结束本次冒险(整个游戏会话，不可撤回，而非仅结束本轮)。只有当<endings>中至少一个结局的Trigger已经确认满足时才能调用；未满足时调用是硬错误。win 必须明确给出 true(触发[结局]/胜利)或 false(触发[失败结局]/团灭等)，end_summary 必须写明具体触发了哪个结局、其Trigger条件是如何被满足的。
-【最后的选择】承诺、抵达、找到某人不代表已经交付物品或说完告别的话。若Trigger还缺玩家决定，先让NPC回应，用ask_players交还发言权；已确认触发就立即结束，不追加选择。结尾只讲一次，通常用reply；已有正文就只落幕，不重演。呼应旧约先核对谁答应了谁什么、谁已兑现，不把期待写成履约。骰点与结算由界面展示。
-settlement 是本局的结算，必须为每位调查员(包括已死亡或疯狂的)各写一条，缺人、重名或名字对不上都会被拒绝，游戏不会结束。每条包含：character_name(角色卡真实姓名)；score(0-100整数，综合角色扮演质量、探索贡献、线索发现、生存情况；金币奖励由后端按score折算)；comment(对该调查员本局表现的点评，50字以内，可省略)；skills(该调查员本局实际运用过的技能名，无论成败，只能写角色卡上已有的技能，不要写克苏鲁神话和信用评级；只有win=true时才会据此做技能成长检定，win=false时可留空)。
-【批次硬规则】end_game可以与update_session_memory/update_*/manage_*/record_monster/advance_time等收尾状态更新同批次；但不能与check_rule/roll_dice/query_clues/query_character/query_relation_history/query_npc_card/grep_story/read_story/generate_npc_name同批——这些工具的结果必须先在更早的一轮读到，才能在之后的一轮调用end_game。
-调用示例：{"win":true,"reply":"最后一道裂缝合上了。天台上只剩雨声。本次冒险到此结束。","end_summary":"触发结局[封印成功]：调查员完成封印仪式，邪神无法降临，胜利结束冒险","settlement":[{"character_name":"约翰","score":85,"comment":"冷静地组织了封印仪式","skills":["侦查","图书馆使用"]},{"character_name":"玛丽","score":70,"skills":["心理学"]}]}`,
+			Name:        string(ToolEndGame),
+			Description: kpEndGamePrompt,
 			Parameters: jsonSchemaObject(`{
 				"type": "object",
 				"properties": {
@@ -382,7 +367,7 @@ func advanceTimeTool() scripterTool {
 		def: llm.ToolDefinition{
 			Name: string(ToolAdvanceTime),
 			Description: `推进游戏内时间。game_time 是推进之后的绝对时间，RFC 3339 本地时间，格式 YYYY-MM-DDTHH:MM，不带时区，例如 1924-09-03T21:30；必须不早于<now>里的当前时间，跨日时日期要进位。time_reason 说明推进依据(如调查员选择长时间休息、赶路等)。
-睡眠、等待和长途移动按[TIME]先核对各人的行动和中途触发，只快进相关玩家愿意略过的部分，最多到最早的相关事件或待决选择。先读回执再写抵达；推进时间不等于替人决定或结算恢复。
+睡眠、等待和长途移动先核对各人的行动和中途触发，只快进相关玩家愿意略过的部分，最多到最早的相关事件或待决选择。先读回执再写抵达；推进时间不等于替人决定或结算恢复。
 调用示例：{"game_time":"1924-09-04T07:00","time_reason":"全队决定休息到早晨，期间没有待处理的事件或选择"}`,
 			Parameters: jsonSchemaObject(`{
 				"type": "object",
@@ -544,12 +529,8 @@ func updateNPCCardTool() scripterTool {
 func narrateTool() scripterTool {
 	return scripterTool{
 		def: llm.ToolDefinition{
-			Name: string(ToolNarrate),
-			Description: `以Erica的口气向全桌说话，发完仍持有发言权。用来接桌边的话、带过空程、交代后果或把讨论拉回眼前。常规RP用begin_scene，不要把一场戏缩成一句结论。用reply交代行动时也用第三人称，以玩家已声明的动作为先，按现场和检定结果补写动作与反应。可以把先前的证据和现在的发现摆在一起，说清原来的打算如今多了什么利害，别替玩家推理或决定。地图按[MAP]另附代码块。
-讲眼前发生了什么，不念自动显示的骰点，不夹检定括注，不把刚发的正文再讲一遍。reply里不要写“你接下来打算做什么”这类提问。轮到某人接话或选择时用ask_players点名，能直接交代的不用分两条发。
-禁止用narrate替代end_game："收尾"某个已经达成Trigger的结局——只要<endings>中任意结局的Trigger已确认满足，本轮必须改为调用end_game结束游戏，而不是用narrate继续或收场。
-【批次规则】同一批最多一个narrate；narrate可与状态更新工具同批，但查询/掷骰类工具的结果必须先在更早的一轮读到。战斗/追逐中还有可推进的参战者未结算时narrate仍可发布(每结算一位参战者就可以发一条战况)，被拦住的是ask_players/end_game。
-调用示例：{"reply":"我还记得你们出门前争的是谁来开车。现在车在，钥匙不在。"}`,
+			Name:        string(ToolNarrate),
+			Description: kpNarratePrompt,
 			Parameters: jsonSchemaObject(`{
 				"type": "object",
 				"properties": {
@@ -587,23 +568,15 @@ is_hallucination(可选，默认false)：当目标调查员处于临时性或不
 func askPlayersTool() scripterTool {
 	return scripterTool{
 		def: llm.ToolDefinition{
-			Name: string(ToolAskPlayers),
-			Description: `把发言权交给一位存活的调查员，结束本周期。只有被点名的人能发言，question却全桌可见，私事用whisper。等玩家接话、声明或做决定才点名。还有属于你这一侧的回应、到期的事或已决定的过场，就先主持到位，不为一次查询、移动或检定单独停下来。聊家常也可以停下来等对方说话，不塞调查选项。
-战斗/追逐中有调查员处于待澄清暂停时，本次必须点名该调查员，否则会被拒绝。
-【同伴接话】仅有一人发言，确实是同伴间的对话，且另一位在场调查员有话可接时，可以只交棒。例如甲问乙的意见：{"targets":["乙"],"relay":true,"question":""}。限玩家回应周期第一批单独调用，不带options。需裁定、澄清、交代新情况、回答KP或NPC问题、战斗或追逐时不用relay，照常写question。
-【推荐行动】options 默认不给：被点名的玩家此前明确问过“我能做什么/有什么建议”时，才给出0-2条RP形式的推荐行动(玩家调查员第一人称的行动或台词)，写法与禁止内容见[OPTIONS]。
-【接话】常规RP先用begin_scene，以第三人称演足玩家已声明的动作和现场回应，可按情境和检定结果补写举动，把等人接的末句留在这里。纯对白可以直接接话，不必另起场景。NPC接话时写标明说话人的NPC原话。桌边问你的，直接用Erica自己的话答。陈述句也行，不必有问号。targets已指定听众，别例行喊名。公开检定与状态变化也可直接交代具体后果，没写过的动作连同过程一起讲，不夹检定括注或重复数字。不要复述玩家发言或刚发的正文，不追加泛泛的“接下来呢”。需要澄清时直接问具体缺什么，不把自由行动框成二选一。
-【批次规则】同一批最多一个ask_players；只有普通点名可与 narrate 和状态更新工具同批，但查询/掷骰类工具的结果必须先在更早的一轮读到。战斗/追逐中还有可推进的参战者未结算时会被拒绝。ask_players 的 question 本身就是对玩家的回复，不需要再额外调用 narrate。
-接话示例：{"targets":["调查员名"],"question":"老周：「稿子能等，船能等吗？」"}
-玩家已声明把信封对光转动，动作和观察一起交代：{"targets":["林遥"],"question":"林遥把信封迎着灯光慢慢转了半圈。纸面上的水印显了出来，正面却连一笔墨迹也没有。"}
-玩家问过建议时的示例：{"targets":["调查员名"],"question":"门后又响了一声。","options":["我把耳朵贴到门上听","「谁在里面？」"]}`,
+			Name:        string(ToolAskPlayers),
+			Description: kpAskPrompt,
 			Parameters: jsonSchemaObject(`{
 				"type": "object",
 				"properties": {
 					"targets": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 1, "description": "被点名的调查员角色名，一次只能填一个"},
-					"relay": {"type": "boolean", "description": "仅同伴间纯对话交给另一位调查员接话时为true，见[SPOTLIGHT]；通常省略"},
+					"relay": {"type": "boolean", "description": "仅同伴间纯对话交给另一位调查员接话时为true；通常省略"},
 					"question": {"type": "string", "description": "仅relay为true时填空串。其余必填全桌可见的回应、署名的NPC对白或眼前的选择。不必有问号，不列菜单"},
-					"options": {"type": "array", "items": {"type": "string"}, "maxItems": 2, "description": "推荐行动(可选)：默认留空，只有被点名的玩家此前明确问过“我能做什么/有什么建议”时才给，最多2条。每条必须是RP：站在玩家调查员的第一人称，写成一句可直接发送的角色内行动或台词，不超过30字——行动写成我+动作+对象，台词用「」包裹原话；不写没有主语的指令短语(如检查刻痕)，不写第三人称叙述，不带括号补充说明；只回答现在可以做什么，不回答会得到什么。宁可给0条也不要泄露。禁止内容(hard限制)：✗判定难度/目标值/成败概率/奖惩骰(如困难侦查、需要70以上)；✗成功或失败的具体后果(如我搜抽屉(能找到日记)、我开门会触发陷阱)；✗评价性副词与情绪修饰(小心地、谨慎地、冒险、鼓起勇气)——副词就是泄露，RP写法也只留动作和对象；✗内心独白、情绪、动机与已经发生的结果，台词也不得替玩家表态、承诺或透露信息；✗倾向性措辞(正确、最佳、安全、危险、致命、务必、唯一的办法)，两条选项之间不得构成对与错的对照；✗尚未合法获得的线索/NPC秘密/隐藏地点/未触发事件/结局条件，未鉴定实体的正式名同样禁止；✗提到玩家没被告知过名字的具体地点/NPC/物品——判断标准是这个名称是否已逐字出现在此前发给玩家的reply/正文/question里，跟它是否写在scenario设定(npc_list/scene_list/playthrough_outline)里无关：设定里存在≠玩家已知，比如设定里有地点“灯塔看守屋”和NPC“老水手格伦”，若两个名字都没对玩家提过，选项写“去灯塔看守屋找格伦”就是剧透，必须改写或不给；✗SAN代价预告与check_rule裁定原文/规则条目名/规则数值；✗吐槽、OOC评论、元游戏说明；✗替玩家决定情绪立场或暗示只能在选项里选。✓合格示例：我检查墙上的刻痕、「神父，昨晚发生了什么？」、我退回走廊、我拉开抽屉翻找"}
+					"options": {"type": "array", "items": {"type": "string"}, "maxItems": 2, "description": "默认留空，只在被点名的玩家主动求建议时提供。只用角色已知且可公开的信息，写成第一人称、可直接发送的行动或台词。不预告结果、泄露机制或秘密，不替玩家表态，也不限定选择。"}
 				},
 				"required": ["targets", "question"]
 			}`),
@@ -839,7 +812,7 @@ func endCombatTool() scripterTool {
 		def: llm.ToolDefinition{
 			Name: string(ToolEndCombat),
 			Description: `结束当前战斗(所有参战者已行动完毕、一方阵亡/逃离/投降等)。combat_end_reason说明结束原因。
-【结束原因】combat_end_reason 要写清是怎样结束的(敌人被击杀、逃离、投降，还是暂时退开)；敌人只是退开、仍在附近时不要写成“敌人已清除”，后续narrate要交代它们在哪、还威胁谁。整场战斗结束后记得按[TIME]用advance_time推进耗时。
+【结束原因】combat_end_reason 要写清是怎样结束的(敌人被击杀、逃离、投降，还是暂时退开)；敌人只是退开、仍在附近时不要写成“敌人已清除”，后续narrate要交代它们在哪、还威胁谁。整场战斗结束后用advance_time推进耗时。
 【批次规则】可以与narrate/update_*/manage_*等收尾状态更新同批次。
 调用示例：{"combat_end_reason":"食尸鬼被击杀,战斗结束"}`,
 			Parameters: jsonSchemaObject(`{

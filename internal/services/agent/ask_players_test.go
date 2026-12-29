@@ -325,7 +325,10 @@ func TestKPFloorRendering(t *testing.T) {
 		if !strings.Contains(out, "<kp_floor reason='opening'>") || strings.Contains(out, "<intent") {
 			t.Errorf("got %q", out)
 		}
-		for _, want := range []string{"先根据玩家装备更新属性", "query_character", "update_characters", "update_armor", "描述没有写明的效果不要编造", "更新落地后再进入下一步", "优先用begin_scene开场", "illustrations里主动请求", "没有获批的图片就只写正文", "不再概括开场", "[UNKNOWN]", "不替调查员说话"} {
+		if strings.Contains(out, "{{") || strings.Contains(out, "update_location") {
+			t.Fatal("无自动进度时不应残留开场占位符或登记要求")
+		}
+		for _, want := range []string{"query_character", "update_characters", "update_armor", "明确写出的加成", "begin_scene", "illustrations", "没有获批的图片就只写正文", "尚未发现的秘密"} {
 			if !strings.Contains(out, want) {
 				t.Errorf("opening floor should contain %q, got %q", want, out)
 			}
@@ -334,7 +337,7 @@ func TestKPFloorRendering(t *testing.T) {
 
 	t.Run("非opening不要求旁白开场", func(t *testing.T) {
 		out := buildKPCurrentActionBlock(GameContext{KPFloor: KPFloorHostContinue})
-		if strings.Contains(out, "旁白") || strings.Contains(out, "先根据玩家装备更新属性") {
+		if strings.Contains(out, "## 开场") || strings.Contains(out, "query_character") {
 			t.Errorf("host_continue must not ask for an opening narration or equipment update: %q", out)
 		}
 	})

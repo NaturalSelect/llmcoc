@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { reactive, ref } from 'vue'
-import { BookOpen } from '@lucide/vue'
 import { useRoute, useRouter } from 'vue-router'
 import BaseButton from '@/components/base/BaseButton.vue'
 import BaseInput from '@/components/base/BaseInput.vue'
@@ -40,9 +39,7 @@ auth.loadPublicSettings()
     <div class="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_50%_0%,rgb(217_165_74/0.12),transparent_60%)]" aria-hidden="true" />
     <PaperCard padding="lg" class="relative w-full max-w-sm">
       <header class="mb-6 text-center">
-        <div class="mx-auto mb-3 flex h-11 w-11 items-center justify-center rounded-xl bg-accent/15 text-accent">
-          <BookOpen :size="22" :stroke-width="1.75" />
-        </div>
+        <img src="/icon.svg" alt="" class="mx-auto mb-3 size-11" />
         <h1 class="text-xl font-semibold tracking-wide text-fg">LLM-COC</h1>
         <p class="mt-1.5 text-sm text-fg-muted">克苏鲁神话 TRPG · AI 主持系统</p>
       </header>

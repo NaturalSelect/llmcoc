@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, watch } from 'vue'
-import { BookOpen, Coins, Gavel, LayoutDashboard, LogOut, ShieldCheck, ShoppingBag, Swords } from '@lucide/vue'
+import { Coins, Gavel, LayoutDashboard, LogOut, ShieldCheck, ShoppingBag, Swords } from '@lucide/vue'
 import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { useCharactersStore } from '@/stores/characters'
@@ -50,10 +50,8 @@ async function logout() {
     >
       <div class="nav-scroll flex min-w-0 flex-1 items-center gap-1">
         <RouterLink to="/" class="mr-2 flex shrink-0 items-center gap-2 font-semibold tracking-wide text-fg">
-          <span class="flex h-7 w-7 items-center justify-center rounded-lg bg-accent/15 text-accent">
-            <BookOpen :size="16" :stroke-width="1.75" />
-          </span>
-          <span class="hidden sm:inline">LLM-COC</span>
+          <img src="/icon.svg" alt="" class="size-7" />
+          <span class="sr-only sm:not-sr-only">LLM-COC</span>
         </RouterLink>
         <RouterLink
           v-for="l in links"

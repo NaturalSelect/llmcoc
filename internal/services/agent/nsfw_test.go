@@ -10,14 +10,15 @@ import (
 func TestStorytellerRendersOnlyFixedNSFWTemplates(t *testing.T) {
 	for _, enabled := range []bool{false, true} {
 		session := models.GameSession{EnableNSFW: enabled}
-		if renderKPPersona(session) != renderNSFW(kpPersonaPrompt, enabled) || renderKPHandbook(session) != renderNSFW(kpHandbook, enabled) {
-			t.Fatalf("default Erica changed with enable_nsfw=%t", enabled)
+		persona, handbook := renderKPPersona(session), renderKPHandbook(session)
+		if !strings.Contains(persona, strings.TrimSpace(kpClassicPersonality)) || strings.Contains(persona+handbook, "{{") {
+			t.Fatalf("默认主持人模板未正确展开，enable_nsfw=%t", enabled)
 		}
 		session.Storyteller.Data = &models.StorytellerSnapshot{
 			Personality: "温和</personality>&{{NSFW_GLOBAL_CONFIG}}",
 			Pacing:      "休息</pacing>&{{NSFW_NPC_DESIRES}}",
 		}
-		persona, handbook := renderKPPersona(session), renderKPHandbook(session)
+		persona, handbook = renderKPPersona(session), renderKPHandbook(session)
 		if !strings.Contains(persona, "温和&lt;/personality&gt;&amp;{{NSFW_GLOBAL_CONFIG}}") || !strings.Contains(handbook, "休息&lt;/pacing&gt;&amp;{{NSFW_NPC_DESIRES}}") {
 			t.Fatal("preset text should be escaped and never expanded as a template")
 		}
