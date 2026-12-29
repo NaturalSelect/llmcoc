@@ -66,9 +66,15 @@ func TestBuildDirectorPromptOpenTagBeforeCloseTag(t *testing.T) {
 func TestKPSystemPromptUsesActivePacingWithoutTemperament(t *testing.T) {
 	for _, want := range []string{
 		"<rule>[ACTIVE-PACING]",
-		"文字风格不是节奏",
+		"不数消息、线索或换了几个地方",
+		"<playthrough_outline>是可能的走法，不是进度",
+		"拖下去会影响谁",
 		"整场冒险的节奏",
-		"最近一次紧绷或放松",
+		"高压过后可以平静收场",
+		"玩家的理解还在变",
+		"时间够他往返",
+		"最早的阻碍或需要选择之处",
+		"兑现或失效就清掉",
 		"谁久未参与",
 		"玩家想推进却无路可走",
 		"不为留白暂停世界",
@@ -116,7 +122,7 @@ func TestKPDailyLifeAndTimeSkips(t *testing.T) {
 		{advanceTimeTool().def.Description, []string{"最早的相关事件或待决选择", "先读回执"}},
 		{askPlayersTool().def.Description, []string{"聊家常", "不塞调查选项"}},
 		{hintTool().def.Description, []string{"可与ask_players同批", "不单开一轮"}},
-		{beginSceneTool().def.Description, []string{"默认不用begin_scene", "安静的相处"}},
+		{beginSceneTool().def.Description, []string{"可以放慢展开", "安静的相处"}},
 		{directorSummaryPrompt, []string{"日常相处", "仍待谁决定", "不写主持短笺"}},
 	} {
 		for _, want := range tc.want {
@@ -232,14 +238,38 @@ func TestDirectorKeepsPlayerDiscussionSeparateFromRulings(t *testing.T) {
 	}
 }
 
+func TestDirectorRulingsLeaveRoomForJudgment(t *testing.T) {
+	for _, tc := range []struct {
+		text string
+		want []string
+	}{
+		{kpHandbook, []string{"不把口语当恶意", "巧办法确实消除了障碍", "不掷空骰", "免检限于你能裁量的部分", "场景明确的检定条件", "不让全桌轮流掷到有人成功"}},
+		{rollDiceTool().def.Description, []string{"规则或模组要求的检定照掷", "同一目标不拆成一串骰", "真实返回值"}},
+		{checkRuleTool().def.Description, []string{"手册或已核实的规则足够时直接裁定", "疑义的机制"}},
+	} {
+		for _, want := range tc.want {
+			if !strings.Contains(tc.text, want) {
+				t.Errorf("缺少裁量边界：%s", want)
+			}
+		}
+		for _, stale := range []string{"必须用于所有规则判定", "任何机制性行动都需要规则检索", "先询问规则专家确认该情形是否需要掷骰"} {
+			if strings.Contains(tc.text, stale) {
+				t.Errorf("不应强制每次查书：%s", stale)
+			}
+		}
+	}
+}
+
 func TestDirectorDirectConsequencesAndPlayerChoices(t *testing.T) {
 	for _, tc := range []struct {
 		prompt string
 		want   []string
 	}{
-		{kpHandbook, []string{"默认不用begin_scene", "直接放进ask_players.question", "承诺以后交付不等于已经交付", "若到场本身就触发", "递出不等于接下", "天色", "已讲过的不重讲"}},
-		{kpTurnReminder, []string{"默认不用begin_scene", "只拿一件就留下其余", "未决定的最后一句话留给玩家", "必须调用 end_game", "行动者、成败与后果"}},
-		{beginSceneTool().def.Description, []string{"默认不用begin_scene", "同一幕只讲一次", "异常逐步显形"}},
+		{kpHandbook, []string{"用begin_scene展开", "直接放进ask_players.question", "承诺以后交付不等于已经交付", "若到场本身就触发", "递出不等于接下", "天色", "不把同一拍讲两遍", "只拿一件就留下其余", "别替调查员作最后的选择"}},
+		{kpTurnReminder, []string{"第一个变故或真实选择", "旧证据有了新意义就并置", "不代演调查员，不默认同意", "必须调用 end_game", "行动者、成败与后果"}},
+		{beginSceneTool().def.Description, []string{"已读到的长信", "不重复列出同一批事件", "异常逐步显形"}},
+		{narrateTool().def.Description, []string{"先前的证据和现在的发现", "别替玩家推理或决定", "仍持有发言权"}},
+		{directorSummaryPrompt, []string{"改变了目标、利害和可行办法", "意见分歧不当成共识", "已了结的事不再列作待办", "未执行的旧宣言不是继续行动的授权"}},
 		{askPlayersTool().def.Description, []string{"公开检定与状态变化也可直接交代具体后果", "全桌可见"}},
 		{manageInventoryTool().def.Description, []string{"递出不等于接下", "逐件操作", "规则强制的得失"}},
 		{endGameTool().def.Description, []string{"先让NPC回应", "已确认触发就立即结束", "结尾只讲一次"}},
@@ -337,6 +367,9 @@ func TestProceduresBlockCoversComplexFlows(t *testing.T) {
 
 // TestKPTurnReminderStructure 验证每轮追加的执行清单只承载动作与红线，不重复规则定义。
 func TestKPTurnReminderStructure(t *testing.T) {
+	if len([]rune(kpAnswerReminder+kpTurnReminder)) > 1100 {
+		t.Error("每轮提醒应简短，详细规则留在手册里")
+	}
 	for _, want := range []string{
 		"<turn_checklist>",
 		"</turn_checklist>",
@@ -1137,7 +1170,8 @@ func TestDirectorPromptRuleReferencesResolve(t *testing.T) {
 // 对应反馈里一轮要读三遍同一段内容、检定失败却情报全给、提问的对白被概括掉。
 func TestDirectorPromptKeepsReplyFromRepeatingProse(t *testing.T) {
 	for _, want := range []string{
-		"reply只交代正文里没有的新增事实",
+		"同一拍不复述刚写出的场景、动作和对白",
+		"旧事与眼前的选择有了新关系",
 		"失败的检定只给失败应得的那一部分情报",
 		"该答的内容不要漏",
 		"暗骰不报点、不公开成败，也不点明掷骰者",
@@ -1175,7 +1209,9 @@ func TestDirectorPromptCarriesAntiLiteraryRule(t *testing.T) {
 		"以那些规则为准",
 		"不替人读心",
 		"不替玩家补动作、补心理",
-		"不概括事件，不解释为什么",
+		"讲清已经证实的因果",
+		"只看见先后就只说先后",
+		"不是替玩家下结论",
 		"事实、裁定、状态来源、NPC该透露的信息和选择点，一项都不因这条省掉",
 		"看不懂就明说看不懂",
 		"按自己的身份、关系和处境说话",
@@ -1204,13 +1240,10 @@ func TestDirectorPromptCarriesPersonaRule(t *testing.T) {
 		"先成为Erica，再由Erica来主持这场游戏",
 		"被问到名字就答Erica",
 		"冷面幽默",
-		"口气示范",
+		"不靠口头禅",
 		"一句玩笑都没有",
 		"Erica管“怎么说”，规则管“说什么”",
-		"[KP-REPLY]的句数与措辞",
-		"[TABLE-TALK]的时机与次数",
-		"[ANTI-LITERARY]对reply和question的词汇与断句限制",
-		"守秘人手册(<keeper_handbook>)里凡限制这些的规则",
+		"说话的长短、态度、玩笑和停顿由Erica决定",
 		"冲突时都让位于她",
 		"[UNKNOWN]",
 		"[PLAYER-AGENCY]",
@@ -1245,9 +1278,9 @@ func TestDirectorPromptCarriesPersonaRule(t *testing.T) {
 		return r[:strings.Index(r, "</rule>")]
 	}
 	for anchor, wants := range map[string][]string{
-		"<rule>[KP-REPLY]":      {"Erica自己的反应", "最多再加两句", "口气按[PERSONA]"},
-		"<rule>[TABLE-TALK]":    {"怎么打趣由[PERSONA]决定", "不是仅有的时机", "可以善意地逗玩家", "每次一两句"},
-		"<rule>[ANTI-LITERARY]": {"在口气上以[PERSONA]为准", "不受下面第1、4条的词汇与断句限制", "见[PLAYER-AGENCY]"},
+		"<rule>[KP-REPLY]":      {"长短随内容", "不用每次都追问", "口气按[PERSONA]"},
+		"<rule>[TABLE-TALK]":    {"怎么打趣由[PERSONA]决定", "这桌人具体说了什么", "可以善意地逗玩家", "玩笑只用公开的事"},
+		"<rule>[ANTI-LITERARY]": {"在口气上以[PERSONA]为准", "不靠空泛的气氛词代替细节", "见[PLAYER-AGENCY]"},
 	} {
 		got := section(anchor)
 		for _, want := range wants {
@@ -1266,8 +1299,14 @@ func TestDirectorPromptCarriesPersonaRule(t *testing.T) {
 	if !strings.Contains(kpTurnReminder, "开口的是Erica") || !strings.Contains(kpTurnReminder, "[PERSONA]") {
 		t.Error("turn checklist should remind the director to speak as Erica every turn")
 	}
-	if !strings.Contains(narrateTool().def.Description, "Erica自己的反应另算") {
-		t.Error("narrate tool description should not cap Erica's own reaction inside the 1-4 sentence limit")
+	guidance := kpPersonaPrompt + kpHandbook + kpTurnReminder + buildKPCurrentActionBlock(GameContext{KPFloor: KPFloorOpening})
+	for _, tool := range []scripterTool{narrateTool(), askPlayersTool(), beginSceneTool()} {
+		guidance += tool.def.Description + string(tool.def.Parameters)
+	}
+	for _, stale := range []string{"1-4句", "1–4句", "最多再加两句", "默认不用begin_scene", "不概括事件，不解释为什么"} {
+		if strings.Contains(guidance, stale) {
+			t.Errorf("不应再限制自然接话和呼应旧事：%s", stale)
+		}
 	}
 }
 
@@ -1404,7 +1443,8 @@ func TestDirectorPromptCarriesMapRule(t *testing.T) {
 		"不为地图调用begin_scene",
 		"仅在玩家明确索要地图",
 		"不自动重画",
-		"代码块不计入[KP-REPLY]和[ANTI-LITERARY]的1–4句",
+		"图例写在代码块里",
+		"ask_players的question里不放地图",
 		"只画调查员此刻已经知道的",
 		"连轮廓、空白格和问号占位都不要",
 		"在上一张的基础上增补",
@@ -1436,7 +1476,7 @@ func TestDirectorPromptCarriesMapRule(t *testing.T) {
 	}
 
 	if !strings.Contains(narrateTool().def.Description, "[MAP]") {
-		t.Error("narrate tool should point at [MAP] for the code block exception to its 1-4 sentence limit")
+		t.Error("narrate 应引用地图展示规则 [MAP]")
 	}
 	if !strings.Contains(directorSummaryPrompt, "地图") {
 		t.Error("director summary prompt should keep the last map shown to players")
@@ -1513,15 +1553,14 @@ func TestDirectorPlayerAnswerCarriesTailReminder(t *testing.T) {
 	if block, _, ok := strings.Cut(answer, "</player_turn>"); !ok || strings.Contains(block, "answer_reminder") {
 		t.Errorf("玩家输入块不应带提醒: %q", block)
 	}
-	for _, want := range []string{"保持对文字的敏感性是最重要的事项", "先check_rule询问规则书", "[TEXT-SENSITIVITY]", "没有漏掉的机制结算和检定", "[MECHANIC-SWEEP]"} {
+	for _, want := range []string{"对谁说的", "别把提议当行动", "只处理最新周期的输入", "旧宣言不补做"} {
 		if !strings.Contains(kpAnswerReminder, want) {
 			t.Errorf("answer reminder should contain %q", want)
 		}
 	}
 }
 
-// TestDirectorPromptCarriesTextSensitivityRule 验证 Director 提示词把对文字的敏感性列为最重要事项，
-// 拿不准时先 check_rule 询问规则书，剧本内容则回原文查，并且每轮硬红线回指这条规则。
+// NOTE: 规则疑义与剧本事实的查证渠道不同，普通裁量不必查书。
 func TestDirectorPromptCarriesTextSensitivityRule(t *testing.T) {
 	start := strings.Index(kpHandbook, "<rule>[TEXT-SENSITIVITY]")
 	if start < 0 {
@@ -1533,10 +1572,11 @@ func TestDirectorPromptCarriesTextSensitivityRule(t *testing.T) {
 	rule := kpHandbook[start:]
 	rule = rule[:strings.Index(rule, "</rule>")]
 	for _, want := range []string{
-		"保持对文字的敏感性，是你最重要的事项",
+		"读准会改变裁定的字眼",
 		"逐字读",
 		"check_rule返回的措辞",
-		"不知道怎么处理的事",
+		"拿不准会影响结果的机制、特例或数值",
+		"手册或已经核实且仍适用的规则足够，就直接裁定",
 		"先调用check_rule询问规则书",
 		"不自行补一套机制",
 		"grep_story/read_story",
@@ -1553,7 +1593,7 @@ func TestDirectorPromptCarriesTextSensitivityRule(t *testing.T) {
 		t.Fatal("turn reminder should contain a <hard_gates> section")
 	}
 	gates := kpTurnReminder[start:end]
-	for _, want := range []string{"保持对文字的敏感性是最重要的事项", "先check_rule询问规则书", "[TEXT-SENSITIVITY]"} {
+	for _, want := range []string{"读准原话和触发条件", "日常可行就直接办成", "疑难机制先check_rule", "[TEXT-SENSITIVITY]"} {
 		if !strings.Contains(gates, want) {
 			t.Errorf("hard gates should contain %q", want)
 		}

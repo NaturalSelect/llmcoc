@@ -214,6 +214,7 @@ func NextDirectorFloor(sessionID uint) int {
 func snapshotGameContext(g GameContext) GameContext {
 	g.Session.Players = append([]models.SessionPlayer(nil), g.Session.Players...)
 	g.Session.KPHint = ""
+	g.Session.KPContinuity.Data = nil
 	g.Session.Progression.Data = nil
 	if content := &g.Session.Scenario.Content.Data; content.HasProgression() {
 		content.ClearProgression()

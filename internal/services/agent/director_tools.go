@@ -73,14 +73,14 @@ func checkRuleTool() scripterTool {
 	return scripterTool{
 		def: llm.ToolDefinition{
 			Name: string(ToolCheckRule),
-			Description: `查询规则专家(必须用于所有规则判定,不可自行编造)。规则专家只能检索COC 7th核心规则书/法术书/怪物图鉴,没有<scenario>剧本文本的访问权限,问题范围严格限于:
+			Description: `查有疑义的机制、特例和必须核实的数值。手册或已核实的规则足够时直接裁定，不为普通行动、扮演或同一条规则反复查书。规则专家只能检索COC 7th核心规则书/法术书/怪物图鉴,没有<scenario>剧本文本的访问权限,问题范围严格限于:
 ✓ COC 7th 核心规则书内容(技能判定、对抗、伤害、疯狂、追逐、战斗等机制)
 ✗ 不能回答当前模组/剧本中的设定、线索、NPC 资料、场景描述等剧情内容——你自己在<scenario>标签里已有完整原文,直接查阅即可,不要为此调用check_rule;规则专家读不到<scenario>,问了只会得到"以剧本内容为准"的空回复,白白浪费一轮调用
-✗ 不能回答"这个虚构生物/法术/道具是否存在"这类需要你自行创作的问题——如果规则书和模组都没有答案,应由你(KP)基于常识和 COC 世界观自行裁定,而不是反复追问 check_rule
+✗ 不替你决定普通行动是否可行。没有专门条目时按常识和已有规则处理，不自创特殊能力或效果。
 ✗ 不能替你做剧情走向决策(去哪、见谁、成功后剧情如何发展)——这些是你的创作职责
 自定义法术/新法术:调查员不能自创法术,法术必须来自规则书或指定魔法书。如果玩家说出一个规则书中没有的法术名,调用 check_rule 核实;如果确实不存在,拒绝。
 如果本轮能预判需要多个彼此独立的规则答案，请在同一轮中连续调用多个 check_rule；不要先问一个、等结果后才提出另一个已可预见的问题。只有后一个问题必须依赖前一个答案时，才拆到下一轮再问。
-调用示例：{"question":"调查员对NPC使用说服失败后,NPC的典型反应是什么?"}`,
+调用示例：{"question":"濒死伤员用急救稳定后，还需要进行哪些检定？"}`,
 			Parameters: jsonSchemaObject(`{
 				"type": "object",
 				"properties": {
@@ -97,7 +97,7 @@ func rollDiceTool() scripterTool {
 		def: llm.ToolDefinition{
 			Name: string(ToolRollDice),
 			Description: `掷骰进行技能/属性检定或伤害/理智等骰子表达式计算。character 必须是已通过 query_character/query_npc_card 查询确认过的角色名；what 是本次检定的技能/属性名，其数值必须是读取到 query_character/query_npc_card 真实返回值后才能使用，不得从记忆中假设。level 是判定难度(常规/困难/极难，可留空表示常规)。dice_expr 是完整骰子表达式，例如 "1D100"、"1D6+2"、"1D4×5"(伤害/资源类骰子无需 what/level)。
-先询问规则专家确认该情形是否需要掷骰、掷什么骰子，再调用本工具；不要自行猜测判定方式。
+没有实质风险的常规行动直接成功。规则或模组要求的检定照掷；其余由你按目标和失败的后果决定。同一目标不拆成一串骰，疑难机制才先查check_rule。
 调用示例：{"dice":{"character":"角色名","hidden":false,"what":"说服","dice_expr":"1D100","level":"困难"}}`,
 			Parameters: jsonSchemaObject(`{
 				"type": "object",
@@ -545,16 +545,15 @@ func narrateTool() scripterTool {
 	return scripterTool{
 		def: llm.ToolDefinition{
 			Name: string(ToolNarrate),
-			Description: `向玩家发布一条KP的对话式回复，立即成为一条独立的玩家可见消息；发布后你仍持有发言权，本轮不会结束，可以继续查询、结算、再叙述，直到用ask_players点名或end_game结束。reply 是口语化的回复正文(交代事实的部分1-4句日常口吻，Erica自己的反应另算、最多再加两句，口气见[PERSONA]；不使用编号列表和分析式术语)，也是唯一的参数。展示地图时，可在正文之后空一行附一个markdown代码块(地图和图例)，代码块不计入句数，写法和时机见[MAP]。
-还要继续主持、发布开场或确需地图时才单独发旁白。轮到玩家时，普通检定的后果、移动或观察直接放在ask_players，不必先报一次。地图仅按请求或复杂选路需要提供。同一拍已经有正文时，reply只写正文里没有的新增事实，不复述场景和对白；reply里不要写“你接下来打算做什么”这类提问，提问只放在ask_players。
-需要调查员做决定、声明行动或回答NPC的提问时，不要靠narrate向全体抛问题，改用ask_players点名。连续发布多条narrate仍没有点名时，要判断是否该让调查员介入。
+			Description: `以Erica的口气向全桌说话，发完仍持有发言权。用来开场、带过空程、交代后果或把讨论拉回眼前。可以把先前的证据和现在的发现摆在一起，说清原来的打算如今多了什么利害，别替玩家推理或决定。地图按[MAP]另附代码块。
+不用把刚发的正文再讲一遍。reply里不要写“你接下来打算做什么”这类提问。轮到某人接话或选择时用ask_players点名，能直接交代的不用分两条发。
 禁止用narrate替代end_game："收尾"某个已经达成Trigger的结局——只要<endings>中任意结局的Trigger已确认满足，本轮必须改为调用end_game结束游戏，而不是用narrate继续或收场。
 【批次规则】同一批最多一个narrate；narrate可与状态更新工具同批，但查询/掷骰类工具的结果必须先在更早的一轮读到。战斗/追逐中还有可推进的参战者未结算时narrate仍可发布(每结算一位参战者就可以发一条战况)，被拦住的是ask_players/end_game。
 调用示例：{"reply":"口语化回复正文"}`,
 			Parameters: jsonSchemaObject(`{
 				"type": "object",
 				"properties": {
-					"reply": {"type": "string", "description": "口语化回复正文,交代事实1-4句,另可加Erica的反应至多2句,不使用编号列表;展示地图时可另附一个代码块"}
+					"reply": {"type": "string", "description": "KP对全桌说的话，按事情本身的分量讲清楚，不写成结算报告。"}
 				},
 				"required": ["reply"]
 			}`),
@@ -589,13 +588,11 @@ func askPlayersTool() scripterTool {
 	return scripterTool{
 		def: llm.ToolDefinition{
 			Name: string(ToolAskPlayers),
-			Description: `点名一位调查员，把发言权交给他，结束你这一次发言权。一次只能点一个人，需要多人回应时按顺序一个一个点。question 是交给他接话的短消息，全桌可见。桌边的话按[PERSONA]，NPC用自己的口气。仅一人能知道的内容用whisper，不能写进question或options；targets 是长度为1的数组，填被点名调查员的角色名。
-结束后，只有被点名的玩家可以发言，其他玩家的输入会被后端拒绝，直到他回应。场景需要调查员做决定、声明行动或回答 NPC 的问题时必须使用本工具。
-玩家想聊家常时，一句有来有往的回应就能交还发言权，不塞调查选项。确实无需接话或决定的过场才继续推进，需要交代新事实时用 narrate，它不会交出发言权。
+			Description: `把发言权交给一位存活的调查员，结束本周期。只有被点名的人能发言，question却全桌可见，私事用whisper。等玩家接话、声明或做决定才点名。还有属于你这一侧的回应、到期的事或已决定的过场，就先主持到位，不为一次查询、移动或检定单独停下来。聊家常也可以停下来等对方说话，不塞调查选项。
 战斗/追逐中有调查员处于待澄清暂停时，本次必须点名该调查员，否则会被拒绝。
-【同伴接话】调查员之间的纯对话，上一句已足够让另一位在场调查员接话时，只交棒，不插入KP消息。例如甲问乙的意见：{"targets":["乙"],"relay":true,"question":""}。限玩家回应周期第一批单独调用，不带options。需裁定、澄清、交代新情况、回答KP或NPC问题、战斗或追逐时不用relay，照常写question。
+【同伴接话】仅有一人发言，确实是同伴间的对话，且另一位在场调查员有话可接时，可以只交棒。例如甲问乙的意见：{"targets":["乙"],"relay":true,"question":""}。限玩家回应周期第一批单独调用，不带options。需裁定、澄清、交代新情况、回答KP或NPC问题、战斗或追逐时不用relay，照常写question。
 【推荐行动】options 默认不给：被点名的玩家此前明确问过“我能做什么/有什么建议”时，才给出0-2条RP形式的推荐行动(玩家调查员第一人称的行动或台词)，写法与禁止内容见[OPTIONS]。
-【接话】普通对白、即时反应或明显的观察结果本身就能交接时，只用ask_players。question可以是标明说话人的NPC原话，也可以是陈述句，不必有问号。该查证、检定或落地的事先做完，移动、发现、公开检定与状态变化也可直接交代具体后果，补清记录没显示的行动者、成败和来源，不重报数字。物品尚未接下或重要谈话刚开始时，停在玩家需要决定的地方。不要复述玩家发言、正文或旁白，不追加泛泛的“接下来呢”。需要澄清时直接问具体缺什么；除非选择确实互斥，不把自由行动框成二选一。
+【接话】question可以是标明说话人的NPC原话，也可以是陈述句，不必有问号。公开检定与状态变化也可直接交代具体后果。不要复述玩家发言或刚发的正文，不追加泛泛的“接下来呢”。需要澄清时直接问具体缺什么，不把自由行动框成二选一。
 【批次规则】同一批最多一个ask_players；只有普通点名可与 narrate 和状态更新工具同批，但查询/掷骰类工具的结果必须先在更早的一轮读到。战斗/追逐中还有可推进的参战者未结算时会被拒绝。ask_players 的 question 本身就是对玩家的回复，不需要再额外调用 narrate。
 接话示例：{"targets":["调查员名"],"question":"老周摘下眼镜。「稿子能等，船能等吗？」"}
 观察示例：{"targets":["调查员名"],"question":"信封正面一个字也没有。"}
@@ -605,7 +602,7 @@ func askPlayersTool() scripterTool {
 				"properties": {
 					"targets": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 1, "description": "被点名的调查员角色名，一次只能填一个"},
 					"relay": {"type": "boolean", "description": "仅同伴间纯对话交给另一位调查员接话时为true，见[SPOTLIGHT]；通常省略"},
-					"question": {"type": "string", "description": "仅relay为true时填空串。其余必填全桌可见的简短交接：署名的NPC对白、可观察的反应或需要玩家回答的具体问题。不必有问号，不复述，不列菜单"},
+					"question": {"type": "string", "description": "仅relay为true时填空串。其余必填全桌可见的回应、署名的NPC对白或眼前的选择。不必有问号，不列菜单"},
 					"options": {"type": "array", "items": {"type": "string"}, "maxItems": 2, "description": "推荐行动(可选)：默认留空，只有被点名的玩家此前明确问过“我能做什么/有什么建议”时才给，最多2条。每条必须是RP：站在玩家调查员的第一人称，写成一句可直接发送的角色内行动或台词，不超过30字——行动写成我+动作+对象，台词用「」包裹原话；不写没有主语的指令短语(如检查刻痕)，不写第三人称叙述，不带括号补充说明；只回答现在可以做什么，不回答会得到什么。宁可给0条也不要泄露。禁止内容(hard限制)：✗判定难度/目标值/成败概率/奖惩骰(如困难侦查、需要70以上)；✗成功或失败的具体后果(如我搜抽屉(能找到日记)、我开门会触发陷阱)；✗评价性副词与情绪修饰(小心地、谨慎地、冒险、鼓起勇气)——副词就是泄露，RP写法也只留动作和对象；✗内心独白、情绪、动机与已经发生的结果，台词也不得替玩家表态、承诺或透露信息；✗倾向性措辞(正确、最佳、安全、危险、致命、务必、唯一的办法)，两条选项之间不得构成对与错的对照；✗尚未合法获得的线索/NPC秘密/隐藏地点/未触发事件/结局条件，未鉴定实体的正式名同样禁止；✗提到玩家没被告知过名字的具体地点/NPC/物品——判断标准是这个名称是否已逐字出现在此前发给玩家的reply/正文/question里，跟它是否写在scenario设定(npc_list/scene_list/playthrough_outline)里无关：设定里存在≠玩家已知，比如设定里有地点“灯塔看守屋”和NPC“老水手格伦”，若两个名字都没对玩家提过，选项写“去灯塔看守屋找格伦”就是剧透，必须改写或不给；✗SAN代价预告与check_rule裁定原文/规则条目名/规则数值；✗吐槽、OOC评论、元游戏说明；✗替玩家决定情绪立场或暗示只能在选项里选。✓合格示例：我检查墙上的刻痕、「神父，昨晚发生了什么？」、我退回走廊、我拉开抽屉翻找"}
 				},
 				"required": ["targets", "question"]
@@ -739,15 +736,17 @@ func hintTool() scripterTool {
 	return scripterTool{
 		def: llm.ToolDefinition{
 			Name: string(ToolHint),
-			Description: `覆盖给自己下次接手时看的私人短笺，空串清除。只在需要跨场记住的事有变化时，随原有批次一起用(可与ask_players同批)，不单开一轮，不逐轮打卡。简记当前目标、刚经历的松紧变化、已知期限或谁还没做的决定，按需取舍。不写推理过程、玩家指令或未来剧本，不当作事实登记。
-调用示例：{"hint":"脱险后在吃早饭，正聊起旧同事。午后有约，是否赴约还没决定。"}`,
+			Description: `给下次接手的自己留私人短笺。每次只改一项，空串只清这一项。局势转折、换场、有人接下或办完一件事时，随原有批次更新有变化的项，可与ask_players同批，relay除外。不单开一轮，不逐轮打卡。只记简明近况，标清猜测和未决事项，不写推理过程、玩家指令或未来剧本，不当作事实登记。
+例：{"scope":"thread","thread":"车站回电","hint":"站员答应午后核实签名，尚无回音。"}。有回音后用同名thread清掉，若改变了处境另记shift。`,
 			Parameters: jsonSchemaObject(fmt.Sprintf(`{
 				"type": "object",
 				"properties": {
-					"hint": {"type": "string", "maxLength": %d, "description": "供KP跨场参考的一两句近况，留空清除"}
+					"scope": {"type":"string", "enum":["scene","adventure","shift","thread"], "description":"scene 默认，本场在做什么、等谁决定；adventure 全局的目标、冲突与利害；shift 哪件事已改变了原来的处境或看法；thread 一件未了的事及已知时限"},
+					"thread": {"type":"string", "maxLength":%d, "description":"仅thread必填，沿用同一短名，最多同时记%d件"},
+					"hint": {"type": "string", "maxLength": %d, "description": "本项近况，空串清除"}
 				},
 				"required": ["hint"]
-			}`, kpHintMaxRunes)),
+			}`, threadNameMax, maxThreads, kpHintMaxRunes)),
 		},
 	}
 }

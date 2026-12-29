@@ -171,7 +171,9 @@ type ToolCall struct {
 	SceneID         string                 `json:"scene_id,omitempty"`
 	OverrideReason  string                 `json:"override_reason,omitempty"`
 	ArmorValue      int                    `json:"armor_value"` // update_armor: 新护甲值(0=无护甲)
-	Hint            string                 `json:"hint"`        // hit: KP当前场景高密度提示
+	Hint            string                 `json:"hint"`
+	HintScope       string                 `json:"scope,omitempty"`
+	Thread          string                 `json:"thread,omitempty"`
 	NSFW            bool                   `json:"nsfw"`        // NOTE: 仅在房间开启 NSFW 时生效。
 	Options         []string               `json:"options"`     // ask_players: 玩家询问时才给的推荐行动(可选,0-2条)
 	Reply           string                 `json:"reply"`       // narrate 必填，end_game 可选的公开结束语

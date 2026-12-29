@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/llmcoc/server/internal/models"
 	"github.com/llmcoc/server/internal/services/game"
@@ -428,22 +427,6 @@ func (updateArmorAction) Execute(call ToolCall, actx ActionContext) []ToolResult
 		}
 	}
 	return []ToolResult{{Action: ToolUpdateArmor, Result: fmt.Sprintf("找不到名为 %s 的调查员", who)}}
-}
-
-type hintAction struct{}
-
-func (hintAction) Execute(call ToolCall, actx ActionContext) []ToolResult {
-	hint := strings.TrimSpace(call.Hint)
-	if utf8.RuneCountInString(hint) > kpHintMaxRunes {
-		return []ToolResult{{Action: ToolHint, Result: fmt.Sprintf("SYSTEM REJECT: 主持短笺不能超过%d字。", kpHintMaxRunes)}}
-	}
-	session := &actx.GCtx.Session
-	result := models.DB.Model(&models.GameSession{}).Where("id = ?", session.ID).Update("kp_hint", hint)
-	if result.Error != nil || result.RowsAffected == 0 {
-		return []ToolResult{{Action: ToolHint, Result: "SYSTEM REJECT: 主持短笺未保存。"}}
-	}
-	session.KPHint = hint
-	return []ToolResult{{Action: ToolHint, Result: "主持短笺已更新。"}}
 }
 
 // ── NPC card actions ──────────────────────────────────────────────────────────

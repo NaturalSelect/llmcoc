@@ -510,14 +510,22 @@ type GameSession struct {
 	// NOTE: 旧房间和原版 Erica 都留空；自选预设仅在建房时写入，提示词不对玩家公开。
 	Storyteller JSONField[*StorytellerSnapshot] `gorm:"type:text;<-:create" json:"-"`
 	// NOTE: Spotlight 记录发言权：nil 与 UserIDs 为空都表示 KP 持有；非空表示等这些玩家回应。
-	Spotlight     JSONField[*SpotlightState] `gorm:"type:text" json:"-"`
-	KPHint        string                     `gorm:"type:text" json:"-"` // KP自写的当前场景高密度提示
-	Introspection string                     `gorm:"type:text" json:"-"` // KP自写的当前场景推理过程
-	CreatedAt     time.Time                  `json:"created_at"`
-	UpdatedAt     time.Time                  `json:"updated_at"`
-	Scenario      Scenario                   `gorm:"foreignKey:ScenarioID" json:"scenario"`
-	Creator       User                       `gorm:"foreignKey:CreatedBy" json:"creator"`
-	Players       []SessionPlayer            `gorm:"foreignKey:SessionID" json:"players"`
+	Spotlight     JSONField[*SpotlightState]   `gorm:"type:text" json:"-"`
+	KPHint        string                       `gorm:"type:text" json:"-"`
+	KPContinuity  JSONField[*KeeperContinuity] `gorm:"type:text" json:"-"`
+	Introspection string                       `gorm:"type:text" json:"-"` // KP自写的当前场景推理过程
+	CreatedAt     time.Time                    `json:"created_at"`
+	UpdatedAt     time.Time                    `json:"updated_at"`
+	Scenario      Scenario                     `gorm:"foreignKey:ScenarioID" json:"scenario"`
+	Creator       User                         `gorm:"foreignKey:CreatedBy" json:"creator"`
+	Players       []SessionPlayer              `gorm:"foreignKey:SessionID" json:"players"`
+}
+
+// NOTE: 主持短笺只供跨场接续，不是剧本进度。换场覆盖 KPHint 不应抹掉其他未了的事。
+type KeeperContinuity struct {
+	Adventure string            `json:"adventure,omitempty"`
+	Shift     string            `json:"shift,omitempty"`
+	Threads   map[string]string `json:"threads,omitempty"`
 }
 
 // SessionNPC is a temporary NPC card created during a session (e.g. monsters, minor NPCs).
