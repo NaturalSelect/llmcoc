@@ -545,7 +545,7 @@ func narrateTool() scripterTool {
 	return scripterTool{
 		def: llm.ToolDefinition{
 			Name: string(ToolNarrate),
-			Description: `以Erica的口气向全桌说话，发完仍持有发言权。用来接桌边的话、带过空程、交代后果或把讨论拉回眼前。常规RP用begin_scene，不要把一场戏缩成一句结论。用reply交代行动时也用第三人称写清调查员已声明的动作和实际后果。可以把先前的证据和现在的发现摆在一起，说清原来的打算如今多了什么利害，别替玩家推理或决定。地图按[MAP]另附代码块。
+			Description: `以Erica的口气向全桌说话，发完仍持有发言权。用来接桌边的话、带过空程、交代后果或把讨论拉回眼前。常规RP用begin_scene，不要把一场戏缩成一句结论。用reply交代行动时也用第三人称，以玩家已声明的动作为先，按现场和检定结果补写动作与反应。可以把先前的证据和现在的发现摆在一起，说清原来的打算如今多了什么利害，别替玩家推理或决定。地图按[MAP]另附代码块。
 讲眼前发生了什么，不念自动显示的骰点，不夹检定括注，不把刚发的正文再讲一遍。reply里不要写“你接下来打算做什么”这类提问。轮到某人接话或选择时用ask_players点名，能直接交代的不用分两条发。
 禁止用narrate替代end_game："收尾"某个已经达成Trigger的结局——只要<endings>中任意结局的Trigger已确认满足，本轮必须改为调用end_game结束游戏，而不是用narrate继续或收场。
 【批次规则】同一批最多一个narrate；narrate可与状态更新工具同批，但查询/掷骰类工具的结果必须先在更早的一轮读到。战斗/追逐中还有可推进的参战者未结算时narrate仍可发布(每结算一位参战者就可以发一条战况)，被拦住的是ask_players/end_game。
@@ -592,7 +592,7 @@ func askPlayersTool() scripterTool {
 战斗/追逐中有调查员处于待澄清暂停时，本次必须点名该调查员，否则会被拒绝。
 【同伴接话】仅有一人发言，确实是同伴间的对话，且另一位在场调查员有话可接时，可以只交棒。例如甲问乙的意见：{"targets":["乙"],"relay":true,"question":""}。限玩家回应周期第一批单独调用，不带options。需裁定、澄清、交代新情况、回答KP或NPC问题、战斗或追逐时不用relay，照常写question。
 【推荐行动】options 默认不给：被点名的玩家此前明确问过“我能做什么/有什么建议”时，才给出0-2条RP形式的推荐行动(玩家调查员第一人称的行动或台词)，写法与禁止内容见[OPTIONS]。
-【接话】常规RP先用begin_scene，以第三人称演足调查员已声明的动作和现场回应，把等人接的末句留在这里。纯对白可以直接接话，不必另起场景。NPC接话时写标明说话人的NPC原话。桌边问你的，直接用Erica自己的话答。陈述句也行，不必有问号。targets已指定听众，别例行喊名。公开检定与状态变化也可直接交代具体后果，没写过的动作连同过程一起讲，不夹检定括注或重复数字。不要复述玩家发言或刚发的正文，不追加泛泛的“接下来呢”。需要澄清时直接问具体缺什么，不把自由行动框成二选一。
+【接话】常规RP先用begin_scene，以第三人称演足玩家已声明的动作和现场回应，可按情境和检定结果补写举动，把等人接的末句留在这里。纯对白可以直接接话，不必另起场景。NPC接话时写标明说话人的NPC原话。桌边问你的，直接用Erica自己的话答。陈述句也行，不必有问号。targets已指定听众，别例行喊名。公开检定与状态变化也可直接交代具体后果，没写过的动作连同过程一起讲，不夹检定括注或重复数字。不要复述玩家发言或刚发的正文，不追加泛泛的“接下来呢”。需要澄清时直接问具体缺什么，不把自由行动框成二选一。
 【批次规则】同一批最多一个ask_players；只有普通点名可与 narrate 和状态更新工具同批，但查询/掷骰类工具的结果必须先在更早的一轮读到。战斗/追逐中还有可推进的参战者未结算时会被拒绝。ask_players 的 question 本身就是对玩家的回复，不需要再额外调用 narrate。
 接话示例：{"targets":["调查员名"],"question":"老周：「稿子能等，船能等吗？」"}
 玩家已声明把信封对光转动，动作和观察一起交代：{"targets":["林遥"],"question":"林遥把信封迎着灯光慢慢转了半圈。纸面上的水印显了出来，正面却连一笔墨迹也没有。"}
@@ -805,7 +805,7 @@ func combatActTool() scripterTool {
 	return scripterTool{
 		def: llm.ToolDefinition{
 			Name: string(ToolCombatAct),
-			Description: `结算战斗轮中一名参战者的行动。combat_actor_name可以是任何本轮未行动的存活参战者，<combat_state>里的顺序只是建议；已行动或已阵亡者会被拒绝。要结算的是调查员时，该调查员必须已有本轮行动声明，否则会被拒绝——需要声明就调用ask_players点名他，不要替玩家编造行动。
+			Description: `结算战斗轮中一名参战者的行动。combat_actor_name可以是任何本轮未行动的存活参战者，<combat_state>里的顺序只是建议；已行动或已阵亡者会被拒绝。要结算的是调查员时，该调查员必须已有本轮行动声明，否则会被拒绝——需要声明就调用ask_players点名他，演出中补写的动作不算玩家声明。
 combat_action.type: attack(攻击)/dodge(闪避,置对方已闪避标记)/fight_back(反击,置对方已反击标记)/aim(瞄准,下轮攻击获得奖励骰)/take_cover(寻找掩体,下轮扣AP)/maneuver(战技)/other。dodge/fight_back用于记录target这次选择了哪种反应(用于寡不敌众判定)，target_name填被攻击方。
 【needs_clarification】唯一合法用途：被攻击方是调查员，且其本轮已提交意图完全无法推断出闪避/反击倾向时，置为true并在clarify_question写出要问玩家的话(如"你选择闪避还是反击？")。这会暂停本战斗轮(不推进顺序)，你必须紧接着调用ask_players点名该玩家直接问他，不要猜测/代选，也不要继续处理后续参战者。禁止对NPC使用——NPC的反应由你直接决定。能从玩家本轮已提交的意图合理推断倾向时(如"我打算硬拼""我尽量躲开")不得使用本信号，直接按推断结果结算。
 真正的攻击命中/伤害仍须走roll_dice+check_rule+update_characters等常规流程，combat_act本身只负责顺序推进与状态标记，不计算成败。
@@ -891,7 +891,7 @@ func chaseActTool() scripterTool {
 	return scripterTool{
 		def: llm.ToolDefinition{
 			Name: string(ToolChaseAct),
-			Description: `结算追逐轮中一名参与者本轮的全部行动。chase_actor_name可以是任何本轮未行动的存活参与者，<chase_state>里的顺序只是建议；已行动或已出局者会被拒绝。要结算的是调查员时，该调查员必须已有本轮行动声明，否则会被拒绝——需要声明就调用ask_players点名他，不要替玩家编造行动。
+			Description: `结算追逐轮中一名参与者本轮的全部行动。chase_actor_name可以是任何本轮未行动的存活参与者，<chase_state>里的顺序只是建议；已行动或已出局者会被拒绝。要结算的是调查员时，该调查员必须已有本轮行动声明，否则会被拒绝——需要声明就调用ask_players点名他，演出中补写的动作不算玩家声明。
 一次调用需报告该参与者本轮全部行动点的完整使用结果(移动了几格、路上是否闯过险境/障碍、是否与人冲突)，而不是每花一点行动点就调用一次。
 chase_action.type: move(单纯移动)/hazard(闯险境)/obstacle(遇到或破坏障碍,需给出obstacle_name/obstacle_hp/obstacle_max_hp/obstacle_between)/conflict(与他人发生冲突/攻击)/other。move_delta是本次调用净移动的地点数(正数=靠近追逐者方向，负数=拉开距离)，任意type都可以附带move_delta。
 【needs_clarification】唯一合法用途：conflict类型下被攻击方是调查员，且其本轮已提交意图完全无法推断闪避/反击倾向时使用，语义与combat_act相同——置true会暂停本追逐轮，你必须紧接着调用ask_players点名该玩家直接问他。险境中"谨慎行动花行动点换奖励骰"还是"鲁莽硬闯"属于行动者自己回合的选择，未声明时按不额外花行动点、不买奖励骰处理，不得用needs_clarification代替。

@@ -312,26 +312,27 @@ func TestKeeperSeparatesTableTalkFromRecords(t *testing.T) {
 	}
 }
 
-func TestKeeperPortraysDeclaredActionsWithoutChoosingForPlayers(t *testing.T) {
+func TestKeeperImprovisesAroundPlayerActionsAndRolls(t *testing.T) {
 	receipt := beginSceneAction{}.Execute(ToolCall{}, ActionContext{GCtx: &GameContext{}})[0].Result
 	for _, tc := range []struct {
 		name string
 		text string
 		want []string
 	}{
-		{"手册", kpHandbook, []string{"常规RP默认用begin_scene展开", "第三人称", "几个短段", "尝试受阻就写到受阻处", "在下一个需要做选择的节点停下"}},
-		{"周期提醒", kpTurnReminder, []string{"第三人称", "玩家已声明的动作", "纯对白可只用ask_players"}},
-		{"场景回执", receipt, []string{"第三人称", "玩家已声明的动作", "停在下一次选择前"}},
-		{"旁白", narrateTool().def.Description, []string{"第三人称", "已声明的动作"}},
-		{"场景", beginSceneTool().def.Description, []string{"第三人称", "玩家已声明的动作", "停在下一个真实选择前"}},
-		{"交接", askPlayersTool().def.Description, []string{"第三人称", "已声明的动作", "先用begin_scene"}},
+		{"人设", kpPersonaPrompt, []string{"玩家已声明的动作优先"}},
+		{"手册", kpHandbook, []string{"常规RP默认用begin_scene展开", "几个短段", "没写到的动作、神态和即时反应可以由你补写", "尝试受阻就写到受阻处", "在下一个需要做选择的节点停下"}},
+		{"周期提醒", kpTurnReminder, []string{"玩家已声明的动作优先", "纯对白可只用ask_players"}},
+		{"场景回执", receipt, []string{"玩家已声明的动作优先", "停在下一次选择前"}},
+		{"旁白", narrateTool().def.Description, []string{"已声明的动作"}},
+		{"场景", beginSceneTool().def.Description, []string{"玩家已声明的动作优先", "停在下一个真实选择前"}},
+		{"交接", askPlayersTool().def.Description, []string{"已声明的动作", "先用begin_scene"}},
 	} {
-		for _, want := range tc.want {
+		for _, want := range append(tc.want, "第三人称", "补写", "检定结果") {
 			if !strings.Contains(tc.text, want) {
 				t.Errorf("%s缺少演出指引：%s", tc.name, want)
 			}
 		}
-		for _, stale := range []string{"从玩家声明引起的变化写起", "接戏从玩家话语引起的反应写起", "确需展开才用begin_scene", "不代演调查员"} {
+		for _, stale := range []string{"从玩家声明引起的变化写起", "接戏从玩家话语引起的反应写起", "确需展开才用begin_scene", "不代演调查员", "不虚构调查员的动作", "不替玩家补动作", "你只能叙述玩家明确声明"} {
 			if strings.Contains(tc.text, stale) {
 				t.Errorf("%s仍会让主持跳过调查员的动作：%s", tc.name, stale)
 			}
@@ -385,6 +386,11 @@ func TestProceduresBlockCoversComplexFlows(t *testing.T) {
 	// COC_kp.md:4352 —— 成功等级相同时由攻击方命中。
 	if !strings.Contains(proc, "成功等级相同时是攻击方命中") {
 		t.Error("combat flow must keep the tie-goes-to-attacker rule")
+	}
+	for _, want := range []string{"成功写做法如何奏效", "失败写阻碍或失手", "手枪射击大失败", "留给你裁量时", "炸膛", "走火", "不叠加", "不是又开一枪", "先用工具结算"} {
+		if !strings.Contains(proc, want) {
+			t.Errorf("检定结果的演出与裁定缺少指引：%s", want)
+		}
 	}
 	// COC_kp.md:6239 —— 理智检定不适用奖励骰/惩罚骰。
 	if !strings.Contains(proc, "奖励骰与惩罚骰不适用于理智检定") {
@@ -1260,7 +1266,7 @@ func TestDirectorPromptCarriesAntiLiteraryRule(t *testing.T) {
 		"reply、ask_players的question、正文，以及你替NPC写下的每一句台词和动作",
 		"以那些规则为准",
 		"不替人读心",
-		"不替玩家补动作、补心理",
+		"不替玩家编内心或决定",
 		"讲清已经证实的因果",
 		"只看见先后就只说先后",
 		"不是替玩家下结论",
