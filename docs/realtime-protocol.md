@@ -152,14 +152,14 @@ GET /api/sessions/:id/ws?token=<JWT>&since=<N>&epoch=<E>
 | `kp` | KP 的一次 `narrate` 或 `end_game` 的回复 |
 | `ask` | KP 的一次 `ask_players`：点名并交出发言权。同伴直接接话时 `content` 为空，不带推荐行动。保留此消息作为回复位置，不显示 KP 气泡 |
 | `system` | 复活提示，复活时经 `message_new` 送达。加入、离开的系统提示不会推送，也不出现在 `GET /messages` 里，客户端以 `session` 事件刷新成员列表 |
-| `event` | KP 一轮工具调用里玩家可见的结算(骰子、属性、物品、疯狂、场景)。`content` 为空，内容在 `meta.events`。公开骰等即时发布。线索、位置、物品等发现排在公开叙事或点名之后，结局奖励排在结束语之后；强制停止时仍交付已生效的记录 |
+| `event` | KP 自上次公开回复以来的结算。`content` 为空，`meta.events` 按工具执行顺序排列。骰点、属性变化、发现和遭遇等随下一次公开叙事、回复或点名发出，排在文字之后、交出发言权之前。密讯不释放结算。结局奖励排在结束语之后；强制停止时仍交付已生效的记录 |
 
 `status`（正文是否就绪）：
 
 | 值 | 含义 |
 | --- | --- |
 | `done` | 已就绪。除下面两种情况外的消息都是它 |
-| `pending` | 只有 `writer` 会带它。第一段公开正文到达时落库并广播空占位，流式草稿只保存在内存。定稿和延后的发现同事务提交，先广播定稿再广播发现，之后才处理同轮点名。无流式增量时直接以 `done` 发布 |
+| `pending` | 只有 `writer` 会带它。第一段公开正文到达时落库并广播空占位，流式草稿只保存在内存。定稿和延后的结算同事务提交，先广播定稿再广播结算，之后才处理同轮点名。无流式增量时直接以 `done` 发布 |
 | `failed` | 生成失败，原因在 `meta.error` |
 
 `floor` 是所属周期编号，`system` 消息为 0。`meta` 是结构化附加信息，字段都可省略，只有下表列出的消息类型会带对应字段：
@@ -174,13 +174,13 @@ GET /api/sessions/:id/ws?token=<JWT>&since=<N>&epoch=<E>
 | `auto`、`call_id` | `writer` | 仅旧版消息使用，分别表示自动补写和关联的工具调用 ID |
 | `nsfw` | `writer`、`image` | 该消息按成人内容生成 |
 | `error` | `writer`、`image` | `status=failed` 时的失败原因 |
-| `events` | `event` | 本轮的结算事件数组，按调用顺序，见下表 |
+| `events` | `event` | 本拍的结算事件数组，按调用顺序，见下表 |
 
-`meta.events` 的每一项都有 `type`，其余字段按 `type` 取用、都可省略。只有调查员的变化会产生事件，NPC 的属性、位置和卡片变化不会；公开骰的对象不是调查员时不带 `character`。骰子事件不判成败，成败由 KP 在叙事里说。
+`meta.events` 的每一项都有 `type`，其余字段按 `type` 取用、都可省略。只有调查员的变化会产生事件，NPC 的属性、位置和卡片变化不会；公开骰的对象不是调查员时不带 `character`。公开检定的数字由界面展示，KP 交代实际后果。
 
 | `type` | 字段 | 说明 |
 | --- | --- | --- |
-| `dice` | `character`、`skill`、`roll`、`level`，无 `skill` 时加 `expr` | 一次公开骰；没有检定名的骰子(伤害、损失)用 `expr` 说明掷的是什么。暗骰只有 `{"type":"dice","hidden":true}`，不存技能、点数和角色 |
+| `dice` | `character`、`skill`、`roll`、`level`、`target`、`need`、`result`、`detail`，无 `skill` 时加 `expr` | 一次公开骰；没有检定名的骰子(伤害、损失)用 `expr` 说明掷的是什么。暗骰只有 `{"type":"dice","hidden":true}`，不存技能、点数和角色 |
 | `stat` | `character`、`field`、`from`、`to`，`field=skill` 时加 `skill`，可带 `detail` | 数值变化，`to` 是钳制后的实际值；结算时自动恢复的 HP/MP/SAN 带 `detail="结算恢复"`。`field` 取 `hp`/`max_hp`/`san`/`max_san`/`mp`/`max_mp`/`pow`/`cthulhu_mythos`/`armor`/`str`/`con`/`siz`/`dex`/`app`/`int`/`edu` |
 | `wound` | `character`、`state` | 伤势转换：`none`/`major`/`dying`/`dead`/`unconscious`/`conscious` |
 | `item` | `character`、`category`、`op`、`name`、`detail` | `category` 取 `inventory`/`spell`/`monster`/`relation`，仅历史消息可能包含 `asset`；`op` 取 `add`/`remove`/`change`，`change` 时 `detail` 是“旧 → 新” |

@@ -325,7 +325,7 @@ func TestKPFloorRendering(t *testing.T) {
 		if !strings.Contains(out, "<kp_floor reason='opening'>") || strings.Contains(out, "<intent") {
 			t.Errorf("got %q", out)
 		}
-		for _, want := range []string{"先根据玩家装备更新属性", "query_character", "update_characters", "update_armor", "描述没有写明的效果不要编造", "必须先用narrate发布一段旁白", "不需要先调用begin_scene", "[UNKNOWN]", "不替调查员说话"} {
+		for _, want := range []string{"先根据玩家装备更新属性", "query_character", "update_characters", "update_armor", "描述没有写明的效果不要编造", "更新落地后再进入下一步", "优先用begin_scene开场", "illustrations里主动请求", "没有获批的图片就只写正文", "不再概括开场", "[UNKNOWN]", "不替调查员说话"} {
 			if !strings.Contains(out, want) {
 				t.Errorf("opening floor should contain %q, got %q", want, out)
 			}

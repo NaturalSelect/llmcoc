@@ -105,6 +105,7 @@ async function toggleDirection() {
 const illustrations = computed(() => illustrationsOf(props.msg))
 const error = computed(() => messageError(props.msg))
 const names = computed(() => askNames(props.msg))
+const soloChat = computed(() => props.room.status === 'playing' && props.players?.length === 1 && props.players[0]?.user_id === props.room.userId)
 const dice = computed(() => diceOf(props.msg))
 const isPrivate = computed(() => kind.value === 'kp' && Boolean((props.msg.meta as { private?: boolean } | null | undefined)?.private))
 const isHallucination = computed(
@@ -221,7 +222,7 @@ const EVENT_TONES: Record<EventTone, string> = {
       <div class="mb-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-fg-subtle">
         <span v-if="dialogue" class="text-sm font-semibold" :class="isPrivate ? 'text-info' : 'text-accent'">KP</span>
         <span
-          v-if="isPrivate || !dialogue || kind === 'ask'"
+          v-if="isPrivate || !dialogue || (kind === 'ask' && !soloChat)"
           class="inline-flex items-center gap-1 font-medium"
           :class="isPrivate ? 'text-info' : dialogue ? 'text-accent' : 'text-fg-muted'"
         >

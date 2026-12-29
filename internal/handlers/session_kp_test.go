@@ -185,7 +185,7 @@ func TestKPTurn_Rejections(t *testing.T) {
 
 // ── floor: multi-round publishing ────────────────────────────────────────────
 
-func TestFloor_PublishesToolEventsBeforeRoundMessages(t *testing.T) {
+func TestFloor_PublishesToolEventsAfterPublicReply(t *testing.T) {
 	initTestDB(t)
 	sessionID, user1ID, _ := seedTwoPlayerSession(t, "爱丽丝", "鲍勃")
 
@@ -198,6 +198,9 @@ func TestFloor_PublishesToolEventsBeforeRoundMessages(t *testing.T) {
 	runner := &fakeRunner{}
 	runner.run = func(_ context.Context, gctx agent.GameContext) (agent.RunOutput, error) {
 		publish(t, gctx, agent.RoundOutputs{Floor: 1, Round: 1, Events: statEvents})
+		if len(loadMessages(t, sessionID)) != 0 {
+			t.Error("只结算属性的轮次不能提前公开结果")
+		}
 		publish(t, gctx, agent.RoundOutputs{Floor: 1, Round: 2, Events: roundEvents, Items: []agent.Output{
 			{Kind: agent.OutputKP, Text: "你发现了脚印。"},
 		}})
@@ -207,30 +210,30 @@ func TestFloor_PublishesToolEventsBeforeRoundMessages(t *testing.T) {
 
 	decodeChatAccepted(t, postKPTurn(hostRouter(t, NewSessionHandlers(runner), sessionID), sessionID))
 	tap.waitCount("floor_end", 1)
-	tap.waitCount("session", 3)
+	tap.waitCount("session", 2)
 
-	// NOTE: 只有属性事件的一轮也要通知刷新人物卡；事件消息排在同轮 kp 之前。
 	got := fmt.Sprint(tap.persistentTypes())
-	want := "[spotlight floor_start message_new session message_new message_new session spotlight floor_end session]"
+	want := "[spotlight floor_start message_new message_new session spotlight floor_end session]"
 	if got != want {
 		t.Fatalf("events = %s, want %s", got, want)
 	}
 
 	msgs := loadMessages(t, sessionID)
-	wantKinds := []models.MessageKind{models.MessageKindEvent, models.MessageKindEvent, models.MessageKindKP}
+	wantKinds := []models.MessageKind{models.MessageKindKP, models.MessageKindEvent}
 	if !equalKinds(messageKinds(msgs), wantKinds) {
 		t.Fatalf("stored kinds = %v, want %v", messageKinds(msgs), wantKinds)
 	}
-	for _, m := range msgs[:2] {
-		if m.Role != models.MessageRoleAssistant || m.Status != models.MessageStatusDone || m.Floor != 1 || m.Content != "" {
-			t.Errorf("event message %d = role %s status %s floor %d content %q", m.ID, m.Role, m.Status, m.Floor, m.Content)
+	for i, ev := range tap.ofType("message_new") {
+		if eventMessage(ev).ID != msgs[i].ID {
+			t.Error("广播与回放的顺序不一致")
 		}
 	}
-	if meta := msgs[0].Meta.Data; meta == nil || len(meta.Events) != 1 || *meta.Events[0].From != 10 || *meta.Events[0].To != 7 {
-		t.Errorf("stat event meta = %+v", meta)
+	m := msgs[1]
+	if m.Role != models.MessageRoleAssistant || m.Status != models.MessageStatusDone || m.Floor != 1 || m.Content != "" {
+		t.Errorf("event message %d = role %s status %s floor %d content %q", m.ID, m.Role, m.Status, m.Floor, m.Content)
 	}
-	if meta := msgs[1].Meta.Data; meta == nil || len(meta.Events) != 2 || meta.Events[0].Roll != 45 || meta.Events[1] != (models.GameEvent{Type: "dice", Hidden: true}) {
-		t.Errorf("dice event meta = %+v", meta)
+	if meta := m.Meta.Data; meta == nil || len(meta.Events) != 3 || *meta.Events[0].From != 10 || *meta.Events[0].To != 7 || meta.Events[1].Roll != 45 || meta.Events[2] != (models.GameEvent{Type: "dice", Hidden: true}) {
+		t.Errorf("属性、公开骰和暗骰应按工具顺序一起发布：%+v", meta)
 	}
 }
 
@@ -536,7 +539,7 @@ func TestFloor_SceneRollsBackWithFailedDiscovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	runner := &fakeRunner{run: func(_ context.Context, g agent.GameContext) (agent.RunOutput, error) {
-		publish(t, g, agent.RoundOutputs{Floor: 1, Events: []models.GameEvent{{Type: "clue", Name: "印记"}}})
+		publish(t, g, agent.RoundOutputs{Floor: 1, Events: []models.GameEvent{{Type: "clue", Name: "印记"}, {Type: "dice", Roll: 32}}})
 		g.SceneToken("草稿")
 		err := g.Publish(agent.RoundOutputs{Floor: 1, Snapshot: g, Items: []agent.Output{{Kind: agent.OutputScene, Text: "定稿"}}})
 		if err == nil {
@@ -554,7 +557,7 @@ func TestFloor_SceneRollsBackWithFailedDiscovery(t *testing.T) {
 	decodeChatAccepted(t, postKPTurn(hostRouter(t, NewSessionHandlers(runner), sid), sid))
 	tap.waitCount("floor_end", 1)
 	msgs := loadMessages(t, sid)
-	if len(msgs) != 2 || msgs[0].Status != models.MessageStatusFailed || msgs[1].Kind != models.MessageKindEvent || msgs[1].Meta.Data.Events[0].Name != "印记" {
+	if len(msgs) != 2 || msgs[0].Status != models.MessageStatusFailed || msgs[1].Kind != models.MessageKindEvent || len(msgs[1].Meta.Data.Events) != 2 || msgs[1].Meta.Data.Events[0].Name != "印记" || msgs[1].Meta.Data.Events[1].Roll != 32 {
 		t.Errorf("发布失败后应清空草稿并补发发现：%+v", msgs)
 	}
 	if updates := tap.ofType("message_update"); len(updates) != 1 || updates[0].Data.(messageUpdateEvent).Status != models.MessageStatusFailed {
@@ -755,6 +758,7 @@ func TestFloor_ContextFullResumesWithNewFloor(t *testing.T) {
 			return agent.RunOutput{Messages: 1, Ask: &agent.AskResult{UserIDs: []uint{user1ID}, Names: []string{"爱丽丝"}}}, nil
 		}
 		publish(t, gctx, agent.RoundOutputs{Floor: 1, Items: []agent.Output{{Kind: agent.OutputKP, Text: "开场。"}}})
+		publish(t, gctx, agent.RoundOutputs{Floor: 1, Events: []models.GameEvent{{Type: "dice", Roll: 65}}})
 		return agent.RunOutput{Messages: 1, Stop: agent.StopContext}, nil
 	}
 	tap := tapRoom(t, sessionID)
@@ -762,6 +766,9 @@ func TestFloor_ContextFullResumesWithNewFloor(t *testing.T) {
 	decodeChatAccepted(t, postKPTurn(hostRouter(t, NewSessionHandlers(runner), sessionID), sessionID))
 	tap.waitCount("floor_end", 2)
 
+	if msgs := loadMessages(t, sessionID); len(msgs) != 3 || msgs[1].Content != "续写。" || msgs[2].Kind != models.MessageKindEvent || msgs[2].Meta.Data.Events[0].Roll != 65 {
+		t.Errorf("续跑前的骰点应等到续写后才发布一次：%+v", msgs)
+	}
 	if runs := runner.runCalls(); len(runs) != 2 || runs[1].KPFloor != agent.KPFloorResume {
 		t.Fatalf("runs = %d, second floor = %q", len(runs), runs[len(runs)-1].KPFloor)
 	}

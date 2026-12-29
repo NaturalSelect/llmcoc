@@ -496,7 +496,7 @@ describe('GameView', () => {
   test('问题卡紧跟在点名消息后面，提交后的摘要也留在原位，不在底部状态栏里', async () => {
     const { wrapper } = await setup()
     const log = wrapper.find('[role="log"]')
-    const askArticle = log.findAll('article').find((a) => a.text().includes('点名：爱丽丝'))!
+    const askArticle = log.findAll('article').find((a) => a.text().includes(askMessage.content))!
     expect(askArticle).toBeDefined()
     const card = log.find('section[aria-label="KP 点名"]')
     expect(card.exists()).toBe(true)
@@ -512,6 +512,12 @@ describe('GameView', () => {
     wrapper.unmount()
   })
 
+  test('多人房间保留每次交接的对象', async () => {
+    const { wrapper } = await setup({ players: [{ user_id: 2 }, { user_id: 3 }] })
+    expect(wrapper.get('[role="log"]').text()).toContain('点名：爱丽丝')
+    wrapper.unmount()
+  })
+
   test('短对白只出现一次，能摘录，回复框固定在消息流外的底栏', async () => {
     const line = '老周：「稿子能等，船可不等人。」'
     const { wrapper } = await setup({
@@ -520,6 +526,7 @@ describe('GameView', () => {
     })
     const log = wrapper.get('[role="log"]')
     expect(log.text().split(line)).toHaveLength(2)
+    expect(log.text()).not.toContain('点名：')
     const reply = log.findAll('article').find((a) => a.text().includes(line))!
     expect(log.find('textarea').exists()).toBe(false)
     expect(wrapper.get('footer textarea').attributes('aria-label')).toBe('行动或台词')
@@ -976,7 +983,7 @@ describe('GameView 分类器内嵌', () => {
       if (el.querySelector('ul[aria-label="KP 结算"]')) return 'event'
       const text = el.textContent ?? ''
       if (text.includes('雨夜里')) return 'kp'
-      if (text.includes('点名：爱丽丝')) return 'ask'
+      if (text.includes(askMessage.content)) return 'ask'
       return `player:${/行动(\d+)/.exec(text)?.[1]}`
     })
   }
@@ -1301,9 +1308,12 @@ describe('GameView 滚动跟随', () => {
   const writerPending = { id: 10, role: 'assistant', kind: 'writer', status: 'pending', content: '', floor: 2, meta: {} }
 
   async function enterRoom() {
-    const geo = { height: 2000 }
+    const geo = { height: 2000, viewport: 500 }
     vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockImplementation(() => geo.height)
-    vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(500)
+    vi.spyOn(Element.prototype, 'clientHeight', 'get').mockImplementation(() => geo.viewport)
+    let top = 0
+    vi.spyOn(Element.prototype, 'scrollTop', 'get').mockImplementation(() => top)
+    vi.spyOn(Element.prototype, 'scrollTop', 'set').mockImplementation((v) => { top = Math.min(v, geo.height - geo.viewport) })
     const frames: FrameRequestCallback[] = []
     vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => frames.push(cb))
     const room = await setup({ spotlight: KP_FLOOR })
@@ -1322,8 +1332,55 @@ describe('GameView 滚动跟随', () => {
 
   test('首次进房的快照把页面放到最新消息处', async () => {
     const { wrapper, log } = await enterRoom()
-    expect(log.scrollTop).toBe(2000)
+    expect(log.scrollTop).toBe(1500)
     wrapper.unmount()
+  })
+
+  test('贴底后迟到的滚动通知和向下的布局偏移都不会中断跟随', async () => {
+    const { wrapper, ws, geo, log, settle } = await enterRoom()
+    ws.recv(4, 'message_new', { message: askMessage2 })
+    geo.height += 600
+    log.dispatchEvent(new Event('scroll'))
+    await settle()
+    expect(log.scrollTop).toBe(2100)
+
+    ws.recv(5, 'spotlight', { ...SPOT_ME, question: askMessage2.content })
+    geo.viewport -= 200
+    log.scrollTop += 10
+    log.dispatchEvent(new Event('scroll'))
+    await settle()
+    expect(log.scrollTop).toBe(2300)
+    expect(wrapper.get('footer').text()).not.toContain('回到最新')
+    wrapper.unmount()
+  })
+
+  test('正文排版和输入框改变高度时跟随，翻阅历史时不跟随', async () => {
+    const observe = vi.fn()
+    const disconnect = vi.fn()
+    let resize!: () => void
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(cb: () => void) { resize = cb }
+      observe = observe
+      disconnect = disconnect
+    })
+    const { wrapper, geo, log, userScroll, settle } = await enterRoom()
+    expect(observe).toHaveBeenCalledWith(log)
+    expect(observe).toHaveBeenCalledWith(log.firstElementChild)
+    geo.height += 400
+    resize()
+    await settle()
+    expect(log.scrollTop).toBe(1900)
+    geo.viewport -= 150
+    resize()
+    await settle()
+    expect(log.scrollTop).toBe(2050)
+    userScroll(400)
+    geo.height += 300
+    resize()
+    await settle()
+    expect(log.scrollTop).toBe(400)
+    wrapper.unmount()
+    expect(disconnect).toHaveBeenCalled()
   })
 
   test('玩家向上翻阅时，点名问题卡出现不会把页面拉到底部', async () => {
@@ -1350,7 +1407,7 @@ describe('GameView 滚动跟随', () => {
     await settle()
 
     expect(wrapper.find('section[aria-label="KP 点名"]').exists()).toBe(true)
-    expect(log.scrollTop).toBe(2300)
+    expect(log.scrollTop).toBe(1800)
     wrapper.unmount()
   })
 
@@ -1368,7 +1425,7 @@ describe('GameView 滚动跟随', () => {
     ws.recv(0, 'writer_token', { message_id: 10, offset: 4, text: '他走进去。' })
     geo.height = 2400
     await settle()
-    expect(log.scrollTop).toBe(2400)
+    expect(log.scrollTop).toBe(1900)
     wrapper.unmount()
   })
 
@@ -1382,12 +1439,12 @@ describe('GameView 滚动跟随', () => {
     await settle()
     expect(log.scrollTop).toBe(300)
     await wrapper.findAll('footer button').find((b) => b.text() === '有新消息')!.trigger('click')
-    expect(log.scrollTop).toBe(2300)
+    expect(log.scrollTop).toBe(1800)
     expect(wrapper.get('footer').text()).not.toContain('有新消息')
     ws.recv(5, 'message_new', { message: { ...kpMessage2, id: 11 } })
     geo.height = 2500
     await settle()
-    expect(log.scrollTop).toBe(2500)
+    expect(log.scrollTop).toBe(2000)
     wrapper.unmount()
   })
 
@@ -1398,7 +1455,7 @@ describe('GameView 滚动跟随', () => {
     geo.height = 3000
     await settle()
 
-    expect(log.scrollTop).toBe(3000)
+    expect(log.scrollTop).toBe(2500)
     wrapper.unmount()
   })
 

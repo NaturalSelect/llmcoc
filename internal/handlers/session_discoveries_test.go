@@ -57,7 +57,12 @@ func TestFloor_DiscoveriesAndEndingWaitForPublicScene(t *testing.T) {
 				p.Location = "暗室"
 				models.DB.Model(p).Update("location", p.Location)
 				p.CharacterCard.Inventory.Data = []models.Item{{Name: "铜盒", Count: 1}}
-				models.DB.Model(&p.CharacterCard).Update("inventory", p.CharacterCard.Inventory)
+				p.CharacterCard.Stats.Data.SAN = 17
+				p.CharacterCard.Stats.Data.HP = 2
+				p.CharacterCard.DailySanLoss = 4
+				p.CharacterCard.MadnessSymptom = "恐惧镜子"
+				p.CharacterCard.WoundState = "major"
+				models.DB.Save(&p.CharacterCard)
 			}
 		}
 		models.DB.Model(&old).Updates(map[string]any{"content": "相同的印章", "source": "暗室"})
@@ -66,6 +71,8 @@ func TestFloor_DiscoveriesAndEndingWaitForPublicScene(t *testing.T) {
 		models.DB.Create(&models.SessionNPC{SessionID: sid, Name: "看守者", Location: "暗室"})
 		publish(t, g, agent.RoundOutputs{Floor: 1, Events: []models.GameEvent{
 			{Type: "dice", Hidden: true}, {Type: "clue", Name: "印章", Detail: "相同的印章"},
+			{Type: "dice", Character: "乙", Skill: "理智", Roll: 87, Result: "失败"}, {Type: "dice", Expr: "1D4", Roll: 4},
+			{Type: "stat", Character: "乙", Field: "san"},
 		}})
 		publish(t, g, agent.RoundOutputs{Floor: 1, Events: []models.GameEvent{{Type: "location", Character: "乙", Location: "暗室"}}})
 		publish(t, g, agent.RoundOutputs{Floor: 1, Items: []agent.Output{{Kind: agent.OutputKP, VisibleTo: []uint{alice}, Text: "甲的密讯"}}})
@@ -99,20 +106,25 @@ func TestFloor_DiscoveriesAndEndingWaitForPublicScene(t *testing.T) {
 	since := hub.Seq()
 	decodeChatAccepted(t, postKPTurn(hostRouter(t, h, sid), sid))
 	<-ready
-	tap.waitCount("message_new", 3)
+	tap.waitCount("message_new", 2)
 	room, board := get(base, 200), get(base+"/handbook", 200)
 	messages := get(base+"/messages", 200)
 	card := get("/characters/"+itoa(cardID), 200)
 	get(base+"/debrief", http.StatusBadRequest)
-	if !strings.Contains(room, `"status":"playing"`) || !strings.Contains(room, "前厅") || !strings.Contains(board, "旧印泥") || !strings.Contains(board, "队员笔记") || !strings.Contains(messages, `"hidden":true`) {
-		t.Error("等待正文时应保留上一版位置和线索，队员笔记与暗骰提示不延迟")
+	if !strings.Contains(room, `"status":"playing"`) || !strings.Contains(room, "前厅") || !strings.Contains(board, "旧印泥") || !strings.Contains(board, "队员笔记") || strings.Contains(messages, `"kind":"event"`) {
+		t.Error("等待正文时应保留上一版位置和线索，只显示队员笔记，不公开骰点或暗骰提示")
+	}
+	for _, pending := range []string{`"san":17`, `"hp":2,`, `"daily_san_loss":4`, `"wound_state":"major"`, "恐惧镜子", "1D4"} {
+		if strings.Contains(room+board+card+messages, pending) {
+			t.Errorf("定稿前泄露结算 %q", pending)
+		}
 	}
 	for _, secret := range []string{"暗室", "铜盒", "看守者", "相同的印章", "守秘人私记", "甲的密讯", "故事落幕", "结局后的经历", `"type":"coins"`} {
 		if strings.Contains(room+board+messages+card, secret) {
 			t.Errorf("重连时提前公开 %q", secret)
 		}
 	}
-	if inFlight := loadMessages(t, sid); len(inFlight) != 3 || inFlight[2].Status != models.MessageStatusPending || inFlight[2].Content != "" {
+	if inFlight := loadMessages(t, sid); len(inFlight) != 2 || inFlight[1].Status != models.MessageStatusPending || inFlight[1].Content != "" {
 		t.Errorf("定稿前不能写入发现和结算：%+v", inFlight)
 	}
 	sub, replay, gap := hub.SubscribeFor(since, bob, false)
@@ -123,14 +135,17 @@ func TestFloor_DiscoveriesAndEndingWaitForPublicScene(t *testing.T) {
 			kinds = append(kinds, eventMessage(ev).Kind)
 		}
 	}
-	if gap || !equalKinds(kinds, []models.MessageKind{models.MessageKindEvent, models.MessageKindWriter}) {
-		t.Errorf("另一位玩家的重连回放只能有暗骰提示和正文占位：%v", kinds)
+	if gap || !equalKinds(kinds, []models.MessageKind{models.MessageKindWriter}) {
+		t.Errorf("另一位玩家的重连回放只能有正文占位：%v", kinds)
 	}
 	close(release)
 	<-committed
 	room, board = get(base, 200), get(base+"/handbook", 200)
 	messages = get(base+"/messages", 200)
 	card = get("/characters/"+itoa(cardID), 200)
+	if !strings.Contains(room, `"san":17`) || !strings.Contains(card, `"hp":2,`) || !strings.Contains(card, "恐惧镜子") || !strings.Contains(messages, "1D4") {
+		t.Error("定稿后人物卡与消息应公开理智、伤势和骰点")
+	}
 	if !strings.Contains(room, "暗室") || !strings.Contains(board, "相同的印章") || !strings.Contains(card, "铜盒") || !strings.Contains(messages, "暗室里的铜盒") {
 		t.Error("场景提交后应立即公开这一拍的发现")
 	}
@@ -152,7 +167,7 @@ func TestFloor_DiscoveriesAndEndingWaitForPublicScene(t *testing.T) {
 			}
 		}
 	}
-	if fmt.Sprint(order) != "[event kp writer done event kp event]" {
+	if fmt.Sprint(order) != "[kp writer done event kp event]" {
 		t.Fatalf("骰子、密讯、正文、发现、结束语与奖励顺序不正确：%v", order)
 	}
 	tap.next()
@@ -160,8 +175,8 @@ func TestFloor_DiscoveriesAndEndingWaitForPublicScene(t *testing.T) {
 		t.Error("周期结束后未通知结团")
 	}
 	records := loadMessages(t, sid)
-	events := records[3].Meta.Data.Events
-	if len(events) != 3 || events[0].Type != "clue" || events[1].Type != "location" || events[2].Type != "item" || records[5].Meta.Data.Events[0].Type != "coins" {
+	events := records[2].Meta.Data.Events
+	if len(events) != 7 || !events[0].Hidden || events[1].Type != "clue" || events[2].Skill != "理智" || events[3].Expr != "1D4" || events[4].Field != "san" || events[5].Type != "location" || events[6].Type != "item" || records[4].Meta.Data.Events[0].Type != "coins" {
 		t.Errorf("发现或结算重复、遗漏或乱序：%+v", events)
 	}
 	board = get(base+"/handbook", 200)
@@ -176,7 +191,7 @@ func TestFloor_DiscoveriesFollowDirectAsk(t *testing.T) {
 	sid, alice, bob := seedTwoPlayerSession(t, "甲", "乙")
 	ask := &agent.AskResult{UserIDs: []uint{alice}, Names: []string{"甲"}, Question: "信封背面有半枚红印。"}
 	runner := &fakeRunner{run: func(_ context.Context, g agent.GameContext) (agent.RunOutput, error) {
-		publish(t, g, agent.RoundOutputs{Floor: 1, Events: []models.GameEvent{{Type: "clue", Name: "红印"}}})
+		publish(t, g, agent.RoundOutputs{Floor: 1, Events: []models.GameEvent{{Type: "dice", Skill: "侦查", Roll: 18}, {Type: "clue", Name: "红印"}}})
 		publish(t, g, agent.RoundOutputs{Floor: 1, Items: []agent.Output{{Kind: agent.OutputAsk, Text: ask.Question, Ask: ask}}})
 		return agent.RunOutput{Messages: 1, Ask: ask}, nil
 	}}
@@ -185,7 +200,7 @@ func TestFloor_DiscoveriesFollowDirectAsk(t *testing.T) {
 	decodeChatAccepted(t, postKPTurn(hostRouter(t, h, sid), sid))
 	tap.waitCount("floor_end", 1)
 	msgs := loadMessages(t, sid)
-	if len(msgs) != 2 || msgs[0].Kind != models.MessageKindAsk || msgs[0].Content != ask.Question || msgs[1].Kind != models.MessageKindEvent || msgs[1].Meta.Data.Events[0].Name != "红印" {
+	if len(msgs) != 2 || msgs[0].Kind != models.MessageKindAsk || msgs[0].Content != ask.Question || msgs[1].Kind != models.MessageKindEvent || len(msgs[1].Meta.Data.Events) != 2 || msgs[1].Meta.Data.Events[0].Roll != 18 || msgs[1].Meta.Data.Events[1].Name != "红印" {
 		t.Fatalf("应直接点名交代发现，再发线索，不补写正文：%+v", msgs)
 	}
 	if ids := getMessageIDs(t, h, bob, sid); len(ids) != 2 || ids[0] != msgs[0].ID || ids[1] != msgs[1].ID {
@@ -193,6 +208,56 @@ func TestFloor_DiscoveriesFollowDirectAsk(t *testing.T) {
 	}
 	if sp := loadSpotlight(t, sid); sp == nil || len(sp.UserIDs) != 1 || sp.UserIDs[0] != alice {
 		t.Errorf("只有被点名的调查员能回应：%+v", sp)
+	}
+}
+
+func TestFloor_EncounterAndClocksFollowPublicAction(t *testing.T) {
+	initTestDB(t)
+	sid, alice, _ := seedTwoPlayerSession(t, "甲", "乙")
+	ask := &agent.AskResult{UserIDs: []uint{alice}, Names: []string{"甲"}, Question: "他拔出了刀。"}
+	runner := &fakeRunner{run: func(_ context.Context, g agent.GameContext) (agent.RunOutput, error) {
+		var state models.GameSession
+		state.ID = sid
+		state.ChaseState.Data = &models.ChaseState{Active: true, Round: 1}
+		state.Clocks.Data = []models.SessionClock{{Name: "拦截", Current: 1, Max: 2, Visible: true}}
+		if err := models.DB.Model(&state).Select("chase_state", "clocks").Updates(&state).Error; err != nil {
+			t.Error(err)
+		}
+		publish(t, g, agent.RoundOutputs{Floor: 1, Events: []models.GameEvent{{Type: "chase"}, {Type: "clock"}}})
+		if board := buildHandbook(state, alice, false); board.Chase != nil || len(board.Clocks) != 0 {
+			t.Error("公开追逐前手册不应显示追逐和时钟")
+		}
+		publish(t, g, agent.RoundOutputs{Floor: 1, Items: []agent.Output{{Kind: agent.OutputKP, Text: "他沿河堤跑了起来。"}}})
+		state.ChaseState.Data = nil
+		state.CombatState.Data = &models.CombatState{Active: true, Round: 1}
+		state.Clocks.Data[0].Current = 2
+		if err := models.DB.Model(&state).Select("chase_state", "combat_state", "clocks").Updates(&state).Error; err != nil {
+			t.Error(err)
+		}
+		publish(t, g, agent.RoundOutputs{Floor: 1, Events: []models.GameEvent{{Type: "chase"}, {Type: "clock"}, {Type: "combat"}}})
+		if board := buildHandbook(state, alice, false); board.Chase == nil || board.Combat != nil || len(board.Clocks) != 1 || board.Clocks[0].Current != 1 {
+			t.Error("交战前应仍显示上一拍的追逐和时钟")
+		}
+		publish(t, g, agent.RoundOutputs{Floor: 1, Items: []agent.Output{{Kind: agent.OutputAsk, Text: ask.Question, Ask: ask}}})
+		if board := buildHandbook(state, alice, false); board.Chase != nil || board.Combat == nil || len(board.Clocks) != 1 || board.Clocks[0].Current != 2 {
+			t.Error("交出发言权前应公开新战斗和时钟")
+		}
+		return agent.RunOutput{Messages: 2, Ask: ask}, nil
+	}}
+	tap := tapRoom(t, sid)
+	decodeChatAccepted(t, postKPTurn(hostRouter(t, NewSessionHandlers(runner), sid), sid))
+	tap.waitCount("floor_end", 1)
+	var order []string
+	for _, ev := range tap.got {
+		switch ev.Type {
+		case "message_new":
+			order = append(order, string(eventMessage(ev).Kind))
+		case "handbook_update", "encounter_update", "floor_end":
+			order = append(order, ev.Type)
+		}
+	}
+	if fmt.Sprint(order) != "[kp event handbook_update encounter_update ask event handbook_update encounter_update floor_end]" {
+		t.Errorf("遭遇和手册刷新顺序错误：%v", order)
 	}
 }
 
@@ -245,7 +310,7 @@ func TestFloor_DiscoveriesSurviveInterruptedDelivery(t *testing.T) {
 			sid, _, _ := seedTwoPlayerSession(t, "甲", "乙")
 			runner := &fakeRunner{}
 			runner.run = func(_ context.Context, g agent.GameContext) (agent.RunOutput, error) {
-				publish(t, g, agent.RoundOutputs{Floor: 1, Events: []models.GameEvent{{Type: "clue", Name: "印章"}}})
+				publish(t, g, agent.RoundOutputs{Floor: 1, Events: []models.GameEvent{{Type: "clue", Name: "印章"}, {Type: "dice", Roll: 73}}})
 				if len(loadMessages(t, sid)) != 0 {
 					t.Error("尚未公开叙述就发出了线索")
 				}
@@ -258,7 +323,7 @@ func TestFloor_DiscoveriesSurviveInterruptedDelivery(t *testing.T) {
 			decodeChatAccepted(t, postKPTurn(hostRouter(t, NewSessionHandlers(runner), sid), sid))
 			tap.waitCount("floor_end", 1)
 			msgs := loadMessages(t, sid)
-			if len(msgs) != 1 || msgs[0].Kind != models.MessageKindEvent || msgs[0].Meta.Data.Events[0].Name != "印章" {
+			if len(msgs) != 1 || msgs[0].Kind != models.MessageKindEvent || len(msgs[0].Meta.Data.Events) != 2 || msgs[0].Meta.Data.Events[0].Name != "印章" || msgs[0].Meta.Data.Events[1].Roll != 73 {
 				t.Fatalf("中断时应保留一次已登记的发现：%+v", msgs)
 			}
 			end := tap.ofType("floor_end")[0]

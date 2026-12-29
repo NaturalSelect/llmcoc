@@ -287,6 +287,31 @@ func TestDirectorDirectConsequencesAndPlayerChoices(t *testing.T) {
 	}
 }
 
+func TestKeeperSeparatesTableTalkFromRecords(t *testing.T) {
+	for _, tc := range []struct {
+		text string
+		want []string
+	}{
+		{kpHandbook, []string{"初见不是检定理由", "不掷信用评级", "不顺手加侦查", "先让玩家看清引发冲击的事", "玩家明确问数值", "用“我”直接接他的话"}},
+		{kpTurnReminder, []string{"成败无区别就免检", "骰点随后自动显示", "主动用begin_scene的illustrations配图", "谁答应了谁什么"}},
+		{askPlayersTool().def.Description, []string{"短对话不搭旁白", "别例行喊名"}},
+		{hintTool().def.Description, []string{"谁答应了谁什么", "条件和进展"}},
+		{directorSummaryPrompt, []string{"谁欠谁", "谁已向谁兑现"}},
+		{endGameTool().def.Description, []string{"谁答应了谁什么", "谁已兑现"}},
+	} {
+		for _, want := range tc.want {
+			if !strings.Contains(tc.text, want) {
+				t.Errorf("缺少主持指引：%s", want)
+			}
+		}
+	}
+	for _, prompt := range []string{kpHandbook, kpTurnReminder, rollDiceTool().def.Description, narrateTool().def.Description, askPlayersTool().def.Description, beginSceneTool().def.Description} {
+		if !strings.Contains(prompt, "不夹检定括注") || strings.Contains(prompt, "检定结果照直报") || strings.Contains(prompt, "检定通过，但仍损失N点") {
+			t.Error("公开检定由界面展示，不能要求主持在叙事里重复报点")
+		}
+	}
+}
+
 func TestSceneComplementsPublicRuling(t *testing.T) {
 	desc := beginSceneTool().def.Description
 	for _, want := range []string{
@@ -339,7 +364,7 @@ func TestProceduresBlockCoversComplexFlows(t *testing.T) {
 		t.Error("SAN cascade must keep the bonus/penalty die exclusion")
 	}
 	// NOTE: COC_kp.md:6245 —— 斜线左边是成功时的损失，不一定为0，成功也可能扣SAN。
-	for _, want := range []string{"斜线左边是检定成功时的损失", "左边不一定是0", "检定通过，但仍损失N点"} {
+	for _, want := range []string{"斜线左边是检定成功时的损失", "左边不一定是0", "成功取左，失败取右，大失败取该遭遇可能的最大值", "检定成功也要损失1点", "用update_characters落地SAN"} {
 		if !strings.Contains(proc, want) {
 			t.Errorf("SAN cascade must explain success loss, missing %q", want)
 		}

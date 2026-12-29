@@ -45,14 +45,14 @@ func (s kpSegment) reason() string {
 
 // activeFloor 是一个正在跑的周期，kp-stop 和关机通过它取消 ctx。
 type activeFloor struct {
-	sessionID   uint
-	startedAt   time.Time
-	cancel      context.CancelCauseFunc
-	done        chan struct{}
-	floor       atomic.Int32
-	beats       atomic.Int32 // 已经发布的 kp/ask 消息数
-	visible     atomic.Pointer[tableDiscoveries]
-	discoveries []models.GameEvent
+	sessionID     uint
+	startedAt     time.Time
+	cancel        context.CancelCauseFunc
+	done          chan struct{}
+	floor         atomic.Int32
+	beats         atomic.Int32 // 已经发布的 kp/ask 消息数
+	visible       atomic.Pointer[tableDiscoveries]
+	pendingEvents []models.GameEvent
 	// NOTE: 只有 Run 的同步回调改写场景指针；重连通过读锁与消息发布同步，增量合并另用 liveWriter.mu。
 	publishing sync.RWMutex
 	scene      *liveWriter
@@ -445,8 +445,8 @@ func (h *SessionHandlers) runFloor(ctx context.Context, af *activeFloor, seg kpS
 		hubFor(sessionID).Publish("floor_start", gin.H{"floor": floor, "reason": seg.reason()})
 	}
 	// NOTE: 强制结束或发布失败时，也要交付已生效的记录。自动续跑不截断这次发现。
-	if len(af.discoveries) != 0 {
-		pending := agent.RoundOutputs{Floor: int(af.floor.Load()), Events: af.discoveries}
+	if len(af.pendingEvents) != 0 {
+		pending := agent.RoundOutputs{Floor: int(af.floor.Load()), Events: af.pendingEvents}
 		msg, _ := roundEventMessage(sessionID, pending)
 		view := captureDiscoveries(seg.gctx.Session)
 		if err := h.persistRound(af, pending, []roundItem{{msg: msg}}, view); err != nil {
@@ -570,20 +570,19 @@ type roundItem struct {
 	illustrations []agent.ImagePromptRequest
 }
 
-// NOTE: 公开骰等照常即时发；发现排在正文或交接之后，重连按消息 ID 读到的顺序也相同。
+// NOTE: 结算可能比正文早几轮。按工具顺序等到公开回复后一起发布，密讯不提前揭示结果。
 func (h *SessionHandlers) publishRound(af *activeFloor, ro agent.RoundOutputs) error {
 	sessionID := af.sessionID
 	var items []roundItem
 	beats := 0
-	public, terminal, ending := false, false, false
+	public, ending := false, false
 	for _, it := range ro.Items {
 		msg, ok := roundMessage(sessionID, ro, it)
 		if !ok {
 			continue
 		}
-		public = public || len(msg.VisibleTo.Data) == 0
+		public = public || (len(msg.VisibleTo.Data) == 0 && msg.Content != "")
 		ending = ending || it.Ended
-		terminal = terminal || ending || it.Kind == agent.OutputAsk
 		if msg.Kind == models.MessageKindKP || msg.Kind == models.MessageKindAsk {
 			beats++
 			// NOTE: 耗时和轮数只属于这一轮的第一条 kp/ask，后面的不重复记。
@@ -591,12 +590,9 @@ func (h *SessionHandlers) publishRound(af *activeFloor, ro agent.RoundOutputs) e
 		}
 		items = append(items, roundItem{msg: msg, illustrations: it.Illustrations})
 	}
-	ro.Events = af.deferDiscoveries(ro.Events, ending)
-	if msg, ok := roundEventMessage(sessionID, ro); ok {
-		items = append([]roundItem{{msg: msg}}, items...)
-	}
+	af.pendingEvents = append(af.pendingEvents, ro.Events...)
 	if public {
-		ro.Events = af.discoveries
+		ro.Events = af.pendingEvents
 		if msg, ok := roundEventMessage(sessionID, ro); ok {
 			items = append(items, roundItem{msg: msg})
 		}
@@ -605,7 +601,7 @@ func (h *SessionHandlers) publishRound(af *activeFloor, ro agent.RoundOutputs) e
 		return nil
 	}
 	var view *tableDiscoveries
-	if public && !terminal && ro.Snapshot.Session.Status != models.SessionStatusEnded {
+	if public && !ending && ro.Snapshot.Session.Status != models.SessionStatusEnded {
 		view = captureDiscoveries(ro.Snapshot.Session)
 	}
 
@@ -614,7 +610,7 @@ func (h *SessionHandlers) publishRound(af *activeFloor, ro agent.RoundOutputs) e
 	}
 	af.beats.Add(int32(beats))
 	if public {
-		af.discoveries = nil
+		af.pendingEvents = nil
 	}
 	return nil
 }
@@ -627,7 +623,7 @@ func (h *SessionHandlers) persistRound(af *activeFloor, ro agent.RoundOutputs, i
 		for i := range items {
 			msg := &items[i].msg
 			if msg.Kind == models.MessageKindWriter && af.scene != nil {
-				// NOTE: 同一事务里定稿并插入发现，快照不能看到占位后面已经跟着线索。
+				// NOTE: 定稿与结算同事务，快照不能在未完成的占位后看到结果。
 				if err := af.scene.updatePending(tx, msg); err != nil {
 					return err
 				}
@@ -744,7 +740,7 @@ func roundMessage(sessionID uint, ro agent.RoundOutputs, it agent.Output) (model
 	return msg, true
 }
 
-// roundEventMessage 把一轮的工具事件打包成一条 event 消息；没有事件时返回 false。
+// NOTE: 同一拍可能跨多轮调用，合成一条结算记录。
 func roundEventMessage(sessionID uint, ro agent.RoundOutputs) (models.Message, bool) {
 	if len(ro.Events) == 0 {
 		return models.Message{}, false

@@ -59,6 +59,7 @@ const ui = useUiStore()
 
 const draft = reactive(createAskDraft())
 const chatBox = ref<HTMLElement | null>(null)
+const chatContent = ref<HTMLElement | null>(null)
 const composer = ref<HTMLElement | null>(null)
 const investigatorsOpen = ref(false)
 const joinOpen = ref(false)
@@ -92,7 +93,7 @@ const originalTitle = typeof document !== 'undefined' ? document.title : ''
 let hudLast: HudSnapshot | null = null
 let flashTimer: ReturnType<typeof setTimeout> | null = null
 let scrollQueued = false
-// NOTE: 是否跟随最新消息只由用户的滚动动作决定，不能在内容增长之后再量：新内容一次长高超过阈值时，贴底的玩家会被误判成在翻历史
+let lastScrollTop = 0
 const stickToBottom = ref(true)
 const hasNewMessages = ref(false)
 let chatResize: ResizeObserver | undefined
@@ -104,8 +105,15 @@ let classifierWarned = false
 function onChatScroll() {
   const el = chatBox.value
   if (!el) return
-  stickToBottom.value = el.scrollHeight - el.scrollTop - el.clientHeight < SCROLL_THRESHOLD
-  if (stickToBottom.value) hasNewMessages.value = false
+  // NOTE: 贴底产生的滚动事件可能晚于下一条消息，只有实际向上翻才中断跟随。
+  const movedUp = el.scrollTop < lastScrollTop
+  lastScrollTop = el.scrollTop
+  if (el.scrollHeight - el.scrollTop - el.clientHeight < SCROLL_THRESHOLD) {
+    stickToBottom.value = true
+    hasNewMessages.value = false
+  } else if (movedUp) {
+    stickToBottom.value = false
+  }
 }
 
 // NOTE: 翻阅历史时只在首次定位、自己提交或主动跳转时回到底部。
@@ -113,6 +121,7 @@ function scrollChat(force = false) {
   const el = chatBox.value
   if (!el || (!force && !stickToBottom.value)) return
   el.scrollTop = el.scrollHeight
+  lastScrollTop = el.scrollTop
   stickToBottom.value = true
   hasNewMessages.value = false
 }
@@ -347,10 +356,10 @@ watch(
 )
 
 onMounted(() => {
-  // NOTE: 输入框增高或软键盘弹出时，只给原本贴底的玩家保持最后一条消息可见。
-  if (chatBox.value && typeof ResizeObserver !== 'undefined') {
+  if (chatBox.value && chatContent.value && typeof ResizeObserver !== 'undefined') {
     chatResize = new ResizeObserver(queueScroll)
     chatResize.observe(chatBox.value)
+    chatResize.observe(chatContent.value)
   }
   void enter(Number(route.params.id))
   if (!Object.keys(auth.shopCosts).length) void auth.loadShopCosts()
@@ -551,7 +560,7 @@ defineExpose({ viewCard })
         <EncounterTracker :combat="handbook.combat" :chase="handbook.chase" />
 
         <div ref="chatBox" class="min-h-0 flex-1 overflow-y-auto overscroll-contain" role="log" aria-label="房间消息" aria-live="off" @scroll.passive="onChatScroll" @load.capture="queueScroll">
-          <div class="mx-auto max-w-3xl px-3 py-4 sm:px-5 sm:py-6" :class="novelMode ? 'space-y-6' : 'space-y-4'">
+          <div ref="chatContent" class="mx-auto max-w-3xl px-3 py-4 sm:px-5 sm:py-6" :class="novelMode ? 'space-y-6' : 'space-y-4'">
             <template v-if="room">
               <ClassifierOrphanRow v-for="log in classifierPlacement.leading" :key="log.id" :log="log" />
               <template v-for="m in visibleMessages" :key="m.id">

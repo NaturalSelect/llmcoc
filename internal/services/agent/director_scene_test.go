@@ -264,6 +264,32 @@ func TestSceneCheckpointBeforeContinuation(t *testing.T) {
 	}
 }
 
+func TestSceneIllustrationExampleAllocatesOnlyAvailableSlots(t *testing.T) {
+	tool := beginSceneTool().def
+	_, example, ok := strings.Cut(tool.Description, "配图示例：")
+	if !ok {
+		t.Fatal("场景工具缺少配图示例")
+	}
+	call, err := decodeDirectorToolCall(fakeToolCall("scene", tool.Name, example))
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := &GameContext{}
+	actx := ActionContext{GCtx: g}
+	receipt := beginSceneAction{}.Execute(call, actx)[0].Result
+	if g.pendingScene == nil || len(g.pendingScene.Illustrations) != 0 || strings.Contains(receipt, "illust://") {
+		t.Fatal("没有画师时应保留正文，不得分配图片地址")
+	}
+	actx.Handles = map[models.AgentRole]agentHandle{
+		models.AgentRolePainter: newPainterTestHandle(models.AgentRolePainter, &recordingImageProvider{}, true, false),
+	}
+	receipt = beginSceneAction{}.Execute(call, actx)[0].Result
+	images := g.pendingScene.Illustrations
+	if len(images) != 1 || images[0].Prompt == "" || images[0].Aspect != "landscape" || images[0].NSFW || !strings.Contains(receipt, "illust://1") {
+		t.Fatalf("示例应能申请一张全年龄横图：%s", receipt)
+	}
+}
+
 func TestSceneAuthorizationAndPainterSelection(t *testing.T) {
 	open := fakeToolCall("o", "begin_scene", `{"nsfw":false}`)
 	policy := noEncounterBatchPolicy()

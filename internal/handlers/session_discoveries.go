@@ -1,21 +1,36 @@
 package handlers
 
 import (
+	"maps"
 	"slices"
 
 	"github.com/llmcoc/server/internal/models"
 )
 
-// NOTE: 工具可能在公开叙述前就提交进度。刷新和重连只能看到已经讲过的发现。
+// NOTE: 工具立即写库，刷新与重连只展示上次公开叙述时的状态。
 type tableDiscoveries struct {
 	players map[uint]playerDiscoveries
 	clues   map[uint]models.SessionClue
 	npcs    []models.SessionNPC
+	combat  *models.CombatState
+	chase   *models.ChaseState
+	clocks  []models.SessionClock
 }
 
 type playerDiscoveries struct {
 	cardID           uint
 	location         string
+	armor            int
+	stats            models.CharacterStats
+	skills           map[string]int
+	mythos           int
+	wound            string
+	unconscious      bool
+	madness          string
+	symptom          string
+	duration         int
+	sanLoss          int
+	sanLossDay       int
 	sessionRelations []models.SessionRelation
 	backstory        string
 	socialRelations  []models.SocialRelation
@@ -29,7 +44,11 @@ func captureDiscoveries(session models.GameSession) *tableDiscoveries {
 	for _, p := range session.Players {
 		card := &p.CharacterCard
 		view.players[p.UserID] = playerDiscoveries{
-			cardID: p.CharacterCardID, location: p.Location, backstory: card.Backstory,
+			cardID: p.CharacterCardID, location: p.Location, armor: p.Armor, backstory: card.Backstory,
+			stats: card.Stats.Data, skills: maps.Clone(card.Skills.Data), mythos: card.CthulhuMythosSkill,
+			wound: card.WoundState, unconscious: card.IsUnconscious,
+			madness: card.MadnessState, symptom: card.MadnessSymptom, duration: card.MadnessDuration,
+			sanLoss: card.DailySanLoss, sanLossDay: card.DailySanLossDay,
 			sessionRelations: slices.Clone(p.SessionRelations.Data),
 			socialRelations:  slices.Clone(card.SocialRelations.Data),
 			inventory:        slices.Clone(card.Inventory.Data),
@@ -37,6 +56,10 @@ func captureDiscoveries(session models.GameSession) *tableDiscoveries {
 			spells:           slices.Clone(card.Spells.Data),
 		}
 	}
+	// NOTE: 战斗和追逐由主持循环单独持有，开始或结束时房间原指针不一定更新。
+	var state models.GameSession
+	models.DB.Select("combat_state", "chase_state", "clocks").First(&state, session.ID)
+	view.combat, view.chase, view.clocks = state.CombatState.Data, state.ChaseState.Data, state.Clocks.Data
 	var clues []models.SessionClue
 	models.DB.Where("session_id = ? AND user_id IS NULL", session.ID).Find(&clues)
 	for _, c := range clues {
@@ -58,10 +81,14 @@ func visibleSession(session *models.GameSession) *tableDiscoveries {
 	if session.Status == models.SessionStatusEnded {
 		session.Status = models.SessionStatusPlaying
 	}
+	session.CombatState.Data = view.combat
+	session.ChaseState.Data = view.chase
+	session.Clocks.Data = view.clocks
 	for i := range session.Players {
 		p := &session.Players[i]
 		prior := view.players[p.UserID]
 		p.Location = prior.location
+		p.Armor = prior.armor
 		p.SessionRelations.Data = prior.sessionRelations
 		prior.applyToCard(&p.CharacterCard)
 	}
@@ -69,6 +96,16 @@ func visibleSession(session *models.GameSession) *tableDiscoveries {
 }
 
 func (prior playerDiscoveries) applyToCard(card *models.CharacterCard) {
+	card.Stats.Data = prior.stats
+	card.Skills.Data = prior.skills
+	card.CthulhuMythosSkill = prior.mythos
+	card.WoundState = prior.wound
+	card.IsUnconscious = prior.unconscious
+	card.MadnessState = prior.madness
+	card.MadnessSymptom = prior.symptom
+	card.MadnessDuration = prior.duration
+	card.DailySanLoss = prior.sanLoss
+	card.DailySanLossDay = prior.sanLossDay
 	card.Backstory = prior.backstory
 	card.Inventory.Data = prior.inventory
 	card.SeenMonsters.Data = prior.seenMonsters
@@ -102,17 +139,4 @@ func (view *tableDiscoveries) visibleClues(clues []models.SessionClue) []models.
 		}
 	}
 	return visible
-}
-
-// NOTE: 记录类工具可以比第一次公开叙述早几轮。密讯不能让全桌提前收到发现。
-func (af *activeFloor) deferDiscoveries(events []models.GameEvent, ending bool) []models.GameEvent {
-	var before []models.GameEvent
-	for _, ev := range events {
-		if ending || ev.Type == "clue" || ev.Type == "location" || ev.Type == "item" {
-			af.discoveries = append(af.discoveries, ev)
-		} else {
-			before = append(before, ev)
-		}
-	}
-	return before
 }

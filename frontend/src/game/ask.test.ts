@@ -269,6 +269,9 @@ describe('ask', () => {
       affordable: true,
       pushable: true,
     })
+    // NOTE: 旧消息先发骰点，新消息先交代后果再附结算，两种顺序都能找到原问题和可用的选择。
+    room.messages.reverse()
+    expect(askAnchor(room)).toBe(211)
     expect(findBurnableFailedCheck(room, '爱丽丝', 5)?.affordable).toBe(false)
 
     // 已经消耗幸运后不再提示

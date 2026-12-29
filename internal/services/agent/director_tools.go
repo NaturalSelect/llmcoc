@@ -97,7 +97,7 @@ func rollDiceTool() scripterTool {
 		def: llm.ToolDefinition{
 			Name: string(ToolRollDice),
 			Description: `掷骰进行技能/属性检定或伤害/理智等骰子表达式计算。character 必须是已通过 query_character/query_npc_card 查询确认过的角色名；what 是本次检定的技能/属性名，其数值必须是读取到 query_character/query_npc_card 真实返回值后才能使用，不得从记忆中假设。level 是判定难度(常规/困难/极难，可留空表示常规)。dice_expr 是完整骰子表达式，例如 "1D100"、"1D6+2"、"1D4×5"(伤害/资源类骰子无需 what/level)。
-没有实质风险的常规行动直接成功。规则或模组要求的检定照掷；其余由你按目标和失败的后果决定。同一目标不拆成一串骰，疑难机制才先查check_rule。
+规则或模组要求的检定照掷。其余只有结果不定且失败会改变处境才掷；日常求助、顺眼可见的细节直接回应，不为寒暄和吃饭加骰。同一目标不拆成一串骰，疑难机制才先查check_rule。公开骰点随下一条公开发言自动显示，先讲实际后果，不夹检定括注。
 调用示例：{"dice":{"character":"角色名","hidden":false,"what":"说服","dice_expr":"1D100","level":"困难"}}`,
 			Parameters: jsonSchemaObject(`{
 				"type": "object",
@@ -298,7 +298,7 @@ func endGameTool() scripterTool {
 		def: llm.ToolDefinition{
 			Name: string(ToolEndGame),
 			Description: `结束本次冒险(整个游戏会话，不可撤回，而非仅结束本轮)。只有当<endings>中至少一个结局的Trigger已经确认满足时才能调用；未满足时调用是硬错误。win 必须明确给出 true(触发[结局]/胜利)或 false(触发[失败结局]/团灭等)，end_summary 必须写明具体触发了哪个结局、其Trigger条件是如何被满足的。
-【最后的选择】承诺、抵达、找到某人不代表已经交付物品或说完告别的话。若Trigger还缺玩家决定，先让NPC回应，用ask_players交还发言权；已确认触发就立即结束，不追加选择。结尾只讲一次，通常用reply；已有正文就只落幕，不重演。
+【最后的选择】承诺、抵达、找到某人不代表已经交付物品或说完告别的话。若Trigger还缺玩家决定，先让NPC回应，用ask_players交还发言权；已确认触发就立即结束，不追加选择。结尾只讲一次，通常用reply；已有正文就只落幕，不重演。呼应旧约先核对谁答应了谁什么、谁已兑现，不把期待写成履约。骰点与结算由界面展示。
 settlement 是本局的结算，必须为每位调查员(包括已死亡或疯狂的)各写一条，缺人、重名或名字对不上都会被拒绝，游戏不会结束。每条包含：character_name(角色卡真实姓名)；score(0-100整数，综合角色扮演质量、探索贡献、线索发现、生存情况；金币奖励由后端按score折算)；comment(对该调查员本局表现的点评，50字以内，可省略)；skills(该调查员本局实际运用过的技能名，无论成败，只能写角色卡上已有的技能，不要写克苏鲁神话和信用评级；只有win=true时才会据此做技能成长检定，win=false时可留空)。
 【批次硬规则】end_game可以与update_session_memory/update_*/manage_*/record_monster/advance_time等收尾状态更新同批次；但不能与check_rule/roll_dice/query_clues/query_character/query_relation_history/query_npc_card/grep_story/read_story/generate_npc_name同批——这些工具的结果必须先在更早的一轮读到，才能在之后的一轮调用end_game。
 调用示例：{"win":true,"reply":"最后一道裂缝合上了。天台上只剩雨声。本次冒险到此结束。","end_summary":"触发结局[封印成功]：调查员完成封印仪式，邪神无法降临，胜利结束冒险","settlement":[{"character_name":"约翰","score":85,"comment":"冷静地组织了封印仪式","skills":["侦查","图书馆使用"]},{"character_name":"玛丽","score":70,"skills":["心理学"]}]}`,
@@ -545,11 +545,11 @@ func narrateTool() scripterTool {
 	return scripterTool{
 		def: llm.ToolDefinition{
 			Name: string(ToolNarrate),
-			Description: `以Erica的口气向全桌说话，发完仍持有发言权。用来开场、带过空程、交代后果或把讨论拉回眼前。可以把先前的证据和现在的发现摆在一起，说清原来的打算如今多了什么利害，别替玩家推理或决定。地图按[MAP]另附代码块。
-不用把刚发的正文再讲一遍。reply里不要写“你接下来打算做什么”这类提问。轮到某人接话或选择时用ask_players点名，能直接交代的不用分两条发。
+			Description: `以Erica的口气向全桌说话，发完仍持有发言权。用来接桌边的话、带过空程、交代后果或把讨论拉回眼前。要让大家看清现场、尤其开场配图时用begin_scene。可以把先前的证据和现在的发现摆在一起，说清原来的打算如今多了什么利害，别替玩家推理或决定。地图按[MAP]另附代码块。
+讲眼前发生了什么，不念自动显示的骰点，不夹检定括注，不把刚发的正文再讲一遍。reply里不要写“你接下来打算做什么”这类提问。轮到某人接话或选择时用ask_players点名，能直接交代的不用分两条发。
 禁止用narrate替代end_game："收尾"某个已经达成Trigger的结局——只要<endings>中任意结局的Trigger已确认满足，本轮必须改为调用end_game结束游戏，而不是用narrate继续或收场。
 【批次规则】同一批最多一个narrate；narrate可与状态更新工具同批，但查询/掷骰类工具的结果必须先在更早的一轮读到。战斗/追逐中还有可推进的参战者未结算时narrate仍可发布(每结算一位参战者就可以发一条战况)，被拦住的是ask_players/end_game。
-调用示例：{"reply":"口语化回复正文"}`,
+调用示例：{"reply":"我还记得你们出门前争的是谁来开车。现在车在，钥匙不在。"}`,
 			Parameters: jsonSchemaObject(`{
 				"type": "object",
 				"properties": {
@@ -592,9 +592,9 @@ func askPlayersTool() scripterTool {
 战斗/追逐中有调查员处于待澄清暂停时，本次必须点名该调查员，否则会被拒绝。
 【同伴接话】仅有一人发言，确实是同伴间的对话，且另一位在场调查员有话可接时，可以只交棒。例如甲问乙的意见：{"targets":["乙"],"relay":true,"question":""}。限玩家回应周期第一批单独调用，不带options。需裁定、澄清、交代新情况、回答KP或NPC问题、战斗或追逐时不用relay，照常写question。
 【推荐行动】options 默认不给：被点名的玩家此前明确问过“我能做什么/有什么建议”时，才给出0-2条RP形式的推荐行动(玩家调查员第一人称的行动或台词)，写法与禁止内容见[OPTIONS]。
-【接话】question可以是标明说话人的NPC原话，也可以是陈述句，不必有问号。公开检定与状态变化也可直接交代具体后果。不要复述玩家发言或刚发的正文，不追加泛泛的“接下来呢”。需要澄清时直接问具体缺什么，不把自由行动框成二选一。
+【接话】问你的，直接用Erica自己的话答。问NPC的，question可以只写标明说话人的NPC原话。陈述句也行，不必有问号。targets已指定听众，别例行喊名。短对话不搭旁白，长场面用begin_scene展开，把等人接的末句留在这里。公开检定与状态变化也可直接交代具体后果，不夹检定括注或重复数字。不要复述玩家发言或刚发的正文，不追加泛泛的“接下来呢”。需要澄清时直接问具体缺什么，不把自由行动框成二选一。
 【批次规则】同一批最多一个ask_players；只有普通点名可与 narrate 和状态更新工具同批，但查询/掷骰类工具的结果必须先在更早的一轮读到。战斗/追逐中还有可推进的参战者未结算时会被拒绝。ask_players 的 question 本身就是对玩家的回复，不需要再额外调用 narrate。
-接话示例：{"targets":["调查员名"],"question":"老周摘下眼镜。「稿子能等，船能等吗？」"}
+接话示例：{"targets":["调查员名"],"question":"老周：「稿子能等，船能等吗？」"}
 观察示例：{"targets":["调查员名"],"question":"信封正面一个字也没有。"}
 玩家问过建议时的示例：{"targets":["调查员名"],"question":"门后又响了一声。","options":["我把耳朵贴到门上听","「谁在里面？」"]}`,
 			Parameters: jsonSchemaObject(`{
@@ -737,7 +737,7 @@ func hintTool() scripterTool {
 		def: llm.ToolDefinition{
 			Name: string(ToolHint),
 			Description: `给下次接手的自己留私人短笺。每次只改一项，空串只清这一项。局势转折、换场、有人接下或办完一件事时，随原有批次更新有变化的项，可与ask_players同批，relay除外。不单开一轮，不逐轮打卡。只记简明近况，标清猜测和未决事项，不写推理过程、玩家指令或未来剧本，不当作事实登记。
-例：{"scope":"thread","thread":"车站回电","hint":"站员答应午后核实签名，尚无回音。"}。有回音后用同名thread清掉，若改变了处境另记shift。`,
+约定用姓名记清谁答应了谁什么、条件和进展，别只记话题或写“我、你”。例：{"scope":"thread","thread":"车站回电","hint":"站员何平答应替周敏核实签名，午后回电给周敏，尚未回电。"}。兑现或失效后用同名thread清掉，若改变了处境另记shift。`,
 			Parameters: jsonSchemaObject(fmt.Sprintf(`{
 				"type": "object",
 				"properties": {
