@@ -266,7 +266,7 @@ func TestDirectorDirectConsequencesAndPlayerChoices(t *testing.T) {
 		want   []string
 	}{
 		{kpHandbook, []string{"用begin_scene展开", "直接放进ask_players.question", "承诺以后交付不等于已经交付", "若到场本身就触发", "递出不等于接下", "天色", "不把同一拍讲两遍", "只拿一件就留下其余", "别替调查员作最后的选择"}},
-		{kpTurnReminder, []string{"第一个变故或真实选择", "旧证据有了新意义就并置", "不代演调查员，不默认同意", "必须调用 end_game", "行动者、成败与后果"}},
+		{kpTurnReminder, []string{"第一个变故或真实选择", "旧证据有了新意义就并置", "不替玩家决定下一步，不默认同意", "必须调用 end_game", "行动者、成败与后果"}},
 		{beginSceneTool().def.Description, []string{"已读到的长信", "不重复列出同一批事件", "异常逐步显形"}},
 		{narrateTool().def.Description, []string{"先前的证据和现在的发现", "别替玩家推理或决定", "仍持有发言权"}},
 		{directorSummaryPrompt, []string{"改变了目标、利害和可行办法", "意见分歧不当成共识", "已了结的事不再列作待办", "未执行的旧宣言不是继续行动的授权"}},
@@ -294,7 +294,7 @@ func TestKeeperSeparatesTableTalkFromRecords(t *testing.T) {
 	}{
 		{kpHandbook, []string{"初见不是检定理由", "不掷信用评级", "不顺手加侦查", "先让玩家看清引发冲击的事", "玩家明确问数值", "用“我”直接接他的话"}},
 		{kpTurnReminder, []string{"成败无区别就免检", "骰点随后自动显示", "主动用begin_scene的illustrations配图", "谁答应了谁什么"}},
-		{askPlayersTool().def.Description, []string{"短对话不搭旁白", "别例行喊名"}},
+		{askPlayersTool().def.Description, []string{"纯对白可以直接接话", "别例行喊名"}},
 		{hintTool().def.Description, []string{"谁答应了谁什么", "条件和进展"}},
 		{directorSummaryPrompt, []string{"谁欠谁", "谁已向谁兑现"}},
 		{endGameTool().def.Description, []string{"谁答应了谁什么", "谁已兑现"}},
@@ -308,6 +308,33 @@ func TestKeeperSeparatesTableTalkFromRecords(t *testing.T) {
 	for _, prompt := range []string{kpHandbook, kpTurnReminder, rollDiceTool().def.Description, narrateTool().def.Description, askPlayersTool().def.Description, beginSceneTool().def.Description} {
 		if !strings.Contains(prompt, "不夹检定括注") || strings.Contains(prompt, "检定结果照直报") || strings.Contains(prompt, "检定通过，但仍损失N点") {
 			t.Error("公开检定由界面展示，不能要求主持在叙事里重复报点")
+		}
+	}
+}
+
+func TestKeeperPortraysDeclaredActionsWithoutChoosingForPlayers(t *testing.T) {
+	receipt := beginSceneAction{}.Execute(ToolCall{}, ActionContext{GCtx: &GameContext{}})[0].Result
+	for _, tc := range []struct {
+		name string
+		text string
+		want []string
+	}{
+		{"手册", kpHandbook, []string{"常规RP默认用begin_scene展开", "第三人称", "几个短段", "尝试受阻就写到受阻处", "在下一个需要做选择的节点停下"}},
+		{"周期提醒", kpTurnReminder, []string{"第三人称", "玩家已声明的动作", "纯对白可只用ask_players"}},
+		{"场景回执", receipt, []string{"第三人称", "玩家已声明的动作", "停在下一次选择前"}},
+		{"旁白", narrateTool().def.Description, []string{"第三人称", "已声明的动作"}},
+		{"场景", beginSceneTool().def.Description, []string{"第三人称", "玩家已声明的动作", "停在下一个真实选择前"}},
+		{"交接", askPlayersTool().def.Description, []string{"第三人称", "已声明的动作", "先用begin_scene"}},
+	} {
+		for _, want := range tc.want {
+			if !strings.Contains(tc.text, want) {
+				t.Errorf("%s缺少演出指引：%s", tc.name, want)
+			}
+		}
+		for _, stale := range []string{"从玩家声明引起的变化写起", "接戏从玩家话语引起的反应写起", "确需展开才用begin_scene", "不代演调查员"} {
+			if strings.Contains(tc.text, stale) {
+				t.Errorf("%s仍会让主持跳过调查员的动作：%s", tc.name, stale)
+			}
 		}
 	}
 }
