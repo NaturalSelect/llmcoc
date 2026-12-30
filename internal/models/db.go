@@ -185,6 +185,7 @@ func seedDefaultSiteSettings() {
 		"max_character_drafts":         "3",
 		CharacterAppearanceMaxCharsKey: strconv.Itoa(DefaultCharacterAppearanceMaxChars),
 		CharacterTraitsMaxCharsKey:     strconv.Itoa(DefaultCharacterTraitsMaxChars),
+		RegenGuidanceMaxCharsKey:       strconv.Itoa(DefaultRegenGuidanceMaxChars),
 		// NOTE: 全局 NSFW 总开关（区别于房间级 enable_nsfw）；默认允许，保持升级前后行为一致。
 		"allow_nsfw": "true",
 		// NOTE: 默认平衡调整规则，与 models.DefaultBalanceRules 保持同一来源；

@@ -1,4 +1,5 @@
 import type { RelationJournalLimits, SiteSettingRow, SiteSettings } from '@/api/adminTypesContent'
+import { DEFAULT_REGEN_GUIDANCE_MAX_CHARS } from '@/components/character/characterLogic'
 
 export const BALANCE_RULES_MAX = 2000
 
@@ -27,6 +28,7 @@ export const COST_FIELDS = [
   { key: 'max_character_drafts', label: '角色草稿最大数量', min: 1 },
   { key: 'character_appearance_max_chars', label: '人物卡外貌描述字数上限', min: 1 },
   { key: 'character_traits_max_chars', label: '人物卡性格特征字数上限', min: 1 },
+  { key: 'regenerate_guidance_max_chars', label: '重新生成指导语字数上限（外貌、性格、个人经历）', min: 1 },
   { key: 'end_session_cost', label: '结束游戏费用（每人）', min: 0 },
   { key: 'session_retention_days', label: '已结束房间保留天数（0 为不自动清理）', min: 0 },
   { key: 'max_consecutive_empty_rounds', label: 'Agent 连续未调用工具的轮数上限（达到即停止）', min: 1 },
@@ -55,6 +57,7 @@ export const DEFAULT_SITE_SETTINGS: SiteSettings = {
   max_character_drafts: 3,
   character_appearance_max_chars: 100,
   character_traits_max_chars: 100,
+  regenerate_guidance_max_chars: DEFAULT_REGEN_GUIDANCE_MAX_CHARS,
   end_session_cost: 200,
   session_retention_days: 30,
   max_consecutive_empty_rounds: 3,
@@ -138,6 +141,7 @@ export function parseSiteSettings(rows: SiteSettingRow[] | null | undefined): Si
     max_character_drafts: intOr(map.max_character_drafts, d.max_character_drafts),
     character_appearance_max_chars: positiveInteger(map.character_appearance_max_chars) ?? d.character_appearance_max_chars,
     character_traits_max_chars: positiveInteger(map.character_traits_max_chars) ?? d.character_traits_max_chars,
+    regenerate_guidance_max_chars: positiveInteger(map.regenerate_guidance_max_chars) ?? d.regenerate_guidance_max_chars,
     end_session_cost: intOr(map.end_session_cost, d.end_session_cost),
     session_retention_days: intOr(map.session_retention_days, d.session_retention_days),
     max_consecutive_empty_rounds: positiveInteger(map.max_consecutive_empty_rounds) ?? d.max_consecutive_empty_rounds,

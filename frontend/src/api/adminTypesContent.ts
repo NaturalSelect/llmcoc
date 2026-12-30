@@ -155,6 +155,7 @@ export interface SiteSettings {
   max_character_drafts: number
   character_appearance_max_chars: number
   character_traits_max_chars: number
+  regenerate_guidance_max_chars: number
   end_session_cost: number
   session_retention_days: number
   max_consecutive_empty_rounds: number

@@ -87,7 +87,7 @@ func AdminUpdateSiteSetting(c *gin.Context) {
 		body.Value = limits.SettingValue()
 	}
 	switch key {
-	case models.CharacterAppearanceMaxCharsKey, models.CharacterTraitsMaxCharsKey, "max_consecutive_empty_rounds":
+	case models.CharacterAppearanceMaxCharsKey, models.CharacterTraitsMaxCharsKey, models.RegenGuidanceMaxCharsKey, "max_consecutive_empty_rounds":
 		v, err := strconv.Atoi(strings.TrimSpace(body.Value))
 		if err != nil || v <= 0 {
 			message := "人物卡字数上限必须是正整数"

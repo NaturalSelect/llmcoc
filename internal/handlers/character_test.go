@@ -239,6 +239,50 @@ func TestCharacterTextLimits_CreateAndUpdate(t *testing.T) {
 	}
 }
 
+func TestRegenGuidanceLimit(t *testing.T) {
+	initTestDB(t)
+	uid := seedUser(t, "alice", "user", 1, 3)
+	cid := seedCard(t, uid, "调查员")
+	r := charRouter(uid)
+	r.GET("/shop/costs", GetShopCosts)
+	h := NewCharacterHandlers()
+	regen := r.Group("/characters/:id", withAuth(uid, "alice", "user"))
+	regen.POST("/regenerate-appearance", h.RegenerateAppearance)
+	regen.POST("/regenerate-traits", h.RegenerateTraits)
+	regen.POST("/regenerate-backstory", h.RegenerateBackstory)
+
+	if err := models.SetSiteSetting(models.RegenGuidanceMaxCharsKey, "4"); err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, jsonReq("GET", "/shop/costs", nil))
+	if got := decodeBody(t, w)[models.RegenGuidanceMaxCharsKey]; got != float64(4) {
+		t.Fatalf("玩家收到的指导语上限错误：%v", got)
+	}
+
+	// NOTE: 余额不足使通过指导语校验的请求停在扣费检查，不会调用模型。
+	for _, field := range []string{"appearance", "traits", "backstory"} {
+		path := fmt.Sprintf("/characters/%d/regenerate-%s", cid, field)
+		for _, tc := range []struct {
+			body any
+			want int
+		}{
+			{nil, http.StatusPaymentRequired},
+			{gin.H{"guidance": "  𠮷\n短发  "}, http.StatusPaymentRequired},
+			{gin.H{"guidance": "𠮷\n短卷发"}, http.StatusBadRequest},
+		} {
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, jsonReq("POST", path, tc.body))
+			if w.Code != tc.want {
+				t.Fatalf("%s 指导语 %v 返回 %d，预期 %d：%s", field, tc.body, w.Code, tc.want, w.Body.String())
+			}
+			if tc.want == http.StatusBadRequest && !strings.Contains(w.Body.String(), "不能超过4字") {
+				t.Fatalf("超长提示未说明实际限制：%s", w.Body.String())
+			}
+		}
+	}
+}
+
 func TestCreateCharacter_RejectsClientStats(t *testing.T) {
 	initTestDB(t)
 	uid := seedUser(t, "alice", "user", 0, 3)

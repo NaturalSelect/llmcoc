@@ -3,11 +3,13 @@ package handlers
 import (
 	"context"
 	"fmt"
+	"io"
 	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 	"github.com/llmcoc/server/internal/logging"
@@ -863,17 +865,33 @@ func applyAdjustedSkills(base map[string]int, adjusted map[string]int, stats mod
 	base["闪避"] = stats.DEX / 2
 }
 
-// regenerateGuidanceReq 供外貌/个人经历/性格特征重新生成接口共用；
-// guidance 为可选字段，body 为空时按无指导处理。
-type regenerateGuidanceReq struct {
-	Guidance string `json:"guidance"`
+func readRegenGuidance(c *gin.Context) (string, bool) {
+	var req struct {
+		Guidance string `json:"guidance"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil && err != io.EOF {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "指导语格式错误"})
+		return "", false
+	}
+	guidance := strings.TrimSpace(req.Guidance)
+	if guidance == "" {
+		return "", true
+	}
+	limit := models.LoadRegenGuidanceLimit()
+	if utf8.RuneCountInString(guidance) > limit {
+		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("重新生成指导语不能超过%d字", limit)})
+		return "", false
+	}
+	return guidance, true
 }
 
 // NOTE: RegenerateAppearance 通过 SiteSetting 读取费率，扣除金币后重新生成外貌；
 // guidance 为可选字段，body 为空时按无指导处理。
 func (h *CharacterHandlers) RegenerateAppearance(c *gin.Context) {
-	var req regenerateGuidanceReq
-	_ = c.ShouldBindJSON(&req)
+	guidance, ok := readRegenGuidance(c)
+	if !ok {
+		return
+	}
 
 	cost := siteSettingInt("regenerate_appearance_cost", 100)
 	userID := c.GetUint("user_id")
@@ -907,7 +925,7 @@ func (h *CharacterHandlers) RegenerateAppearance(c *gin.Context) {
 		}
 	}
 
-	appearance, err := agent.RegenerateAppearance(c.Request.Context(), &card, req.Guidance)
+	appearance, err := agent.RegenerateAppearance(c.Request.Context(), &card, guidance)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "AI生成失败: " + err.Error()})
 		return
@@ -950,8 +968,10 @@ func (h *CharacterHandlers) RegenerateAppearance(c *gin.Context) {
 // NOTE: RegenerateBackstory 通过 SiteSetting 读取费率，扣除金币后重新生成个人经历；
 // guidance 为可选字段，body 为空时按无指导处理。
 func (h *CharacterHandlers) RegenerateBackstory(c *gin.Context) {
-	var req regenerateGuidanceReq
-	_ = c.ShouldBindJSON(&req)
+	guidance, ok := readRegenGuidance(c)
+	if !ok {
+		return
+	}
 
 	cost := siteSettingInt("regenerate_backstory_cost", 100)
 	userID := c.GetUint("user_id")
@@ -985,7 +1005,7 @@ func (h *CharacterHandlers) RegenerateBackstory(c *gin.Context) {
 		}
 	}
 
-	backstory, err := agent.RegenerateBackstory(c.Request.Context(), &card, req.Guidance)
+	backstory, err := agent.RegenerateBackstory(c.Request.Context(), &card, guidance)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "AI生成失败: " + err.Error()})
 		return
@@ -1029,8 +1049,10 @@ func (h *CharacterHandlers) RegenerateBackstory(c *gin.Context) {
 // NOTE: RegenerateTraits 通过 SiteSetting 读取费率，扣除金币后重新生成性格特征；
 // guidance 为可选字段，body 为空时按无指导处理。
 func (h *CharacterHandlers) RegenerateTraits(c *gin.Context) {
-	var req regenerateGuidanceReq
-	_ = c.ShouldBindJSON(&req)
+	guidance, ok := readRegenGuidance(c)
+	if !ok {
+		return
+	}
 
 	cost := siteSettingInt("regenerate_traits_cost", 100)
 	userID := c.GetUint("user_id")
@@ -1064,7 +1086,7 @@ func (h *CharacterHandlers) RegenerateTraits(c *gin.Context) {
 		}
 	}
 
-	traits, err := agent.RegenerateTraits(c.Request.Context(), &card, req.Guidance)
+	traits, err := agent.RegenerateTraits(c.Request.Context(), &card, guidance)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "AI生成失败: " + err.Error()})
 		return

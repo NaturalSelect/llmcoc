@@ -6,6 +6,7 @@ import AnnouncementsTab from '@/views/admin/AnnouncementsTab.vue'
 import ScenariosTab from '@/views/admin/ScenariosTab.vue'
 import SettingsTab from '@/views/admin/SettingsTab.vue'
 import ShopTab from '@/views/admin/ShopTab.vue'
+import { useAuthStore } from '@/stores/auth'
 import { useUiStore } from '@/stores/ui'
 
 type Call = { method: string; url: string; body: unknown }
@@ -100,7 +101,9 @@ describe('SettingsTab', () => {
     expect(calls.at(-1)).toMatchObject({ method: 'PUT', url: '/api/admin/config/settings/initial_coins', body: { value: '300' } })
   })
 
-  test.each(['character_appearance_max_chars', 'character_traits_max_chars'])('人物卡字数上限 %s 独立回填，只允许保存正整数', async (key) => {
+  test.each(['character_appearance_max_chars', 'character_traits_max_chars', 'regenerate_guidance_max_chars'])('人物卡字数上限 %s 独立回填，只允许保存正整数', async (key) => {
+    const auth = useAuthStore()
+    auth.shopCosts = { regenerate_guidance_max_chars: 155 }
     const url = `/api/admin/config/settings/${key}`
     const calls = stubApi({
       ...routes,
@@ -123,6 +126,7 @@ describe('SettingsTab', () => {
     save.click()
     await flushPromises()
     expect(calls.slice(before)).toStrictEqual([{ method: 'PUT', url, body: { value: '250' } }])
+    expect(auth.shopCosts.regenerate_guidance_max_chars).toBe(key === 'regenerate_guidance_max_chars' ? 250 : 155)
   })
 
   test('连续未调用工具的轮数上限：拒绝零和小数，允许保存正整数', async () => {

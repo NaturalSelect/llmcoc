@@ -25,7 +25,7 @@ func siteSettingInt(key string, fallback int) int {
 	return v
 }
 
-// NOTE: GetShopCosts 返回商城各项金币费率，供前端动态展示
+// NOTE: 只公开玩家界面需要的费率和限制，不返回全部站点设置。
 func GetShopCosts(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"initial_coins":              siteSettingInt("initial_coins", 600),
@@ -37,6 +37,8 @@ func GetShopCosts(c *gin.Context) {
 		"revive_base_cost":           siteSettingInt("revive_base_cost", 2000),
 		"end_session_cost":           siteSettingInt("end_session_cost", 200),
 		"sanatorium_cost":            siteSettingInt("sanatorium_cost", 50),
+
+		models.RegenGuidanceMaxCharsKey: models.LoadRegenGuidanceLimit(),
 	})
 }
 

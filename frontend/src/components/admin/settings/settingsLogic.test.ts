@@ -54,6 +54,19 @@ describe('parseSiteSettings', () => {
     }
   })
 
+  test('重新生成指导语上限独立于描述上限，缺失或非法时回落到 200 字', () => {
+    const key = 'regenerate_guidance_max_chars'
+    expect(parseSiteSettings([])[key]).toBe(200)
+    expect(parseSiteSettings([{ key, value: '500' }])).toMatchObject({
+      [key]: 500,
+      character_appearance_max_chars: 100,
+      character_traits_max_chars: 100,
+    })
+    for (const value of ['0', '-1', '1.5', 'abc']) {
+      expect(parseSiteSettings([{ key, value }])[key]).toBe(200)
+    }
+  })
+
   test('连续未调用工具的轮数上限只接受正整数，默认 3', () => {
     const key = 'max_consecutive_empty_rounds'
     expect(parseSiteSettings([])[key]).toBe(3)
@@ -238,6 +251,7 @@ describe('COST_FIELDS', () => {
       'max_character_drafts',
       'character_appearance_max_chars',
       'character_traits_max_chars',
+      'regenerate_guidance_max_chars',
       'end_session_cost',
       'session_retention_days',
       'max_consecutive_empty_rounds',

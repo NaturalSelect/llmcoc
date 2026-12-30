@@ -10,8 +10,10 @@ import (
 const (
 	CharacterAppearanceMaxCharsKey     = "character_appearance_max_chars"
 	CharacterTraitsMaxCharsKey         = "character_traits_max_chars"
+	RegenGuidanceMaxCharsKey           = "regenerate_guidance_max_chars"
 	DefaultCharacterAppearanceMaxChars = 100
 	DefaultCharacterTraitsMaxChars     = 100
+	DefaultRegenGuidanceMaxChars       = 200
 )
 
 type CharacterTextLimits struct {
@@ -19,17 +21,22 @@ type CharacterTextLimits struct {
 	Traits     int
 }
 
-func LoadCharacterTextLimits() CharacterTextLimits {
-	limit := func(key string, fallback int) int {
-		n, err := strconv.Atoi(strings.TrimSpace(GetSiteSetting(key, "")))
-		if err != nil || n <= 0 {
-			return fallback
-		}
-		return n
+func characterTextLimit(key string, fallback int) int {
+	n, err := strconv.Atoi(strings.TrimSpace(GetSiteSetting(key, "")))
+	if err != nil || n <= 0 {
+		return fallback
 	}
+	return n
+}
+
+func LoadRegenGuidanceLimit() int {
+	return characterTextLimit(RegenGuidanceMaxCharsKey, DefaultRegenGuidanceMaxChars)
+}
+
+func LoadCharacterTextLimits() CharacterTextLimits {
 	return CharacterTextLimits{
-		Appearance: limit(CharacterAppearanceMaxCharsKey, DefaultCharacterAppearanceMaxChars),
-		Traits:     limit(CharacterTraitsMaxCharsKey, DefaultCharacterTraitsMaxChars),
+		Appearance: characterTextLimit(CharacterAppearanceMaxCharsKey, DefaultCharacterAppearanceMaxChars),
+		Traits:     characterTextLimit(CharacterTraitsMaxCharsKey, DefaultCharacterTraitsMaxChars),
 	}
 }
 

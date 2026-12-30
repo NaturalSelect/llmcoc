@@ -366,6 +366,30 @@ func TestSeedDefaultSiteSettings_CharacterTextLimits(t *testing.T) {
 	}
 }
 
+func TestSeedDefaultSiteSettings_RegenGuidanceLimit(t *testing.T) {
+	db := openSeedTestDB(t)
+	if err := db.AutoMigrate(&SiteSetting{}); err != nil {
+		t.Fatal(err)
+	}
+	seedDefaultSiteSettings()
+	if got := GetSiteSetting(RegenGuidanceMaxCharsKey, ""); got != "200" {
+		t.Fatalf("重新生成指导语默认上限应为 200，实际为 %q", got)
+	}
+	if err := SetSiteSetting(RegenGuidanceMaxCharsKey, "500"); err != nil {
+		t.Fatal(err)
+	}
+	seedDefaultSiteSettings()
+	if got := LoadRegenGuidanceLimit(); got != 500 {
+		t.Fatalf("重新播种不应覆盖指导语上限，实际为 %d", got)
+	}
+	if err := SetSiteSetting(RegenGuidanceMaxCharsKey, "0"); err != nil {
+		t.Fatal(err)
+	}
+	if got := LoadRegenGuidanceLimit(); got != 200 {
+		t.Fatalf("非法指导语上限应回落到 200，实际为 %d", got)
+	}
+}
+
 func TestSeedDefaultSiteSettings_MaxConsecutiveEmptyRounds(t *testing.T) {
 	db := openSeedTestDB(t)
 	if err := db.AutoMigrate(&SiteSetting{}); err != nil {

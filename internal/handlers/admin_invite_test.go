@@ -60,7 +60,7 @@ func TestAdminUpdateSiteSetting_RelationJournalLimits(t *testing.T) {
 func TestAdminUpdateSiteSetting_CharacterTextLimits(t *testing.T) {
 	initTestDB(t)
 	r := adminSettingsRouter()
-	for _, key := range []string{models.CharacterAppearanceMaxCharsKey, models.CharacterTraitsMaxCharsKey} {
+	for _, key := range []string{models.CharacterAppearanceMaxCharsKey, models.CharacterTraitsMaxCharsKey, models.RegenGuidanceMaxCharsKey} {
 		for _, value := range []string{" 120 ", "0", "-1", "1.5", "abc"} {
 			w := httptest.NewRecorder()
 			r.ServeHTTP(w, jsonReq("PUT", "/admin/config/settings/"+key, map[string]string{"value": value}))

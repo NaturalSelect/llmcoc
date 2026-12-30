@@ -4,6 +4,7 @@ type Costs = Record<string, number> | null | undefined
 
 export const DEFAULT_REVIVE_COST = 2000
 export const DEFAULT_REGEN_COST = 100
+export const DEFAULT_REGEN_GUIDANCE_MAX_CHARS = 200
 export const DEFAULT_PORTRAIT_COST = 100
 
 export interface Entry {

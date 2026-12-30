@@ -192,8 +192,9 @@ describe('DashboardView', () => {
     const toggle = (title: string) => section(title).querySelector<HTMLButtonElement>('button[aria-expanded]')!
     const traits = toggle('性格特征')
     const panel = document.getElementById(traits.getAttribute('aria-controls')!)!
-    const input = panel.querySelector('input')!
-    input.value = '她不轻易答应别人。'
+    const input = panel.querySelector('textarea')!
+    expect(panel.textContent).toContain('0/200 字')
+    input.value = '她不轻易答应别人。\n但很守信。'
     input.dispatchEvent(new Event('input'))
     traits.click()
     await nextTick()
@@ -206,7 +207,7 @@ describe('DashboardView', () => {
     await nextTick()
     expect(section('技能').textContent).toContain('侦查')
     expect(panel.hidden).toBe(false)
-    expect(panel.querySelector('input')!.value).toBe('她不轻易答应别人。')
+    expect(panel.querySelector('textarea')!.value).toBe('她不轻易答应别人。\n但很守信。')
     section('装备栏').querySelector<HTMLButtonElement>('li button')!.click()
     await nextTick()
     expect(document.querySelector('[role="tooltip"]')).not.toBeNull()
@@ -216,7 +217,40 @@ describe('DashboardView', () => {
     expect(calls).toHaveLength(0)
   })
 
-  test('详情弹窗：重新生成扣币并更新文本；指导语去空格后发送', async () => {
+  test('详情弹窗：三栏共用指导语上限，超长保留全文并禁用重新生成', async () => {
+    routes['GET /api/shop/costs'] = () => ({ regenerate_guidance_max_chars: 4 })
+    wrapper = mountDashboard()
+    await flushPromises()
+    button('艾米')!.click()
+    await flushPromises()
+    calls = []
+    for (const title of ['个人经历', '外貌描述', '性格特征']) {
+      const block = section(title)
+      const input = block.querySelector('textarea')!
+      const submit = block.querySelector<HTMLButtonElement>('button[data-variant]')!
+      expect(input.hasAttribute('maxlength')).toBe(false)
+      expect(block.textContent).toContain('0/4 字')
+      input.value = '𠮷\n短卷发'
+      input.dispatchEvent(new Event('input'))
+      await nextTick()
+      expect(input.value).toBe('𠮷\n短卷发')
+      expect(block.textContent).toContain('5/4 字，请删减 1 字')
+      expect(input.getAttribute('aria-invalid')).toBe('true')
+      expect(submit.disabled).toBe(true)
+      submit.click()
+      await nextTick()
+      expect(document.querySelector('[role="alertdialog"]')).toBeNull()
+      input.value = '  𠮷\n短发  '
+      input.dispatchEvent(new Event('input'))
+      await nextTick()
+      expect(block.textContent).toContain('4/4 字')
+      expect(submit.disabled).toBe(false)
+    }
+    expect(calls).toHaveLength(0)
+  })
+
+  test('详情弹窗：上调限制后可完整发送超过 200 字的多行指导语，重新生成扣币并更新文本', async () => {
+    routes['GET /api/shop/costs'] = () => ({ regenerate_guidance_max_chars: 300, regenerate_traits_cost: 30 })
     routes['POST /api/characters/1/regenerate-traits'] = () => ({ traits: '暴躁', coins: 970 })
     wrapper = mountDashboard()
     await flushPromises()
@@ -226,15 +260,16 @@ describe('DashboardView', () => {
     expect(text()).toContain('物品栏')
     expect(text()).toContain('重新生成 -30')
 
-    const input = document.body.querySelector('[aria-label="性格特征指导"]') as HTMLInputElement
-    input.value = '  毒舌  '
+    const input = document.body.querySelector<HTMLTextAreaElement>('textarea[aria-label="性格特征指导"]')!
+    const guidance = '她很守信。'.repeat(40) + '\n她嘴硬心软。'
+    input.value = `  ${guidance}  `
     input.dispatchEvent(new Event('input'))
     calls = []
     button('重新生成 -30')!.click()
     await nextTick()
     expect(text()).toContain('确认花费 30 金币为「艾米」重新生成性格特征？')
     await confirmDialog(true)
-    expect(calls[0]).toMatchObject({ method: 'POST', path: '/api/characters/1/regenerate-traits', body: { guidance: '毒舌' } })
+    expect(calls[0]).toMatchObject({ method: 'POST', path: '/api/characters/1/regenerate-traits', body: { guidance } })
     expect(useAuthStore().user!.coins).toBe(970)
     expect(text()).toContain('暴躁')
     expect((useCharactersStore().characters[0] as { traits?: string }).traits).toBe('暴躁')

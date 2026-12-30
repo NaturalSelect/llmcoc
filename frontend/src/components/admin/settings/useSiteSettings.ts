@@ -2,6 +2,7 @@ import { reactive } from 'vue'
 import type { SiteSettingRow, SiteSettings } from '@/api/adminTypesContent'
 import { api } from '@/api/client'
 import { errMsg } from '@/components/admin/shared/errMsg'
+import { useAuthStore } from '@/stores/auth'
 import { useUiStore } from '@/stores/ui'
 import {
   balanceRulesLength,
@@ -22,6 +23,7 @@ export type ToggleKey = 'require_invite_code' | 'allow_nsfw'
 
 // NOTE: 站点设置的状态与全部写操作；toast 文案、校验顺序、接口路径均与旧 admin.js 保持一致
 export function useSiteSettings() {
+  const auth = useAuthStore()
   const ui = useUiStore()
   const settings = reactive<SiteSettings>(parseSiteSettings([]))
 
@@ -56,6 +58,7 @@ export function useSiteSettings() {
       'max_consecutive_empty_rounds',
       'character_appearance_max_chars',
       'character_traits_max_chars',
+      'regenerate_guidance_max_chars',
     ].includes(key)
     if (val === null || (requiresPositiveInteger && positiveInteger(val) === null)) {
       ui.toast('请输入有效的正整数', 'error')
@@ -63,6 +66,9 @@ export function useSiteSettings() {
     }
     try {
       await put(key, val)
+      if (key === 'regenerate_guidance_max_chars' && key in auth.shopCosts) {
+        auth.shopCosts[key] = Number(val)
+      }
       ui.toast('设置已更新')
     } catch (e) {
       ui.toast(errMsg(e), 'error')

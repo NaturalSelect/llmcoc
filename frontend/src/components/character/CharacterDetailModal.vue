@@ -18,6 +18,7 @@ import ItemDetailTip, { clearPinnedItemDetail } from './ItemDetailTip.vue'
 import RegenBlock from './RegenBlock.vue'
 import { useConfirmGuard } from './useConfirmGuard'
 import {
+  DEFAULT_REGEN_GUIDANCE_MAX_CHARS,
   REGEN_SPECS,
   detailSubtitle,
   errMessage,
@@ -48,6 +49,7 @@ const split = computed(() => splitInventory(current.value?.inventory ?? []))
 const busy = ref(false)
 const downtimeBusy = ref(false)
 const guidance = reactive<Record<RegenField, string>>({ appearance: '', backstory: '', traits: '' })
+const guidanceLimit = computed(() => auth.shopCosts.regenerate_guidance_max_chars ?? DEFAULT_REGEN_GUIDANCE_MAX_CHARS)
 const regenBusy = reactive<Record<RegenField, boolean>>({ appearance: false, backstory: false, traits: false })
 // NOTE: 生成可能持续数分钟，期间弹窗可能被关掉或换成另一张卡，所以按卡 id 记录生成中状态，重新打开同一张卡仍显示生成中
 const portraitBusyIds = reactive(new Set<number>())
@@ -455,6 +457,7 @@ const relationEntries = computed<Entry[]>(() =>
           v-if="current[spec.field]"
           v-model:guidance="guidance[spec.field]"
           :spec="spec"
+          :guidance-limit="guidanceLimit"
           :text="current[spec.field] ?? ''"
           :cost="regenCost(auth.shopCosts, spec)"
           :coins="auth.user?.coins ?? 0"
