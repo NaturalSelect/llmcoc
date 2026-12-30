@@ -94,8 +94,11 @@ func TestTranslateToDiffusionPrompt_UsesPlainChatNotJSON(t *testing.T) {
 	}
 }
 
-func TestDiffusionPromptsAskForSingleMangaPanel(t *testing.T) {
-	for _, want := range []string{"日式漫画", "单独一格", "speech bubble", "一致性很重要", "只输出一行", "细节一个都不要丢"} {
+func TestDiffusionPromptsAskForAnimeIllustration(t *testing.T) {
+	for _, want := range []string{
+		animeStylePrompt, "anime coloring", "clean lineart", "soft shading", "depth of field",
+		"只画一个视角", "speech bubble", "人物一致性", "只输出一行", "细节一个都不要丢",
+	} {
 		if !strings.Contains(diffusionPromptSystemPrompt, want) {
 			t.Errorf("translator prompt should contain %q", want)
 		}
@@ -103,20 +106,20 @@ func TestDiffusionPromptsAskForSingleMangaPanel(t *testing.T) {
 	if strings.Contains(diffusionPromptSystemPrompt, "25 到 50") {
 		t.Error("translator prompt should not cap the tag count for detailed descriptions")
 	}
-	for _, want := range []string{"speech bubble", "panel border", "photorealistic"} {
+	for _, want := range []string{"speech bubble", "panel border", "split screen", "collage", "photorealistic", "screentone", "crosshatching"} {
 		if !strings.Contains(diffusionBaseNegativePrompt, want) {
 			t.Errorf("base negative should contain %q", want)
 		}
 	}
-	// NOTE: 分级标签只能出现在全年龄追加的那一段，新增的漫画负面标签不能带上它们，否则 NSFW 请求会被挡掉。
+	// NOTE: 分级标签只能出现在全年龄追加的那一段，否则 NSFW 请求会被挡掉。
 	if strings.Contains(diffusionBaseNegativePrompt, "nsfw") || strings.Contains(diffusionBaseNegativePrompt, "nude") {
 		t.Error("base negative must stay free of rating tags")
 	}
 }
 
-func TestImageSysPromptAsksForSingleMangaPanel(t *testing.T) {
+func TestImageSysPromptAsksForAnimeIllustration(t *testing.T) {
 	rendered := renderNSFW(imageSysPrompt, false)
-	for _, want := range []string{"日式漫画", "单格", "不要对话气泡", "一致性", nsfwImagePolicyOff} {
+	for _, want := range []string{"日系全彩动漫插画", "浅景深", "一个视角", "不要对话气泡", "一致性", nsfwImagePolicyOff} {
 		if !strings.Contains(rendered, want) {
 			t.Errorf("painter prompt should contain %q", want)
 		}
@@ -127,8 +130,10 @@ func TestImageSysPromptAsksForSingleMangaPanel(t *testing.T) {
 	if strings.Contains(rendered, "<system>") || strings.Contains(rendered, "<global_config>") || strings.Contains(rendered, "**") {
 		t.Errorf("painter prompt should be plain text without XML tags or markdown: %q", rendered)
 	}
-	if strings.Contains(rendered, "warm and dreamy") {
-		t.Error("painter prompt should no longer ask for a soft dreamy palette")
+	for _, retired := range []string{"日式漫画", "网点", "排线", "screentone", "warm and dreamy"} {
+		if strings.Contains(rendered, retired) || strings.Contains(diffusionPromptSystemPrompt, retired) {
+			t.Errorf("retired style %q should not appear in positive prompts", retired)
+		}
 	}
 }
 
@@ -251,7 +256,7 @@ func TestRunPainter_DiffusionModeOffKeepsSingleStage(t *testing.T) {
 	if len(writer.chatKeys) != 0 {
 		t.Errorf("Writer must not be called when diffusion mode is off, got %v", writer.chatKeys)
 	}
-	if !strings.HasPrefix(painter.prompt, "a lighthouse\n") || !strings.Contains(painter.prompt, "日式漫画") || painter.opts.Diffusion {
+	if !strings.HasPrefix(painter.prompt, "a lighthouse\n") || !strings.Contains(painter.prompt, animeStylePrompt) || painter.opts.Diffusion {
 		t.Errorf("legacy path changed: prompt=%q opts=%+v", painter.prompt, painter.opts)
 	}
 	if strings.Contains(painter.prompt, "system-reminder") {

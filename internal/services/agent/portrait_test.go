@@ -68,7 +68,7 @@ func TestGeneratePortraitWith_ChoreThenPainterPortrait(t *testing.T) {
 	if painter.opts.Aspect != llm.ImageAspectPortrait || painter.opts.Diffusion {
 		t.Errorf("opts = %+v, want portrait aspect without diffusion", painter.opts)
 	}
-	for _, want := range []string{"调查员角色立绘", "黑色短发的瘦削女性，身穿深灰色风衣。", "日式漫画", "全身立绘", nsfwImagePolicyOff} {
+	for _, want := range []string{"调查员角色立绘", "黑色短发的瘦削女性，身穿深灰色风衣。", animeStylePrompt, "全身立绘", nsfwImagePolicyOff} {
 		if !strings.Contains(painter.prompt, want) {
 			t.Errorf("painter prompt misses %q: %q", want, painter.prompt)
 		}
@@ -97,9 +97,14 @@ func TestGeneratePortraitWith_DiffusionModeTranslatesWithAllAgesNegative(t *test
 	if len(translatorProv.chatMessages) != 1 {
 		t.Fatalf("translator calls = %d, want 1", len(translatorProv.chatMessages))
 	}
+	if !strings.Contains(translatorProv.chatMessages[0][0].Content, animeStylePrompt) {
+		t.Error("portrait translator must use the same anime style as scene illustrations")
+	}
 	translatorInput := translatorProv.chatMessages[0][1].Content
-	if !strings.Contains(translatorInput, "全身") || !strings.Contains(translatorInput, "身穿深灰色风衣") {
-		t.Errorf("translator input must carry the composition and the description: %q", translatorInput)
+	for _, want := range []string{"单人全身", "素色背景", "柔和的侧光", "身穿深灰色风衣"} {
+		if !strings.Contains(translatorInput, want) {
+			t.Errorf("translator input misses %q: %q", want, translatorInput)
+		}
 	}
 }
 
