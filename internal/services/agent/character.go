@@ -44,30 +44,47 @@ func characterAskLawyer(ctx context.Context, lawyerHandle agentHandle, question 
 	return fmt.Sprintf(`<ask_lawyer_result question=%q status="found">%s</ask_lawyer_result>`, question, formatLawyerResults(results))
 }
 
-// appearanceAgentSystemPrompt 是 RegenerateAppearance 的系统提示：要求先查规则书再 respond。
+func appearanceRule(limit int) string {
+	return fmt.Sprintf("外貌描述不超过%d字，只写与属性和年龄相符的身体特征（发色、发型、瞳色、肤色、身高、体型等）和气质，不包括服饰。", limit)
+}
+
+func traitsRule(limit int) string {
+	return fmt.Sprintf("性格特征不超过%d字。用第三人称的完整陈述句描述调查员平时如何说话、待人或应对压力，以句号结尾。不要罗列标签或形容词。", limit)
+}
+
+func validateGeneratedTraits(traits string, limits models.CharacterTextLimits) error {
+	if err := limits.ValidateTraits(traits); err != nil {
+		return err
+	}
+	if strings.Trim(traits, "。.") == "" || (!strings.HasSuffix(traits, "。") && !strings.HasSuffix(traits, ".")) {
+		return fmt.Errorf("性格特征请用以句号结尾的完整陈述句，不要罗列标签")
+	}
+	return nil
+}
+
+// NOTE: 先查规则书，再按属性数值的含义描述外貌。
 const appearanceAgentSystemPrompt = `<role>COC7外貌描写专家</role>
 <task>根据调查员的姓名、职业、性别、年龄和STR/CON/SIZ/DEX/APP属性数值，撰写一段外貌描述。通过ask_lawyer工具向规则书专家查询这些属性数值及年龄对应的体格、气色、身手、外貌等级含义，然后通过respond工具返回最终外貌描述。</task>
 <design_rules>
 - respond前必须至少调用一次ask_lawyer，确认属性数值的规则书含义，不得凭印象直接respond。
-- 外貌描述100字以内，只描述身体特征(发色、发型、眼睛颜色、肤色、身高、体型、女性还包括胸部特征等)和气质，不包括服饰。
+- %s
 - 发色、瞳色、肤色等细节要多样化：结合姓名、民族/地域背景和时代设定，从黑、棕、金、红棕、灰白等发色与黑、棕、蓝、绿、灰、琥珀等瞳色中选取合理组合，不要习惯性地反复使用同一种默认搭配(如黑发黑瞳)。
-- 描述需与查询到的属性数值、年龄含义相符。
 </design_rules>`
 
 // appearanceRespondTool 是 RegenerateAppearance 的 respond 工具定义（solo，终止本轮循环）。
-func appearanceRespondTool() scripterTool {
+func appearanceRespondTool(rule string) scripterTool {
 	return scripterTool{
 		solo: true,
 		def: llm.ToolDefinition{
 			Name:        toolNameRespond,
 			Description: "返回最终外貌描述并结束；必须在至少一次ask_lawyer之后调用；必须单独一轮调用。",
-			Parameters: jsonSchemaObject(`{
+			Parameters: jsonSchemaObject(fmt.Sprintf(`{
 				"type": "object",
 				"properties": {
-					"appearance": {"type": "string", "description": "100字以内的外貌描述，只描述身体特征和气质，不包括服饰"}
+					"appearance": {"type": "string", "description": %q}
 				},
 				"required": ["appearance"]
-			}`),
+			}`, rule)),
 		},
 	}
 }
@@ -85,7 +102,10 @@ func RegenerateAppearance(ctx context.Context, card *models.CharacterCard, guida
 	if err != nil {
 		return "", err
 	}
+	return regenerateAppearanceWith(ctx, handle, lawyerHandle, card, guidance)
+}
 
+func regenerateAppearanceWith(ctx context.Context, handle, lawyerHandle agentHandle, card *models.CharacterCard, guidance string) (string, error) {
 	name := card.Name
 	if name == "" {
 		name = "(未指定)"
@@ -124,14 +144,16 @@ func RegenerateAppearance(ctx context.Context, card *models.CharacterCard, guida
 		guidanceLine,
 	)
 
+	limits := models.LoadCharacterTextLimits()
+	rule := appearanceRule(limits.Appearance)
 	msgs := []llm.ChatMessage{
-		{Role: "system", Content: handle.systemPrompt(appearanceAgentSystemPrompt)},
+		{Role: "system", Content: handle.systemPrompt(fmt.Sprintf(appearanceAgentSystemPrompt, rule))},
 		{Role: "user", Content: prompt},
 	}
 
 	tools := []scripterTool{
 		askLawyerTool("向COC7规则书专家提出一个具体规则书问题；查询STR/CON/SIZ/DEX/APP等属性数值或年龄对外貌、体格的影响；可多次调用"),
-		appearanceRespondTool(),
+		appearanceRespondTool(rule),
 	}
 
 	askedLawyer := false
@@ -155,8 +177,12 @@ func RegenerateAppearance(ctx context.Context, card *models.CharacterCard, guida
 			if err := json.Unmarshal([]byte(call.Arguments), &args); err != nil {
 				return toolOutcome{reject: "SYSTEM REJECT: respond参数不是合法JSON，请重新调用。"}
 			}
-			if strings.TrimSpace(args.Appearance) == "" {
+			args.Appearance = strings.TrimSpace(args.Appearance)
+			if args.Appearance == "" {
 				return toolOutcome{reject: "SYSTEM REJECT: respond的appearance字段不能为空。"}
+			}
+			if err := limits.ValidateAppearance(args.Appearance); err != nil {
+				return toolOutcome{reject: "SYSTEM REJECT: " + err.Error() + "，请精简后重新提交。"}
 			}
 			appearance = args.Appearance
 			return toolOutcome{result: "已收到，外貌描述已提交。", done: true}
@@ -244,7 +270,10 @@ func RegenerateTraits(ctx context.Context, card *models.CharacterCard, guidance 
 	if err != nil {
 		return "", err
 	}
+	return regenerateTraitsWith(ctx, handle, card, guidance)
+}
 
+func regenerateTraitsWith(ctx context.Context, handle agentHandle, card *models.CharacterCard, guidance string) (string, error) {
 	name := card.Name
 	if name == "" {
 		name = "(未指定)"
@@ -267,6 +296,7 @@ func RegenerateTraits(ctx context.Context, card *models.CharacterCard, guidance 
 		guidanceLine = fmt.Sprintf("\n玩家补充要求(需尽量满足):%s\n", guidance)
 	}
 
+	limits := models.LoadCharacterTextLimits()
 	prompt := fmt.Sprintf(`请为克苏鲁神话TRPG(COC第七版)调查员重新生成性格特征,以JSON格式返回,不要有任何额外文字。
 
 调查员信息:
@@ -275,11 +305,11 @@ func RegenerateTraits(ctx context.Context, card *models.CharacterCard, guidance 
 - 性别:%s
 - 背景故事:%s
 %s
-要求:性格特征以空格分隔,1-5个标签,包含语言风格、性格特点等，二次元风格, 如:雌小鬼 大和抚子等,与之前的特征不同。
+要求：%s结合背景故事，写出与之前不同的特征。
 
-请返回如下JSON格式:
-{"traits": "特征1 特征2 特征3"}`,
-		name, occupation, gender, backstory, guidanceLine,
+请返回如下JSON格式：
+{"traits": "她很守时。"}`,
+		name, occupation, gender, backstory, guidanceLine, traitsRule(limits.Traits),
 	)
 
 	msgs := []llm.ChatMessage{
@@ -298,8 +328,9 @@ func RegenerateTraits(ctx context.Context, card *models.CharacterCard, guidance 
 	if err := json.Unmarshal([]byte(resp), &out); err != nil {
 		return "", fmt.Errorf("parse LLM response failed: %w (raw: %s)", err, resp)
 	}
-	if out.Traits == "" {
-		return "", fmt.Errorf("LLM returned empty traits (raw: %s)", resp)
+	out.Traits = strings.TrimSpace(out.Traits)
+	if err := validateGeneratedTraits(out.Traits, limits); err != nil {
+		return "", err
 	}
 	return out.Traits, nil
 }
@@ -319,24 +350,25 @@ const generateCharacterSystemPrompt = `<role>COC7调查员生成专家</role>
 <task>根据调查员的姓名、时代背景、年龄、职业、性别、角色构思和骰子已生成的基础属性，生成完整的调查员信息（背景故事、外貌描述、性格特征），并可按用户消息给出的规则重新分配属性点。通过ask_lawyer工具向规则书专家查询属性数值对应的体格、气色、身手、外貌等级含义，然后通过respond工具返回最终结果。</task>
 <design_rules>
 - respond前必须至少调用一次ask_lawyer，确认属性数值的规则书含义，不得凭印象直接respond。
-- 外貌描述需与查询到的属性数值含义相符，100字以内，只描述身体特征和气质，不包括服饰。
+- %s
+- %s
 - 发色、瞳色、肤色等细节要多样化：结合姓名、民族/地域背景和时代设定，从黑、棕、金、红棕、灰白等发色与黑、棕、蓝、绿、灰、琥珀等瞳色中选取合理组合，不要习惯性地反复使用同一种默认搭配(如黑发黑瞳)。
 - 属性重分配必须遵守用户消息中给出的分组总和与数值范围约束。
 </design_rules>`
 
 // generateCharacterRespondTool 是 GenerateCharacter 的 respond 工具定义（solo，终止本轮循环）。
-func generateCharacterRespondTool() scripterTool {
+func generateCharacterRespondTool(appearance, traits string) scripterTool {
 	return scripterTool{
 		solo: true,
 		def: llm.ToolDefinition{
 			Name:        toolNameRespond,
 			Description: "返回调查员的背景故事、外貌、性格特征与最终属性并结束；必须在至少一次ask_lawyer之后调用；必须单独一轮调用。",
-			Parameters: jsonSchemaObject(`{
+			Parameters: jsonSchemaObject(fmt.Sprintf(`{
 				"type": "object",
 				"properties": {
 					"backstory": {"type": "string", "description": "200字以内的个人经历（成长背景、人生轨迹等）"},
-					"appearance": {"type": "string", "description": "100字以内的外貌描述(发色、发型、眼睛颜色、肤色、身高、体型、女性还包括胸部特征等)和气质，不包括服饰"},
-					"traits": {"type": "string", "description": "性格特征，以空格分隔，1-5个标签，包含语言风格、性格特点等，二次元风格，如：雌小鬼 大和抚子等"},
+					"appearance": {"type": "string", "description": %q},
+					"traits": {"type": "string", "description": %q},
 					"stats": {
 						"type": "object",
 						"properties": {
@@ -347,7 +379,7 @@ func generateCharacterRespondTool() scripterTool {
 					}
 				},
 				"required": ["backstory", "appearance", "traits", "stats"]
-			}`),
+			}`, appearance, traits)),
 		},
 	}
 }
@@ -365,7 +397,10 @@ func GenerateCharacter(ctx context.Context, req GenerateCharacterReq) (*Generate
 	if err != nil {
 		return nil, err
 	}
+	return generateCharacterWith(ctx, handle, lawyerHandle, req)
+}
 
+func generateCharacterWith(ctx context.Context, handle, lawyerHandle agentHandle, req GenerateCharacterReq) (*GeneratedCharacter, error) {
 	era := req.Era
 	if era == "" {
 		era = "1920年代"
@@ -414,14 +449,16 @@ func GenerateCharacter(ctx context.Context, req GenerateCharacterReq) (*Generate
 		req.Stats.SIZ+req.Stats.INT+req.Stats.EDU,
 	)
 
+	limits := models.LoadCharacterTextLimits()
+	appearance, traits := appearanceRule(limits.Appearance), traitsRule(limits.Traits)
 	msgs := []llm.ChatMessage{
-		{Role: "system", Content: handle.systemPrompt(generateCharacterSystemPrompt)},
+		{Role: "system", Content: handle.systemPrompt(fmt.Sprintf(generateCharacterSystemPrompt, appearance, traits))},
 		{Role: "user", Content: prompt},
 	}
 
 	tools := []scripterTool{
 		askLawyerTool("向COC7规则书专家提出一个具体规则书问题；查询属性数值对应的体格、气色、身手、外貌等级含义；可多次调用"),
-		generateCharacterRespondTool(),
+		generateCharacterRespondTool(appearance, traits),
 	}
 
 	askedLawyer := false
@@ -443,9 +480,16 @@ func GenerateCharacter(ctx context.Context, req GenerateCharacterReq) (*Generate
 			if err := json.Unmarshal([]byte(call.Arguments), &args); err != nil {
 				return toolOutcome{reject: fmt.Sprintf("SYSTEM REJECT: respond参数不是合法JSON：%v，请重新调用。", err)}
 			}
-			if strings.TrimSpace(args.Backstory) == "" || strings.TrimSpace(args.Appearance) == "" ||
-				strings.TrimSpace(args.Traits) == "" || args.Stats == nil {
+			args.Appearance = strings.TrimSpace(args.Appearance)
+			args.Traits = strings.TrimSpace(args.Traits)
+			if strings.TrimSpace(args.Backstory) == "" || args.Appearance == "" || args.Traits == "" || args.Stats == nil {
 				return toolOutcome{reject: "SYSTEM REJECT: respond的backstory/appearance/traits/stats字段不能为空。"}
+			}
+			if err := limits.ValidateAppearance(args.Appearance); err != nil {
+				return toolOutcome{reject: "SYSTEM REJECT: " + err.Error() + "，请精简后重新提交。"}
+			}
+			if err := validateGeneratedTraits(args.Traits, limits); err != nil {
+				return toolOutcome{reject: "SYSTEM REJECT: " + err.Error()}
 			}
 			out = args
 			return toolOutcome{result: "已收到，调查员信息已提交。", done: true}

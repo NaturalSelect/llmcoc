@@ -339,6 +339,33 @@ func TestSeedDefaultSiteSettings_RelationJournalLimits(t *testing.T) {
 	}
 }
 
+func TestSeedDefaultSiteSettings_CharacterTextLimits(t *testing.T) {
+	db := openSeedTestDB(t)
+	if err := db.AutoMigrate(&SiteSetting{}); err != nil {
+		t.Fatal(err)
+	}
+	defaults := CharacterTextLimits{Appearance: 100, Traits: 100}
+	if got := LoadCharacterTextLimits(); got != defaults {
+		t.Fatalf("缺失设置时应回落到默认字数：%+v", got)
+	}
+	seedDefaultSiteSettings()
+	for _, key := range []string{CharacterAppearanceMaxCharsKey, CharacterTraitsMaxCharsKey} {
+		if got := GetSiteSetting(key, ""); got != "100" {
+			t.Fatalf("默认字数上限错误：%s = %q", key, got)
+		}
+	}
+	if err := SetSiteSetting(CharacterTraitsMaxCharsKey, "135"); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetSiteSetting(CharacterAppearanceMaxCharsKey, "-1"); err != nil {
+		t.Fatal(err)
+	}
+	seedDefaultSiteSettings()
+	if got := LoadCharacterTextLimits(); got.Appearance != 100 || got.Traits != 135 {
+		t.Fatalf("仅非法字段应回落，重新播种不能覆盖自定义上限：%+v", got)
+	}
+}
+
 func TestSeedDefaultSiteSettings_MaxConsecutiveEmptyRounds(t *testing.T) {
 	db := openSeedTestDB(t)
 	if err := db.AutoMigrate(&SiteSetting{}); err != nil {

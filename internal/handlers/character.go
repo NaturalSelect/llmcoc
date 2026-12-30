@@ -40,6 +40,20 @@ type CreateCharacterReq struct {
 	Skills     map[string]int         `json:"skills"`
 }
 
+// NOTE: 下调上限后，未改动的旧描述不应阻止修改其他资料。
+func (req CreateCharacterReq) validateText(previous *models.CharacterCard) error {
+	limits := models.LoadCharacterTextLimits()
+	if previous == nil || req.Appearance != previous.Appearance {
+		if err := limits.ValidateAppearance(req.Appearance); err != nil {
+			return err
+		}
+	}
+	if previous == nil || req.Traits != previous.Traits {
+		return limits.ValidateTraits(req.Traits)
+	}
+	return nil
+}
+
 type GenerateCharacterReq struct {
 	Name       string `json:"name"`
 	Age        int    `json:"age"`
@@ -203,6 +217,10 @@ func CreateCharacter(c *gin.Context) {
 	}
 	if req.Age > 90 {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "年龄不能超过90岁"})
+		return
+	}
+	if err := req.validateText(nil); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
 	if err := game.RejectClientStats(req.Stats); err != nil {
@@ -417,6 +435,10 @@ func UpdateCharacter(c *gin.Context) {
 			return
 		}
 		card.Gender = req.Gender
+	}
+	if err := req.validateText(&card); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
 	}
 	card.Occupation = req.Occupation
 	card.Birthplace = req.Birthplace
@@ -906,8 +928,7 @@ func (h *CharacterHandlers) RegenerateAppearance(c *gin.Context) {
 		}
 	}
 
-	card.Appearance = appearance
-	if err := tx.Save(&card).Error; err != nil {
+	if err := tx.Model(&card).Update("appearance", appearance).Error; err != nil {
 		tx.Rollback()
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "保存外貌失败"})
 		return
@@ -1064,8 +1085,7 @@ func (h *CharacterHandlers) RegenerateTraits(c *gin.Context) {
 		}
 	}
 
-	card.Traits = traits
-	if err := tx.Save(&card).Error; err != nil {
+	if err := tx.Model(&card).Update("traits", traits).Error; err != nil {
 		tx.Rollback()
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "保存性格特征失败"})
 		return

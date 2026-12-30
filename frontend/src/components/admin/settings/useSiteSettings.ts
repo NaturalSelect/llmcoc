@@ -52,7 +52,12 @@ export function useSiteSettings() {
 
   async function saveCost(key: CostKey): Promise<void> {
     const val = costValueToSubmit(settings[key])
-    if (val === null || (key === 'max_consecutive_empty_rounds' && positiveInteger(val) === null)) {
+    const requiresPositiveInteger = [
+      'max_consecutive_empty_rounds',
+      'character_appearance_max_chars',
+      'character_traits_max_chars',
+    ].includes(key)
+    if (val === null || (requiresPositiveInteger && positiveInteger(val) === null)) {
       ui.toast('请输入有效的正整数', 'error')
       return
     }

@@ -57,6 +57,24 @@ func TestAdminUpdateSiteSetting_RelationJournalLimits(t *testing.T) {
 	}
 }
 
+func TestAdminUpdateSiteSetting_CharacterTextLimits(t *testing.T) {
+	initTestDB(t)
+	r := adminSettingsRouter()
+	for _, key := range []string{models.CharacterAppearanceMaxCharsKey, models.CharacterTraitsMaxCharsKey} {
+		for _, value := range []string{" 120 ", "0", "-1", "1.5", "abc"} {
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, jsonReq("PUT", "/admin/config/settings/"+key, map[string]string{"value": value}))
+			want := http.StatusBadRequest
+			if value == " 120 " {
+				want = http.StatusOK
+			}
+			if w.Code != want || models.GetSiteSetting(key, "") != "120" {
+				t.Fatalf("字数上限 %s 写入 %q 后状态或保存值错误：%d %s", key, value, w.Code, w.Body.String())
+			}
+		}
+	}
+}
+
 func TestAdminUpdateSiteSetting_MaxConsecutiveEmptyRounds(t *testing.T) {
 	initTestDB(t)
 	r := adminSettingsRouter()

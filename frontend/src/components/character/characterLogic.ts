@@ -145,7 +145,7 @@ export const REGEN_SPECS: readonly RegenSpec[] = [
     heading: '性格特征',
     noun: '性格特征',
     costKey: 'regenerate_traits_cost',
-    placeholder: '可选：补充性格特征指导，如「毒舌」「傲娇」',
+    placeholder: '可选：如「她嘴硬，却常替人解围。」',
     doneToast: '性格特征已重新生成',
   },
 ]

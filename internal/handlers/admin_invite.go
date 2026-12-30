@@ -86,10 +86,15 @@ func AdminUpdateSiteSetting(c *gin.Context) {
 		}
 		body.Value = limits.SettingValue()
 	}
-	if key == "max_consecutive_empty_rounds" {
+	switch key {
+	case models.CharacterAppearanceMaxCharsKey, models.CharacterTraitsMaxCharsKey, "max_consecutive_empty_rounds":
 		v, err := strconv.Atoi(strings.TrimSpace(body.Value))
 		if err != nil || v <= 0 {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "连续未调用工具的轮数上限必须是正整数"})
+			message := "人物卡字数上限必须是正整数"
+			if key == "max_consecutive_empty_rounds" {
+				message = "连续未调用工具的轮数上限必须是正整数"
+			}
+			c.JSON(http.StatusBadRequest, gin.H{"error": message})
 			return
 		}
 		body.Value = strconv.Itoa(v)

@@ -183,6 +183,39 @@ describe('DashboardView', () => {
     expect(useUiStore().toasts.map((t) => t.message)).toContain('研读《潮汐手记》完成')
   })
 
+  test('详情弹窗：各栏独立折叠，收起后保留指导语并关闭物品浮窗', async () => {
+    wrapper = mountDashboard()
+    await flushPromises()
+    button('艾米')!.click()
+    await flushPromises()
+    calls = []
+    const toggle = (title: string) => section(title).querySelector<HTMLButtonElement>('button[aria-expanded]')!
+    const traits = toggle('性格特征')
+    const panel = document.getElementById(traits.getAttribute('aria-controls')!)!
+    const input = panel.querySelector('input')!
+    input.value = '她不轻易答应别人。'
+    input.dispatchEvent(new Event('input'))
+    traits.click()
+    await nextTick()
+    expect(traits.getAttribute('aria-expanded')).toBe('false')
+    expect(panel.hidden).toBe(true)
+    expect(toggle('外貌描述').getAttribute('aria-expanded')).toBe('true')
+    expect(toggle('技能').getAttribute('aria-expanded')).toBe('false')
+    toggle('技能').click()
+    traits.click()
+    await nextTick()
+    expect(section('技能').textContent).toContain('侦查')
+    expect(panel.hidden).toBe(false)
+    expect(panel.querySelector('input')!.value).toBe('她不轻易答应别人。')
+    section('装备栏').querySelector<HTMLButtonElement>('li button')!.click()
+    await nextTick()
+    expect(document.querySelector('[role="tooltip"]')).not.toBeNull()
+    toggle('装备栏').click()
+    await nextTick()
+    expect(document.querySelector('[role="tooltip"]')).toBeNull()
+    expect(calls).toHaveLength(0)
+  })
+
   test('详情弹窗：重新生成扣币并更新文本；指导语去空格后发送', async () => {
     routes['POST /api/characters/1/regenerate-traits'] = () => ({ traits: '暴躁', coins: 970 })
     wrapper = mountDashboard()

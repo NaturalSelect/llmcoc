@@ -291,19 +291,21 @@ const relationEntries = computed<Entry[]>(() =>
 
 <template>
   <BaseModal :open="open" :title="current?.name ?? ''" max-width="max-w-2xl" @close="onClose">
-    <template v-if="current">
+    <template v-if="current" :key="current.id">
       <p class="mb-5 text-sm text-fg-muted">{{ detailSubtitle(current) }}</p>
 
-      <CharacterPortrait
-        :src="portraitSrc(current)"
-        :cost="portraitCost(auth.shopCosts)"
-        :coins="auth.user?.coins ?? 0"
-        :busy="portraitBusy"
-        @generate="generatePortrait"
-        @preview="openPreview"
-      />
+      <CharacterVitals :card="current" />
 
-      <CharacterVitals :card="current" class="mb-5" />
+      <CharacterSection title="立绘">
+        <CharacterPortrait
+          :src="portraitSrc(current)"
+          :cost="portraitCost(auth.shopCosts)"
+          :coins="auth.user?.coins ?? 0"
+          :busy="portraitBusy"
+          @generate="generatePortrait"
+          @preview="openPreview"
+        />
+      </CharacterSection>
 
       <CharacterSection v-if="canDowntime" title="幕间休整">
         <p v-if="current.in_session" class="mb-2 text-xs text-warning" role="status">
@@ -361,8 +363,7 @@ const relationEntries = computed<Entry[]>(() =>
         </div>
       </CharacterSection>
 
-      <CharacterSection title="技能（完整）">
-        <div class="mb-2 text-xs tabular-nums text-fg-subtle">总计 {{ Object.keys(current.skills ?? {}).length }} 项</div>
+      <CharacterSection title="技能（完整）" :count="Object.keys(current.skills ?? {}).length" initially-collapsed>
         <ul class="grid grid-cols-2 gap-2 sm:grid-cols-3">
           <li
             v-for="[skill, val] in sortedSkills(current.skills)"
@@ -375,7 +376,7 @@ const relationEntries = computed<Entry[]>(() =>
         </ul>
       </CharacterSection>
 
-      <CharacterSection title="装备栏">
+      <CharacterSection title="装备栏" :count="split.equipped.length">
         <ChipList :items="split.equipped.map((it) => it.name)">
           <template #label="{ index }"><ItemDetailTip :item="split.equipped[index]" /></template>
           <template #actions="{ index }">
@@ -391,7 +392,7 @@ const relationEntries = computed<Entry[]>(() =>
         </ChipList>
       </CharacterSection>
 
-      <CharacterSection title="物品栏">
+      <CharacterSection title="物品栏" :count="split.carried.length">
         <p class="mb-2 text-xs text-fg-subtle">鼠标放到物品上可查看详情，点击可固定详情（再次点击取消）；点击物品右侧按钮可直接装备、丢弃或存入账号仓库。</p>
         <p v-if="current.in_session" class="mb-2 text-xs text-warning" role="status">该人物卡正在游戏中，无法存取仓库。</p>
         <ChipList :items="split.carried.map((it) => it.name)">
@@ -426,7 +427,7 @@ const relationEntries = computed<Entry[]>(() =>
         </ChipList>
       </CharacterSection>
 
-      <CharacterSection title="法术">
+      <CharacterSection title="法术" :count="current.spells?.length ?? 0">
         <ChipList :items="current.spells ?? []" tone="ledger">
           <template #actions="{ item }">
             <button
@@ -441,12 +442,12 @@ const relationEntries = computed<Entry[]>(() =>
         </ChipList>
       </CharacterSection>
 
-      <CharacterSection title="已知神话存在">
+      <CharacterSection title="已知神话存在" :count="current.seen_monsters?.length ?? 0" initially-collapsed>
         <ChipList :items="current.seen_monsters ?? []" tone="seal" />
       </CharacterSection>
 
-      <CharacterSection title="社会关系">
-        <EntryList :key="current.id" :entries="relationEntries" :busy="busy" @remove="removeRelation" />
+      <CharacterSection title="社会关系" :count="relationEntries.length">
+        <EntryList :entries="relationEntries" :busy="busy" @remove="removeRelation" />
       </CharacterSection>
 
       <template v-for="spec in REGEN_SPECS" :key="spec.field">
@@ -462,7 +463,7 @@ const relationEntries = computed<Entry[]>(() =>
         />
       </template>
 
-      <CharacterSection title="创建/更新时间">
+      <CharacterSection title="创建/更新时间" initially-collapsed>
         <p class="font-mono text-xs text-fg-muted">created_at: {{ current.created_at || '' }}</p>
         <p class="font-mono text-xs text-fg-muted">updated_at: {{ current.updated_at || '' }}</p>
       </CharacterSection>

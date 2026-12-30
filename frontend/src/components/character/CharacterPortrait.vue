@@ -2,7 +2,6 @@
 import { ImagePlus, RefreshCw, UserRound } from '@lucide/vue'
 import { computed } from 'vue'
 import BaseButton from '@/components/base/BaseButton.vue'
-import SectionHeading from '@/components/base/SectionHeading.vue'
 import { portraitTitle } from './characterLogic'
 
 const props = defineProps<{ src: string; cost: number; coins: number; busy: boolean }>()
@@ -12,7 +11,7 @@ const regenerate = computed(() => !!props.src)
 </script>
 
 <template>
-  <section class="mb-5 flex items-start gap-4">
+  <div class="flex items-start gap-4">
     <button
       v-if="src"
       type="button"
@@ -27,7 +26,6 @@ const regenerate = computed(() => !!props.src)
       <span class="text-xs">尚未生成立绘</span>
     </div>
     <div class="min-w-0 flex-1 space-y-2">
-      <SectionHeading>立绘</SectionHeading>
       <p class="text-xs text-fg-subtle">每次生成花费 {{ cost }} 金币。立绘依据外貌和当前穿戴的装备绘制，换装后不会自动更新。</p>
       <BaseButton size="sm" variant="secondary" :loading="busy" :disabled="busy || coins < cost" :title="portraitTitle(cost, coins, regenerate)" @click="emit('generate')">
         <template v-if="busy">生成中…</template>
@@ -41,5 +39,5 @@ const regenerate = computed(() => !!props.src)
         </template>
       </BaseButton>
     </div>
-  </section>
+  </div>
 </template>

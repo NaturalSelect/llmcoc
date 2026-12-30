@@ -100,6 +100,31 @@ describe('SettingsTab', () => {
     expect(calls.at(-1)).toMatchObject({ method: 'PUT', url: '/api/admin/config/settings/initial_coins', body: { value: '300' } })
   })
 
+  test.each(['character_appearance_max_chars', 'character_traits_max_chars'])('人物卡字数上限 %s 独立回填，只允许保存正整数', async (key) => {
+    const url = `/api/admin/config/settings/${key}`
+    const calls = stubApi({
+      ...routes,
+      'GET /api/admin/config/settings': [{ key, value: '155' }],
+      [`PUT ${url}`]: {},
+    })
+    const wrapper = mount(SettingsTab)
+    await flushPromises()
+    const input = wrapper.get(`#cost-${key}`)
+    expect((input.element as HTMLInputElement).value).toBe('155')
+    const save = input.element.closest('div.flex')!.querySelector('button')!
+    const before = calls.length
+    for (const value of ['', '0', '-1', '1.5']) {
+      await input.setValue(value)
+      save.click()
+      expect(calls.length).toBe(before)
+      expect(ui.toasts.at(-1)?.type).toBe('error')
+    }
+    await input.setValue('250')
+    save.click()
+    await flushPromises()
+    expect(calls.slice(before)).toStrictEqual([{ method: 'PUT', url, body: { value: '250' } }])
+  })
+
   test('连续未调用工具的轮数上限：拒绝零和小数，允许保存正整数', async () => {
     const calls = stubApi(routes)
     const wrapper = mount(SettingsTab)

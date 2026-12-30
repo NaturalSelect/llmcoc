@@ -44,6 +44,16 @@ describe('parseSiteSettings', () => {
     expect(parse('abc')).toBe(30)
   })
 
+  test('人物卡外貌和性格的字数上限独立解析，缺失或非法时各自回落到 100 字', () => {
+    const appearance = 'character_appearance_max_chars'
+    const traits = 'character_traits_max_chars'
+    expect(parseSiteSettings([])).toMatchObject({ [appearance]: 100, [traits]: 100 })
+    for (const value of ['0', '-1', '1.5', 'abc']) {
+      const settings = parseSiteSettings([{ key: appearance, value: '180' }, { key: traits, value }])
+      expect(settings).toMatchObject({ [appearance]: 180, [traits]: 100 })
+    }
+  })
+
   test('连续未调用工具的轮数上限只接受正整数，默认 3', () => {
     const key = 'max_consecutive_empty_rounds'
     expect(parseSiteSettings([])[key]).toBe(3)
@@ -226,6 +236,8 @@ describe('COST_FIELDS', () => {
       'revive_base_cost',
       'sanatorium_cost',
       'max_character_drafts',
+      'character_appearance_max_chars',
+      'character_traits_max_chars',
       'end_session_cost',
       'session_retention_days',
       'max_consecutive_empty_rounds',

@@ -1,12 +1,30 @@
 <script setup lang="ts">
+import { ChevronDown } from '@lucide/vue'
+import { ref, useId } from 'vue'
 import SectionHeading from '@/components/base/SectionHeading.vue'
 
-defineProps<{ title: string }>()
+const props = defineProps<{ title: string; count?: number; initiallyCollapsed?: boolean }>()
+const expanded = ref(!props.initiallyCollapsed)
+const panelId = useId()
 </script>
 
 <template>
-  <section class="mb-5">
-    <SectionHeading class="mb-2">{{ title }}</SectionHeading>
-    <slot />
+  <section class="border-t border-line">
+    <SectionHeading>
+      <button
+        type="button"
+        class="flex w-full items-center gap-2 rounded-md py-3 text-left transition hover:text-accent focus-visible:outline-2 focus-visible:outline-accent"
+        :aria-expanded="expanded"
+        :aria-controls="panelId"
+        @click="expanded = !expanded"
+      >
+        {{ title }}
+        <span v-if="count != null" class="rounded-full bg-surface-3 px-2 py-0.5 text-xs font-normal tabular-nums text-fg-muted">{{ count }}</span>
+        <ChevronDown :size="16" class="ml-auto text-fg-muted transition-transform" :class="expanded ? '' : '-rotate-90'" aria-hidden="true" />
+      </button>
+    </SectionHeading>
+    <div :id="panelId" :hidden="!expanded" class="pb-4">
+      <slot v-if="expanded" />
+    </div>
   </section>
 </template>

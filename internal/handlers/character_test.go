@@ -197,6 +197,48 @@ func TestCreateCharacter_Success(t *testing.T) {
 	}
 }
 
+func TestCharacterTextLimits_CreateAndUpdate(t *testing.T) {
+	initTestDB(t)
+	uid := seedUser(t, "alice", "user", 0, 3)
+	r := charRouter(uid)
+	if err := models.SetSiteSetting(models.CharacterAppearanceMaxCharsKey, "3"); err != nil {
+		t.Fatal(err)
+	}
+	if err := models.SetSiteSetting(models.CharacterTraitsMaxCharsKey, "5"); err != nil {
+		t.Fatal(err)
+	}
+	submit := func(method, path, appearance, traits string, want int) models.CharacterCard {
+		t.Helper()
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, jsonReq(method, path, map[string]any{
+			"name": "调查员", "gender": "女", "age": 25, "appearance": appearance, "traits": traits,
+		}))
+		if w.Code != want {
+			t.Fatalf("%s %s 返回 %d，预期 %d：%s", method, path, w.Code, want, w.Body.String())
+		}
+		var card models.CharacterCard
+		if want < 400 {
+			if err := json.Unmarshal(w.Body.Bytes(), &card); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return card
+	}
+	submit("POST", "/characters", "灰色短发", "她很守时。", http.StatusBadRequest)
+	submit("POST", "/characters", "短发", "她十分守时。", http.StatusBadRequest)
+	card := submit("POST", "/characters", "短发𠮷", "她很守时。", http.StatusCreated)
+	path := fmt.Sprintf("/characters/%d", card.ID)
+	if err := models.SetSiteSetting(models.CharacterAppearanceMaxCharsKey, "2"); err != nil {
+		t.Fatal(err)
+	}
+	submit("PUT", path, "长卷发", "她很耐心。", http.StatusBadRequest)
+	submit("PUT", path, "短发", "她从不迟到。", http.StatusBadRequest)
+	updated := submit("PUT", path, card.Appearance, "她很耐心。", http.StatusOK)
+	if updated.Appearance != "短发𠮷" || updated.Traits != "她很耐心。" {
+		t.Fatalf("修改性格不应截断已保存的外貌：%q，%q", updated.Appearance, updated.Traits)
+	}
+}
+
 func TestCreateCharacter_RejectsClientStats(t *testing.T) {
 	initTestDB(t)
 	uid := seedUser(t, "alice", "user", 0, 3)
