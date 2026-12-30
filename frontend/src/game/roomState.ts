@@ -489,6 +489,8 @@ export function applyFrame(room: Room, frame: Partial<Frame> | null | undefined)
       if (room.spotlight.askedMe && !room.me.submitted) effects.push('fetchChatStatus')
       break
     case 'floor_start':
+      room.me.submitted = false
+      room.me.draft = ''
       room.floor.running = true
       room.floor.starting = false
       room.floor.startedAt = Date.now()

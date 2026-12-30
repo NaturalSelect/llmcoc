@@ -5,7 +5,7 @@ import { markRaw, reactive, shallowRef } from 'vue'
 import type { ShallowRef } from 'vue'
 import type { HttpMethod } from '@/api/client'
 import type { Session } from '@/api/types'
-import { CHAT_MAX_CHARS } from './ask'
+import { askAnchor, askOpen, CHAT_MAX_CHARS } from './ask'
 import * as RS from './roomState'
 import type { ChatStatus, Effect, Frame, Room, RoomMessage, RoomStatus } from './roomState'
 
@@ -29,7 +29,7 @@ export interface RoomDeps {
   onAuthLost: () => void
   // 房间没了或没有权限：调用方负责离开游戏页
   onRoomGone: () => void
-  // 每个被应用的帧之后调用，页面据此清问题卡、滚动
+  // NOTE: 只通知实时应用的帧，快照中的补发帧由 onSnapshot 一并处理。
   onFrame?: (frame: Frame) => void
   // 快照应用之后调用，页面据此强制滚到底部
   onSnapshot?: () => void
@@ -385,6 +385,7 @@ export class RoomController {
       return false
     }
 
+    const anchor = askAnchor(room)
     const form = new FormData()
     form.append('content', text)
     let resp: { status: number; data: any }
@@ -397,9 +398,11 @@ export class RoomController {
     if (this.room.value !== room) return false
 
     if (resp.status === 202) {
-      // NOTE: 不插入乐观消息。点名的人到齐、周期开始后，自己的行动才会经 message_new 落进列表。
-      room.me.submitted = true
-      room.me.draft = text
+      // NOTE: 新点名可能先于旧提交的回执到达，不能把新一轮标成已提交。
+      if (askOpen(room) && askAnchor(room) === anchor) {
+        room.me.submitted = true
+        room.me.draft = text
+      }
       return true
     }
     this.deps.toast(resp.data?.error || '发送失败', 'error')

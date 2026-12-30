@@ -236,6 +236,74 @@ func TestSceneInterruptedOrInvalidResponse(t *testing.T) {
 	}
 }
 
+func TestSceneHandoff(t *testing.T) {
+	const sid = 446
+	const prose = "她把椅子挪开一点，给你留了个位置。"
+	open := toolRound(fakeToolCall("open", "begin_scene", `{"nsfw":false}`))
+	handoff := fakeToolCall("pass", "ask_players", `{"targets":["甲"],"question":""}`)
+	for _, tc := range []struct {
+		name   string
+		rounds []llm.ToolChatResult
+	}{
+		{"正文同轮直接交棒", []llm.ToolChatResult{open, sceneRound(prose, handoff)}},
+		{"只有正文时下一批仍可交棒", []llm.ToolChatResult{open, sceneRound(prose), toolRound(handoff)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			newFloorSession(t, sid)
+			p := &sceneProvider{}
+			p.toolResponses = tc.rounds
+			setFloorHandles(t, sid, p)
+			var published []RoundOutputs
+			out, err := run(t.Context(), floorGctx(sid, &published))
+			if err != nil || out.Stop != StopNone || out.DirectorSteps != len(tc.rounds) || out.Ask == nil || out.Ask.Question != "" || !reflect.DeepEqual(out.Ask.Names, []string{"甲"}) {
+				t.Fatalf("正文之后应直接交给甲，不额外请求模型：%+v %v", out, err)
+			}
+			if len(published) != 2 || published[0].Items[0].Text != prose || len(published[1].Items) != 1 {
+				t.Fatalf("只应发布一次正文和一条点名记录：%+v", published)
+			}
+			if ask := published[1].Items[0]; ask.Kind != OutputAsk || ask.Text != "" || len(ask.Options) != 0 || ask.CallID != handoff.ID {
+				t.Fatalf("交棒不应添加气泡或推荐行动：%+v", ask)
+			}
+			msgs := flattenTranscriptTurns(loadTranscript(t, sid, "director").Turns)
+			if last := msgs[len(msgs)-1]; last.ToolCallID != handoff.ID || isToolRejected(last.Content) || completeTailEnd(msgs, 0) != len(msgs) {
+				t.Fatalf("交棒必须保留完整回执：%+v", last)
+			}
+		})
+	}
+}
+
+func TestSceneHandoffCannotSkipToolResults(t *testing.T) {
+	const sid = 447
+	handoff := fakeToolCall("pass", "ask_players", `{"targets":["甲"],"question":""}`)
+	hint := fakeToolCall("hint", "hint", `{"hint":"记得还书"}`)
+	for _, tc := range []struct {
+		name  string
+		calls []llm.ToolCall
+	}{
+		{"缺少问题字段", []llm.ToolCall{fakeToolCall("missing", "ask_players", `{"targets":["甲"]}`)}},
+		{"问题为 null", []llm.ToolCall{fakeToolCall("null", "ask_players", `{"targets":["甲"],"question":null}`)}},
+		{"只有空格", []llm.ToolCall{fakeToolCall("blank", "ask_players", `{"targets":["甲"],"question":" "}`)}},
+		{"夹带工具", []llm.ToolCall{hint, handoff}},
+		{"已经执行其他工具", []llm.ToolCall{hint}},
+		{"夹带选项", []llm.ToolCall{fakeToolCall("opts", "ask_players", `{"targets":["甲"],"question":"","options":["我进去"]}`)}},
+		{"场景不能当同伴接话", []llm.ToolCall{fakeToolCall("relay", "ask_players", `{"targets":["甲"],"question":"","relay":true}`)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			newFloorSession(t, sid)
+			p := &sequentialFakeProvider{toolResponses: []llm.ToolChatResult{
+				toolRound(fakeToolCall("open", "begin_scene", `{"nsfw":false}`)),
+				sceneRound("门开了。", tc.calls...), toolRound(handoff), toolRound(sceneAsk()),
+			}}
+			setFloorHandles(t, sid, p)
+			var published []RoundOutputs
+			out, err := run(t.Context(), floorGctx(sid, &published))
+			if err != nil || out.DirectorSteps != 4 || out.Ask == nil || out.Ask.Question == "" || len(published) != 2 {
+				t.Fatalf("正文后只有第一批能单独无声交棒，拒绝后须正常点名：%+v %v", out, err)
+			}
+		})
+	}
+}
+
 func TestSceneCheckpointBeforeContinuation(t *testing.T) {
 	for _, reject := range []bool{false, true} {
 		const sid = 442

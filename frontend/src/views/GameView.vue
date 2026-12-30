@@ -13,6 +13,7 @@ import BaseButton from '@/components/base/BaseButton.vue'
 import BaseModal from '@/components/base/BaseModal.vue'
 import StampBadge from '@/components/base/StampBadge.vue'
 import CharacterDetailModal from '@/components/character/CharacterDetailModal.vue'
+import ActionComposer from '@/components/game/ActionComposer.vue'
 import AskCard from '@/components/game/AskCard.vue'
 import ClassifierOrphanRow from '@/components/game/ClassifierOrphanRow.vue'
 import ClockTracker from '@/components/game/ClockTracker.vue'
@@ -29,7 +30,7 @@ import StatusDock from '@/components/game/StatusDock.vue'
 import TableTalkPanel from '@/components/game/TableTalkPanel.vue'
 import AddCompanionModal from '@/components/session/AddCompanionModal.vue'
 import JoinSessionModal from '@/components/session/JoinSessionModal.vue'
-import { askAnchor, askView, beginSend, createAskDraft, failSend, resetAskDraft, resetDraftOnFrame } from '@/game/ask'
+import { askAnchor, askView, beginSend, createAskDraft, failSend, resetAskDraft, resetDraftForFloor } from '@/game/ask'
 import { showWaiting } from '@/game/banner'
 import { emptyPlacement, placeClassifierLogs } from '@/game/classifierPlacement'
 import { startHistoryMerge } from '@/game/classifier'
@@ -38,7 +39,7 @@ import { emptyHandbook, normalizeHandbook } from '@/game/handbookTypes'
 import type { HandbookData } from '@/game/handbookTypes'
 import { diffHud, endSessionMessage, isInSession, myCard, NO_FLASH, ownCardAccess, playerCardAccess } from '@/game/hud'
 import type { HudFlash, HudSnapshot } from '@/game/hud'
-import { currentGameTime, isPlayerRelay, msgKind, writerText } from '@/game/messages'
+import { currentGameTime, isSilentHandoff, msgKind, writerText } from '@/game/messages'
 import { buildReplayMarkdown } from '@/game/replayExport'
 import { createRoomController } from '@/game/roomController'
 import type { Frame, RoomMessage } from '@/game/roomState'
@@ -60,7 +61,7 @@ const ui = useUiStore()
 const draft = reactive(createAskDraft())
 const chatBox = ref<HTMLElement | null>(null)
 const chatContent = ref<HTMLElement | null>(null)
-const composer = ref<HTMLElement | null>(null)
+const composer = ref<InstanceType<typeof ActionComposer> | null>(null)
 const investigatorsOpen = ref(false)
 const joinOpen = ref(false)
 const companionOpen = ref(false)
@@ -136,7 +137,6 @@ function queueScroll() {
 }
 
 function onFrame(frame: Frame) {
-  resetDraftOnFrame(draft, frame)
   if (frame.type === 'message_new' || frame.type === 'message_update' || frame.type === 'writer_token' || frame.type === 'writer_reset' || frame.type === 'illustration') queueScroll()
 }
 
@@ -174,6 +174,7 @@ const card = computed(() => myCard(session.value, auth.user?.id))
 const gameTime = computed(() => currentGameTime(room.value))
 const waiting = computed(() => showWaiting(room.value))
 const asking = computed(() => askView(room.value, draft))
+const canDraft = computed(() => room.value?.status === 'playing' && room.value.floor.running && card.value && card.value.wound_state !== 'dead')
 const askAt = computed(() => askAnchor(room.value))
 const canJoin = computed(() => session.value?.status === 'lobby' && !isInSession(session.value, auth.user?.id))
 // NOTE: 房主或管理员才能增删 AI 陪玩（后端同样校验）；lobby、有无 AI、是否满员由 game/companion.ts 判断
@@ -205,6 +206,15 @@ watch(
     if (flashTimer) clearTimeout(flashTimer)
     flashTimer = setTimeout(() => (hudFlash.value = NO_FLASH), FLASH_MS)
   },
+)
+
+// NOTE: 重连时也可能直接从快照进入 KP 回合，收不到单独的 floor_start。
+watch(
+  () => room.value?.floor.running,
+  (running) => {
+    if (running) resetDraftForFloor(draft)
+  },
+  { flush: 'sync' },
 )
 
 // NOTE: 主动发送时立即定位到回执。确认或失败后不再打断翻阅历史的玩家。
@@ -376,9 +386,13 @@ function errMsg(e: unknown): string {
   return e instanceof Error ? e.message : String(e)
 }
 
+let sendGeneration = 0
 async function submit(text: string) {
   if (!beginSend(draft)) return
-  if (await controller.sendChat(text)) {
+  const generation = ++sendGeneration
+  const sent = await controller.sendChat(text)
+  if (generation !== sendGeneration || draft.send !== 'sending') return
+  if (sent) {
     resetAskDraft(draft)
   } else {
     failSend(draft)
@@ -565,7 +579,7 @@ defineExpose({ viewCard })
               <ClassifierOrphanRow v-for="log in classifierPlacement.leading" :key="log.id" :log="log" />
               <template v-for="m in visibleMessages" :key="m.id">
                 <MessageItem
-                  v-if="!isPlayerRelay(m)"
+                  v-if="!isSilentHandoff(m)"
                   :msg="m"
                   :room="room"
                   :players="session?.players"
@@ -575,11 +589,11 @@ defineExpose({ viewCard })
                   @preview="previewSrc = $event"
                   @pin-clue="openPinClue"
                 />
-                <AskCard v-if="m.id === askAt" :composer="composer" :room="room" :draft="draft" :card="card" @submit="submit" />
+                <AskCard v-if="m.id === askAt" :room="room" :draft="draft" :card="card" @insert="composer?.insert($event)" @focus="composer?.focus()" @submit="submit" />
                 <ClassifierOrphanRow v-for="log in orphansAfter(m.id)" :key="log.id" :log="log" />
               </template>
               <template v-if="tailAsk">
-                <AskCard :composer="composer" :room="room" :draft="draft" :card="card" show-question @submit="submit" />
+                <AskCard :room="room" :draft="draft" :card="card" @insert="composer?.insert($event)" @focus="composer?.focus()" show-question @submit="submit" />
                 <ClassifierOrphanRow v-for="log in tailOrphans" :key="log.id" :log="log" />
               </template>
 
@@ -614,7 +628,7 @@ defineExpose({ viewCard })
               {{ hasNewMessages ? '有新消息' : '回到最新' }}
             </button>
             <StatusDock :room="room" @continue="controller.hostContinue()" @stop="controller.hostStop()" />
-            <div ref="composer" />
+            <ActionComposer v-if="canDraft || asking === 'card'" ref="composer" :room="room" :draft="draft" :card="card" @submit="submit" />
           </div>
         </footer>
       </section>

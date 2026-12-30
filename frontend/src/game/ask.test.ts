@@ -22,7 +22,7 @@ import {
   quickCharacterSpells,
   reopenDraft,
   resetAskDraft,
-  resetDraftOnFrame,
+  resetDraftForFloor,
   startEdit,
   toggleOption,
 } from './ask'
@@ -165,7 +165,7 @@ describe('ask', () => {
   test('请求在途时草稿被新周期重置：迟到的失败不会把已经收口的问题重新标成失败', () => {
     const draft = createAskDraft()
     beginSend(draft)
-    resetDraftOnFrame(draft, { type: 'floor_start' })
+    resetDraftForFloor(draft)
     failSend(draft)
     expect(draft.send).toBe('idle')
 
@@ -226,18 +226,19 @@ describe('ask', () => {
     expect(askTag(null)).toBe('轮到你了')
   })
 
-  test('新周期开始：清掉上一个问题残留的勾选、修改状态和草稿，其他帧不动', () => {
+  test('新周期清掉已提交内容的修改和选项，但保留提前写的自由输入', () => {
     const draft = createAskDraft()
     draft.pick = ['x']
     draft.editing = true
     draft.input = '残留'
 
-    resetDraftOnFrame(draft, { type: 'kp_status' })
-    resetDraftOnFrame(draft, { type: 'message_new' })
-    expect(draft).toStrictEqual({ pick: ['x'], editing: true, input: '残留', send: 'idle' })
-
-    resetDraftOnFrame(draft, { type: 'floor_start' })
+    resetDraftForFloor(draft)
     expect(draft).toStrictEqual({ pick: [], editing: false, input: '', send: 'idle' })
+
+    draft.input = '先等他回答。'
+    draft.pick = ['旧选项']
+    resetDraftForFloor(draft)
+    expect(draft).toStrictEqual({ pick: [], editing: false, input: '先等他回答。', send: 'idle' })
   })
 
   test('插入「」：无选中时光标落进括号内，有选中时包住选中内容', () => {

@@ -48,7 +48,7 @@ func (beginSceneAction) Execute(call ToolCall, actx ActionContext) []ToolResult 
 		fmt.Fprintf(&addresses, " 原请求第%d张：%s。", i+1, IllustrationPlaceholder(len(scene.Illustrations)))
 	}
 	actx.GCtx.pendingScene = scene
-	result := "仅下一次回复：先写 <scene>全桌可见的中文正文</scene>，再调工具。正文不含其他标签、指令、推理或秘密。"
+	result := "仅下一次回复：先写 <scene>全桌可见的中文正文</scene>，再调工具。正文不含其他标签、指令、推理或秘密。若写完就轮到玩家，直接在同一回复里调用 ask_players。非战斗、非追逐且无须补充时，只点名，question 填空串，不用 relay。"
 	if !scene.NSFW {
 		result += "本段保持全年龄。"
 	}
@@ -131,10 +131,11 @@ func (f *floorRun) callRound(round int, provider llm.Provider, key string, msgs 
 		}
 	}
 	f.scenePublished = true
+	f.gctx.sceneHandoff = true
 	f.published++
 	f.idleRounds = 0
 	f.guard.markMessagesProduced()
-	return result, "正文已发给玩家。请继续使用工具主持，不要重讲。轮到玩家时用 ask_players。", nil
+	return result, "正文已发给玩家。请继续使用工具主持，不要重讲。若现在交棒且不在战斗或追逐中，可单独调用 ask_players，question 填空串，不用 relay。", nil
 }
 
 func (f *floorRun) readScene(provider llm.Provider, key string, msgs []llm.ChatMessage, tools []llm.ToolDefinition) (llm.ToolChatResult, error) {

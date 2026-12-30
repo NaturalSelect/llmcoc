@@ -621,7 +621,7 @@ describe('RoomController', () => {
     expect(h.toasts.at(-1)?.[0]).toBe('KP 当前没有在发言')
   })
 
-  test('新周期开始：每个被应用的帧都通知页面，floor_start 供页面清掉问题卡残留', async () => {
+  test('新周期开始：每个实时应用的帧都通知页面', async () => {
     const h = harness()
     await h.enter()
     h.frame(4, 'floor_start', { floor: 2, reason: 'player' })

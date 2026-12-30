@@ -797,7 +797,12 @@ func (askPlayersAction) Execute(call ToolCall, actx ActionContext) []ToolResult 
 			return reject("relay 只能接在一名玩家的发言之后，请用普通点名。")
 		}
 	} else if question == "" {
-		return reject("ask_players.question 不能为空，请写明需要被点名者决定或回应什么。")
+		if !actx.GCtx.sceneHandoff || call.Question != "" {
+			return reject("只有刚发完公开正文才能用空串交棒。否则请写一句新的回应或要澄清的事。")
+		}
+		if len(call.Targets) != 1 || len(call.Options) != 0 {
+			return reject("正文后无声交棒只点名一人，不带 options。")
+		}
 	}
 
 	players := actx.GCtx.Session.Players
@@ -881,8 +886,8 @@ func (askPlayersAction) Execute(call ToolCall, actx ActionContext) []ToolResult 
 	}
 	combatActive := actx.Combat != nil && *actx.Combat != nil && (*actx.Combat).Active
 	chaseActive := actx.Chase != nil && *actx.Chase != nil && (*actx.Chase).Active
-	if call.Relay && (combatActive || chaseActive) {
-		return reject("战斗或追逐期间不能用 relay，请用普通点名问清行动。")
+	if question == "" && (combatActive || chaseActive) {
+		return reject("战斗或追逐期间不能无声交棒，请用普通点名问清行动。")
 	}
 	if combatActive {
 		for _, p := range (*actx.Combat).Participants {

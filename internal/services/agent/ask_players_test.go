@@ -179,6 +179,32 @@ func TestAskPlayersRejectsEmptyQuestion(t *testing.T) {
 	}
 }
 
+func TestSilentSceneHandoffRequiresValidTargetOutsideEncounter(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		targets []string
+		combat  *models.CombatState
+		chase   *models.ChaseState
+	}{
+		{name: "无目标"},
+		{name: "找不到", targets: []string{"陌生人"}},
+		{name: "已死亡", targets: []string{"丙"}},
+		{name: "多人", targets: []string{"甲", "乙"}},
+		{name: "战斗", targets: []string{"甲"}, combat: &models.CombatState{Active: true}},
+		{name: "追逐", targets: []string{"甲"}, chase: &models.ChaseState{Active: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := GameContext{Session: models.GameSession{Players: askTestPlayers()}, sceneHandoff: true}
+			var ended bool
+			var out []Output
+			res := askPlayersAction{}.Execute(ToolCall{Targets: tc.targets}, ActionContext{GCtx: &g, Combat: &tc.combat, Chase: &tc.chase, HasEnd: &ended, Outbox: &out})
+			if !isToolRejected(res[0].Result) || ended || len(out) != 0 {
+				t.Fatalf("不应无声交棒：%+v", res)
+			}
+		})
+	}
+}
+
 func TestAskPlayersPendingClarificationMustBeTargeted(t *testing.T) {
 	newCtx := func(combat *models.CombatState) (ActionContext, *bool, *[]Output, **AskResult) {
 		hasEnd := false

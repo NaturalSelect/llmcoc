@@ -30,9 +30,10 @@ export function resetAskDraft(draft: AskDraft): void {
   draft.send = 'idle'
 }
 
-// NOTE: 周期一开始，上一个问题就已经收口；残留的勾选和草稿不能带到下一次点名。页面在控制器的 onFrame 回调里调用它
-export function resetDraftOnFrame(draft: AskDraft, frame: { type: string }): void {
-  if (frame.type === 'floor_start') resetAskDraft(draft)
+// NOTE: 勾选和改稿只属于上次点名；提前写的自由输入要等到自己接话，可能隔着其他人的回合。
+export function resetDraftForFloor(draft: AskDraft): void {
+  if (draft.editing || draft.send !== 'idle') resetAskDraft(draft)
+  else draft.pick = []
 }
 
 // NOTE: 只看「被点名且 KP 没在发言」，不看连接：断线时卡片和已写的内容保留，只是提交被 askLocked 挡住

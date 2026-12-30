@@ -254,10 +254,16 @@ func TestProgressionSharedScenarioSeparateRooms(t *testing.T) {
 }
 
 func TestProgressionBatchPolicy(t *testing.T) {
-	policy := directorBatchPolicy(nil, nil, nil, nil, true, func(string) {})
+	var g GameContext
+	g.Session.Scenario.Content.Data.Scenes = []models.SceneData{{ID: "cellar", OnEnter: &models.SceneEnterRule{RequiresAll: []string{"key_found"}}}}
+	policy := directorBatchPolicy(nil, nil, nil, &g, func(string) {})
 	for _, action := range []string{"reveal_clue", "update_location"} {
 		for _, publish := range []string{"begin_scene", "narrate", "whisper", "ask_players", "end_game"} {
-			calls := []llm.ToolCall{policyCall(publish, `{"reply":"已进门"}`), policyCall(action, `{}`)}
+			args := `{"reply":"已进门"}`
+			if publish == "ask_players" {
+				args = `{"targets":["甲"],"question":"门口有人，你认识吗？"}`
+			}
+			calls := []llm.ToolCall{policyCall(publish, args), policyCall(action, `{}`)}
 			if !strings.Contains(policy(calls), "自动进度") || publish != "begin_scene" && noEncounterBatchPolicy()(calls) != "" {
 				t.Errorf("未区分有无规则: %s + %s", action, publish)
 			}

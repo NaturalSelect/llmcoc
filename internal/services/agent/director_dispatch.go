@@ -18,15 +18,14 @@ import (
 // directorBatchPolicy 构造 Director 原生工具循环的整批校验策略。
 // combat/chase/roundClosed 是 run() 持有的战斗/追逐状态与"本轮是否已推进过一个
 // 战斗/追逐回合"标记，用于战斗/追逐轮次的批次校验(见下方 ENCOUNTER SEQUENCING)。
-// pendingActions 是本次run收到的玩家声明集合，用于RULE 5判断"未行动者是否可推进"
-// ——按批次收集后，不在当前批次的PC不会有声明，不能因为它们未行动就卡住narrate。
-// emitProgress 用于在拒绝分支保留原有的 SSE 提示文案。
-func directorBatchPolicy(combat **models.CombatState, chase **models.ChaseState, roundClosed *bool, pendingActions []PlayerAction, hasProgression bool, emitProgress func(string)) toolBatchPolicy {
+func directorBatchPolicy(combat **models.CombatState, chase **models.ChaseState, roundClosed *bool, gctx *GameContext, emitProgress func(string)) toolBatchPolicy {
+	hasProgression := gctx.Session.Scenario.Content.Data.HasProgression()
+	pendingActions := gctx.PendingActions
 	// NOTE: 只允许直接接上玩家的发言，不能用无声点名略过已执行工具的后果。
 	batch := 0
 	return func(calls []llm.ToolCall) string {
 		batch++
-		hasResponse, relay := false, false
+		hasResponse, relay, sceneHandoff := false, false, false
 		changesProgression, publishesProse := false, false
 		hasNonCompatible := false
 		respStr := ""
@@ -54,6 +53,8 @@ func directorBatchPolicy(combat **models.CombatState, chase **models.ChaseState,
 				if tc, err := decodeDirectorToolCall(call); err == nil {
 					if action == ToolAskPlayers && tc.Relay {
 						relay = true
+					} else if action == ToolAskPlayers && gctx.sceneHandoff && strings.TrimSpace(tc.Question) == "" {
+						sceneHandoff = true
 					} else if tc.Reply != "" {
 						respStr = tc.Reply
 					} else if tc.Question != "" {
@@ -81,7 +82,10 @@ func directorBatchPolicy(combat **models.CombatState, chase **models.ChaseState,
 		if relay && (batch != 1 || len(calls) != 1) {
 			return "SYSTEM REJECT: relay 只能在本周期第一批单独使用。请用普通 ask_players 交代情况并点名。"
 		}
-		if hasResponse && !relay && respStr == "" {
+		if sceneHandoff && len(calls) != 1 {
+			return "SYSTEM REJECT: 正文后无声交棒须单独调用 ask_players。若还有别的事，处理完再用普通点名。"
+		}
+		if hasResponse && !relay && !sceneHandoff && respStr == "" {
 			emitProgress(progressThinking)
 			return "SYSTEM REJECT: empty reply"
 		}

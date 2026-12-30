@@ -102,6 +102,9 @@ func (f *floorRun) afterDispatch(round int, calls []llm.ToolCall, msgs []llm.Cha
 		}
 	}
 	f.scenePublished = false
+	if len(calls) > 0 {
+		f.gctx.sceneHandoff = false
+	}
 
 	var out []llm.ChatMessage
 	next, err := f.guard.afterDispatch(round, calls, msgs, rejected)
@@ -223,6 +226,7 @@ func snapshotGameContext(g GameContext) GameContext {
 	g.Progress = nil
 	g.Publish = nil
 	g.SceneToken, g.SceneReset, g.pendingScene = nil, nil, nil
+	g.sceneHandoff = false
 	g.RecordClassifierLog = nil
 	return g
 }
@@ -299,7 +303,7 @@ func run(ctx context.Context, gctx GameContext) (RunOutput, error) {
 		tools:            archive.tools,
 		cacheKeyOverride: archive.cacheKey,
 		maxRounds:        0,
-		batchPolicy:      directorBatchPolicy(&fr.combat, &fr.chase, &fr.roundClosed, gctx.PendingActions, gctx.Session.Scenario.Content.Data.HasProgression(), emitProgress),
+		batchPolicy:      directorBatchPolicy(&fr.combat, &fr.chase, &fr.roundClosed, &gctx, emitProgress),
 		batchDispatch:    fr.guard.wrapDispatch(directorBatchDispatch(st)),
 		afterCall:        fr.afterCall,
 		afterDispatch:    fr.afterDispatch,

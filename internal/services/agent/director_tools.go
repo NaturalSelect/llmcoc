@@ -575,7 +575,7 @@ func askPlayersTool() scripterTool {
 				"properties": {
 					"targets": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 1, "description": "被点名的调查员角色名，一次只能填一个"},
 					"relay": {"type": "boolean", "description": "仅同伴间纯对话交给另一位调查员接话时为true；通常省略"},
-					"question": {"type": "string", "description": "仅relay为true时填空串。其余必填全桌可见的回应、署名的NPC对白或眼前的选择。不必有问号，不列菜单"},
+					"question": {"type": "string", "description": "刚发完场景且无需补充时填空串，单独交棒，不用relay；同伴接话用relay也填空串。战斗或追逐时必须写明要回应什么。其余写全桌可见的新对白、回答或具体问题，不重述场景，不预设意图"},
 					"options": {"type": "array", "items": {"type": "string"}, "maxItems": 2, "description": "默认留空，只在被点名的玩家主动求建议时提供。只用角色已知且可公开的信息，写成第一人称、可直接发送的行动或台词。不预告结果、泄露机制或秘密，不替玩家表态，也不限定选择。"}
 				},
 				"required": ["targets", "question"]
@@ -928,6 +928,15 @@ func decodeDirectorToolCall(call llm.ToolCall) (ToolCall, error) {
 		return ToolCall{}, err
 	}
 	tc.Action = ToolCallType(call.Name)
+	if tc.Action == ToolAskPlayers && !tc.Relay && tc.Question == "" {
+		// NOTE: 正文后无声交棒要明确给出空串，不能把漏参或 null 当成交棒意图。
+		var ask struct {
+			Question *string `json:"question"`
+		}
+		if err := json.Unmarshal([]byte(args), &ask); err != nil || ask.Question == nil {
+			return ToolCall{}, fmt.Errorf("ask_players 必须提供 question 字符串")
+		}
+	}
 	tc.CallID = call.ID
 	return tc, nil
 }

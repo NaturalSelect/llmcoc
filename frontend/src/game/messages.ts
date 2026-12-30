@@ -13,7 +13,7 @@ export function msgKind(msg: Pick<RoomMessage, 'kind' | 'role'> | null | undefin
   return 'system'
 }
 
-export function isPlayerRelay(msg: RoomMessage | undefined): boolean {
+export function isSilentHandoff(msg: RoomMessage | undefined): boolean {
   return msg?.kind === 'ask' && !msg.content
 }
 
