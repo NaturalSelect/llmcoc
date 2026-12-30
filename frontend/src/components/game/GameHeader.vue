@@ -95,7 +95,7 @@ onBeforeUnmount(() => {
     >
       <ArrowLeft :size="20" />
     </RouterLink>
-    <span class="lantern hidden w-11 lg:inline-block" aria-hidden="true" />
+    <span class="sigil hidden w-9 lg:inline-block" aria-hidden="true" />
     <div class="min-w-0 flex-1">
       <h1 class="truncate font-prose text-base font-bold text-fg sm:text-lg" :title="session.name">{{ session.name }}</h1>
       <p class="flex items-center gap-1.5 text-xs text-fg-muted">

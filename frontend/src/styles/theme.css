@@ -1,18 +1,18 @@
 @import 'tailwindcss';
 
 @theme {
-  --color-bg: #120e20;
-  --color-surface: #20192f;
-  --color-surface-2: #2b223e;
-  --color-surface-3: #392e50;
-  --color-line: #473759;
-  --color-line-strong: #68547f;
-  --color-fg: #fff4e3;
-  --color-fg-muted: #d4c8df;
-  --color-fg-subtle: #b4a5c6;
-  --color-accent: #ffa45c;
-  --color-accent-strong: #ffd08b;
-  --color-accent-fg: #2b1320;
+  --color-bg: #100f1b;
+  --color-surface: #1c1a2b;
+  --color-surface-2: #262437;
+  --color-surface-3: #343148;
+  --color-line: #433e55;
+  --color-line-strong: #655f7a;
+  --color-fg: #faf2e4;
+  --color-fg-muted: #d2ccda;
+  --color-fg-subtle: #b1a9c0;
+  --color-accent: #e4c181;
+  --color-accent-strong: #f7dfae;
+  --color-accent-fg: #231a18;
   --color-danger: #ff858a;
   --color-success: #82dcba;
   --color-info: #92caff;
@@ -75,28 +75,33 @@
     pointer-events: none;
   }
   .night-sky::before {
-    background: url('../assets/halloween.svg') bottom center / 100% auto no-repeat, url('../assets/stars.svg') 0 0 / 30rem auto;
-    opacity: 0.22;
+    background: url('../assets/observatory.webp') center / cover no-repeat;
+    opacity: 0.16;
   }
   .night-sky::after {
-    background: url('../assets/cobweb.svg') top right / clamp(7rem, 16vw, 16rem) auto no-repeat;
-    opacity: 0.28;
-  }
-  .welcome {
-    background: radial-gradient(ellipse at 50% 80%, #633477, #301b4c 55%, var(--color-bg));
+    background: url('../assets/stars.svg') 0 0 / 30rem auto;
+    opacity: 0.16;
   }
   .welcome::before {
-    opacity: 1;
+    opacity: 0.88;
   }
   .welcome::after {
-    opacity: 0.85;
+    background: url('../assets/orrery.svg') center / min(44rem, 136vw) auto no-repeat;
+    opacity: 0.42;
   }
-  .lantern {
+  @media (orientation: portrait) {
+    .night-sky::before {
+      background-position: 89% center;
+    }
+    .welcome::before {
+      opacity: 0.62;
+    }
+  }
+  .sigil {
     display: inline-block;
     flex: none;
-    aspect-ratio: 84 / 50;
-    background: url('../assets/lantern.svg') center / contain no-repeat;
-    filter: drop-shadow(0 0 8px rgb(255 153 71 / 0.2));
+    aspect-ratio: 4 / 3;
+    background: url('../assets/sigil.svg') center / contain no-repeat;
   }
   .dossier-heading {
     background:
@@ -106,8 +111,8 @@
     border-bottom: 1px solid color-mix(in srgb, var(--color-accent) 32%, transparent);
   }
   .candlelight:enabled {
-    background-image: linear-gradient(to bottom, rgb(255 225 154 / 0.45), transparent);
-    box-shadow: inset 0 1px 0 rgb(255 245 211 / 0.35), 0 4px 14px -5px rgb(255 142 56 / 0.35);
+    background-image: linear-gradient(to bottom, color-mix(in srgb, var(--color-accent-strong) 70%, transparent), transparent);
+    box-shadow: inset 0 1px 0 rgb(255 245 211 / 0.35), 0 4px 14px -5px rgb(222 181 112 / 0.28);
   }
 
   /* NOTE: Tailwind preflight 会清空标题和列表的默认样式，后台写的 Markdown 渲染出的标签需要重新排版；公告列表和公告编辑预览共用 */
