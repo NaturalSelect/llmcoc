@@ -52,6 +52,8 @@ type GameContext struct {
 	// RecordClassifierLog 由handler注入:NSFW路由每次真正调用分类器后同步调用,handler 负责落库并推给管理员;
 	// 记录交出去之后不能再被修改。nil 时不记录(测试用)。
 	RecordClassifierLog func(*models.ClassifierLog)
+	// NOTE: 主持短笺或模组进度落库后，每批只通知一次，不携带私有内容。
+	OnKeeperStateChange func()
 }
 
 // KPFloor 取值。
@@ -217,6 +219,8 @@ type ToolResult struct {
 	Action ToolCallType       `json:"action"`
 	Result string             `json:"result"`
 	Events []models.GameEvent `json:"-"` // 玩家可见的结算事件,不回传给 Director
+
+	keeperStateChanged bool
 }
 
 type ImagePromptRequest struct {

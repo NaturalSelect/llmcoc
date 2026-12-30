@@ -523,6 +523,7 @@ type GameSession struct {
 
 // NOTE: 主持短笺只供跨场接续，不是剧本进度。换场覆盖 KPHint 不应抹掉其他未了的事。
 type KeeperContinuity struct {
+	Plan      string            `json:"plan,omitempty"`
 	Adventure string            `json:"adventure,omitempty"`
 	Shift     string            `json:"shift,omitempty"`
 	Threads   map[string]string `json:"threads,omitempty"`

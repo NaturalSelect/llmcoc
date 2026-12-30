@@ -5,9 +5,12 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
+	"github.com/llmcoc/server/internal/middleware"
 	"github.com/llmcoc/server/internal/models"
 	"github.com/llmcoc/server/internal/services/llm"
 )
@@ -25,6 +28,62 @@ func adminSessionContextRouter() *gin.Engine {
 	admin := r.Group("/admin", withAuth(1, "admin", "admin"))
 	admin.GET("/sessions/:id/context", AdminGetSessionContext)
 	return r
+}
+
+func TestAdminGetKPDebug(t *testing.T) {
+	initTestDB(t)
+	sid, host := seedPlayingSession(t)
+	path := "/sessions/" + itoa(sid)
+	get := func(role, url string, status int) *httptest.ResponseRecorder {
+		t.Helper()
+		r := gin.New()
+		r.Use(withAuth(host, "tester", role))
+		r.GET("/sessions/:id", GetSession)
+		r.GET("/sessions/:id/handbook", GetSessionHandbook)
+		r.GET("/admin/sessions/:id/kp-debug", middleware.AdminRequired(), AdminGetKPDebug)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, jsonReq(http.MethodGet, url, nil))
+		if w.Code != status {
+			t.Fatalf("%s 应返回 %d，实际为 %d：%s", url, status, w.Code, w.Body.String())
+		}
+		return w
+	}
+	debugPath := "/admin" + path + "/kp-debug"
+	get("admin", "/admin/sessions/abc/kp-debug", http.StatusBadRequest)
+	get("admin", "/admin/sessions/9999/kp-debug", http.StatusNotFound)
+	empty := get("admin", debugPath, http.StatusOK)
+	var snapshot map[string]any
+	if err := json.Unmarshal(empty.Body.Bytes(), &snapshot); err != nil || snapshot["kp_hint"] != "" || snapshot["kp_continuity"] != nil || snapshot["progression"] != nil {
+		t.Fatalf("尚未留笺的房间应返回空记录：%s", empty.Body.String())
+	}
+
+	notes := &models.KeeperContinuity{Plan: "私笺：若仍在车站，接上回电", Adventure: "寻找证人", Shift: "签名不同", Threads: map[string]string{"回电": "午后"}}
+	progress := &models.SessionProgression{Revealed: map[string]bool{"key": true}, Flags: map[string]bool{"key_found": true}, Visited: map[string]string{"cellar": "从后窗进入"}}
+	room := models.GameSession{ID: sid, KPHint: "私笺：候车室", Introspection: "不应返回的内部字段"}
+	room.KPContinuity.Data = notes
+	room.Progression.Data = progress
+	if err := models.DB.Model(&room).Updates(&room).Error; err != nil {
+		t.Fatal(err)
+	}
+	get("user", debugPath, http.StatusForbidden)
+	for _, url := range []string{path, path + "/handbook"} {
+		body := get("user", url, http.StatusOK).Body.String()
+		if strings.Contains(body, "私笺") || strings.Contains(body, "key_found") {
+			t.Fatalf("玩家接口泄露调试内容：%s", url)
+		}
+	}
+	w := get("admin", debugPath, http.StatusOK)
+	var got struct {
+		Scene       string                     `json:"kp_hint"`
+		Continuity  *models.KeeperContinuity   `json:"kp_continuity"`
+		Progression *models.SessionProgression `json:"progression"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || got.Scene != room.KPHint || !reflect.DeepEqual(got.Continuity, notes) || !reflect.DeepEqual(got.Progression, progress) {
+		t.Fatalf("管理员调试信息不完整：%s", w.Body.String())
+	}
+	if w.Header().Get("Cache-Control") != "no-store" || strings.Contains(w.Body.String(), room.Introspection) {
+		t.Fatal("调试信息不应包含内部字段，也不应被缓存")
+	}
 }
 
 func TestAdminGetLLMStats_Empty(t *testing.T) {

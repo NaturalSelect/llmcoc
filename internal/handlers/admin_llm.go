@@ -2,6 +2,7 @@
 package handlers
 
 import (
+	"errors"
 	"net/http"
 	"sort"
 	"strconv"
@@ -10,6 +11,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/llmcoc/server/internal/models"
 	"github.com/llmcoc/server/internal/services/llm"
+	"gorm.io/gorm"
 )
 
 // AdminGetLLMStats handles GET /admin/llm/stats.
@@ -25,6 +27,32 @@ func AdminGetLLMStats(c *gin.Context) {
 func AdminResetLLMStats(c *gin.Context) {
 	llm.ResetStats()
 	c.JSON(http.StatusOK, gin.H{"message": "LLM 延迟统计已清空"})
+}
+
+// NOTE: 只读已落库的短笺和模组进度，不加载转录、推理或玩家私信。
+func AdminGetKPDebug(c *gin.Context) {
+	sid, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	if err != nil || sid == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的房间ID"})
+		return
+	}
+
+	var room models.GameSession
+	err = models.DB.Select("kp_hint", "kp_continuity", "progression").First(&room, sid).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		c.JSON(http.StatusNotFound, gin.H{"error": "房间不存在"})
+		return
+	}
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "查询 KP 调试信息失败"})
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	c.JSON(http.StatusOK, gin.H{
+		"kp_hint":       room.KPHint,
+		"kp_continuity": room.KPContinuity.Data,
+		"progression":   room.Progression.Data,
+	})
 }
 
 // sessionContextAgentView 是单个 (session_id, agent_key) 的 ContextManager transcript

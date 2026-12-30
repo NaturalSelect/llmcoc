@@ -16,6 +16,7 @@ func TestFloor_ContinuityAcrossRelayAndCompaction(t *testing.T) {
 	newFloorSession(t, sid)
 	prov := &sequentialFakeProvider{toolResponses: []llm.ToolChatResult{
 		toolRound(
+			fakeToolCall("plan", "hint", `{"scope":"plan","hint":"私笺：若仍在车站，接上回电<待定>"}`),
 			fakeToolCall("goal", "hint", `{"scope":"adventure","hint":"私笺：去车站找失踪的证人"}`),
 			fakeToolCall("errand", "hint", `{"scope":"thread","thread":"核对签名","hint":"私笺：站员已去查原件"}`),
 			fakeToolCall("visit", "hint", `{"scope":"thread","thread":"晚餐","hint":"私笺：还没回姑妈的邀请"}`),
@@ -27,6 +28,7 @@ func TestFloor_ContinuityAcrossRelayAndCompaction(t *testing.T) {
 			fakeToolCall("book", "reveal_clue", `{"title":"旅客登记簿","content":"同名旅客周四登记"}`),
 			fakeToolCall("a2", "ask_players", `{"targets":["乙"],"question":"登记簿上的名字一样，日期晚了三天。"}`)),
 		toolRound(
+			fakeToolCall("clear", "hint", `{"scope":"plan","hint":""}`),
 			fakeToolCall("paid", "hint", `{"scope":"thread","thread":"核对签名","hint":""}`),
 			fakeToolCall("shift", "hint", `{"scope":"shift","hint":"私笺：两份签名不一致，身份待核实"}`),
 			fakeToolCall("change", "hint", `{"scope":"adventure","hint":"私笺：改查谁签了名"}`),
@@ -36,6 +38,7 @@ func TestFloor_ContinuityAcrossRelayAndCompaction(t *testing.T) {
 	setFloorHandles(t, sid, prov)
 	var history []models.Message
 	var published []RoundOutputs
+	updates := 0
 	play := func(speaker int, line string) []llm.ChatMessage {
 		t.Helper()
 		g := floorGctx(sid, &published)
@@ -53,11 +56,15 @@ func TestFloor_ContinuityAcrossRelayAndCompaction(t *testing.T) {
 			g.PendingActions = []PlayerAction{{UserID: p.UserID, PlayerName: g.UserName, Content: line}}
 		}
 		before := len(published)
+		g.OnKeeperStateChange = func() { updates++ }
 		out, err := run(t.Context(), g)
 		if err != nil || out.Ask == nil || out.DirectorSteps != 1 || len(published) != before+1 {
 			t.Fatalf("短笺不应要求额外的模型调用或消息：%+v err=%v", out, err)
 		}
 		round := published[before]
+		if round.Snapshot.OnKeeperStateChange != nil {
+			t.Fatal("配图快照不应拿到调试通知回调")
+		}
 		b, err := json.Marshal([]any{session, round.Items, round.Events})
 		if err != nil || strings.Contains(string(b), "私笺") || round.Snapshot.Session.KPContinuity.Data != nil || round.Snapshot.Session.KPHint != "" {
 			t.Fatal("私人记录泄露到房间、消息或配图快照")
@@ -68,7 +75,13 @@ func TestFloor_ContinuityAcrossRelayAndCompaction(t *testing.T) {
 		return prov.recordedMessages[before]
 	}
 	first := play(0, "我读讣告，请站员找原件。")
+	if updates != 1 {
+		t.Fatalf("同一批次更新多项短笺只应通知一次，实际通知%d次", updates)
+	}
 	second := play(0, "「乙，你打算坐今晚的车吗？」")
+	if updates != 1 {
+		t.Fatal("普通接话不应触发短笺刷新")
+	}
 	third := play(1, "「还没想好。」我翻开登记簿。")
 	if !msgsEqualIgnoringBreakpoint(first, second[:len(first)]) || !msgsEqualIgnoringBreakpoint(second, third[:len(second)]) || !third[2].CacheBreakpoint {
 		t.Fatal("更新短笺不应改写已发送的前缀")
@@ -96,7 +109,7 @@ func TestFloor_ContinuityAcrossRelayAndCompaction(t *testing.T) {
 	}
 	fourth := play(1, "我对照站员带回来的两份签名。")
 	opening := fourth[len(fourth)-2].Content
-	for _, want := range []string{"<adventure>私笺：去车站找失踪的证人", "私笺：站员已去查原件", "私笺：还没回姑妈的邀请", "私笺：在候车室比日期", "周一去世", "同名旅客周四登记"} {
+	for _, want := range []string{"<plan>私笺：若仍在车站，接上回电&lt;待定&gt;</plan>", "<adventure>私笺：去车站找失踪的证人", "私笺：站员已去查原件", "私笺：还没回姑妈的邀请", "私笺：在候车室比日期", "周一去世", "同名旅客周四登记"} {
 		if !strings.Contains(opening, want) {
 			t.Errorf("重载并压缩后遗漏：%s", want)
 		}
@@ -111,7 +124,7 @@ func TestFloor_ContinuityAcrossRelayAndCompaction(t *testing.T) {
 			t.Errorf("续跑遗漏：%s", want)
 		}
 	}
-	for _, stale := range []string{"核对签名", "去车站找失踪的证人", "<intent", "<debug"} {
+	for _, stale := range []string{"核对签名", "去车站找失踪的证人", "<plan>", "接上回电", "<intent", "<debug"} {
 		if strings.Contains(state, stale) {
 			t.Errorf("不应再出现已办事项、旧目标或新声明：%s", stale)
 		}

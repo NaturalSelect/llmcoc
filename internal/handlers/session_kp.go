@@ -481,6 +481,9 @@ func (h *SessionHandlers) runOneFloor(ctx context.Context, af *activeFloor, seg 
 		return h.publishRound(af, ro)
 	}
 	gctx.RecordClassifierLog = func(rec *models.ClassifierLog) { recordClassifierLog(sessionID, rec) }
+	gctx.OnKeeperStateChange = func() {
+		hubFor(sessionID).EphemeralTo("kp_debug_update", nil, adminOnlyAudience)
+	}
 
 	start := time.Now()
 	out, err := h.Runner.Run(ctx, gctx)

@@ -38,6 +38,8 @@ func TestFloor_Progression(t *testing.T) {
 	var published []RoundOutputs
 	g := floorGctx(51, &published)
 	g.Session = progressionRoom(t, 51)
+	updates := 0
+	g.OnKeeperStateChange = func() { updates++ }
 	g.Session.KPHint = "密记短笺" + strings.Repeat("字", kpHintMaxRunes) + "旧记录尾部"
 	g.KPFloor = KPFloorOpening
 	if !strings.Contains(buildKPCurrentActionBlock(g), "调用update_location并确认成功") {
@@ -100,6 +102,9 @@ func TestFloor_Progression(t *testing.T) {
 	out, err := run(context.Background(), g)
 	if err != nil || out.Ask == nil || len(published) != 5 {
 		t.Fatalf("run: %+v, err=%v, 发布次数=%d", out, err, len(published))
+	}
+	if updates != 2 {
+		t.Fatalf("只有首次登记线索和进入地窖才应通知进度变化，实际通知%d次", updates)
 	}
 	for i, typ := range []string{"clue", "location", "location"} {
 		if len(published[i].Events) != 1 || published[i].Events[0].Type != typ {

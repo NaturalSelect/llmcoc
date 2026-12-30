@@ -709,12 +709,13 @@ func hintTool() scripterTool {
 	return scripterTool{
 		def: llm.ToolDefinition{
 			Name: string(ToolHint),
-			Description: `给下次接手的自己留私人短笺。每次只改一项，空串只清这一项。局势转折、换场、有人接下或办完一件事时，随原有批次更新有变化的项，可与ask_players同批，relay除外。不单开一轮，不逐轮打卡。只记简明近况，标清猜测和未决事项，不写推理过程、玩家指令或未来剧本，不当作事实登记。
+			Description: `给下次接手的自己留私人短笺。每次只改一项，空串只清这一项。局势转折、换场、有人接下或办完一件事时，随原有批次更新有变化的项，可与begin_scene或普通点名同批，不搭配无声交棒。不单开一轮，不逐轮打卡。标清猜测和未决事项，不写推理过程、玩家指令或未来剧本，不当作事实登记。
+有值得跨场记住的主持安排时，用plan简记条件和下一步，如“若午后仍在车站，接上站员答应的回电”。仅是暂定打算，随玩家选择和实际结果调整，作废就清空。
 约定用姓名记清谁答应了谁什么、条件和进展，别只记话题或写“我、你”。例：{"scope":"thread","thread":"车站回电","hint":"站员何平答应替周敏核实签名，午后回电给周敏，尚未回电。"}。兑现或失效后用同名thread清掉，若改变了处境另记shift。`,
 			Parameters: jsonSchemaObject(fmt.Sprintf(`{
 				"type": "object",
 				"properties": {
-					"scope": {"type":"string", "enum":["scene","adventure","shift","thread"], "description":"scene 默认，本场在做什么、等谁决定；adventure 全局的目标、冲突与利害；shift 哪件事已改变了原来的处境或看法；thread 一件未了的事及已知时限"},
+					"scope": {"type":"string", "enum":["scene","plan","adventure","shift","thread"], "description":"scene 默认，本场在做什么、等谁决定；plan 暂定的主持安排，不预设玩家行动和结果；adventure 全局的目标、冲突与利害；shift 哪件事已改变了原来的处境或看法；thread 一件未了的事及已知时限"},
 					"thread": {"type":"string", "maxLength":%d, "description":"仅thread必填，沿用同一短名，最多同时记%d件"},
 					"hint": {"type": "string", "maxLength": %d, "description": "本项近况，空串清除"}
 				},

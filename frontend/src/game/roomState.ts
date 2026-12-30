@@ -92,6 +92,7 @@ export interface Room {
   oocUnread: number
   // NOTE: 分类器记录，只有管理员连接才会收到 classifier_log 事件；按 id 升序、同 id 覆盖更新、最多 500 条，进房和重连后拉的历史也并进这里
   classifierLogs: ClassifierLog[]
+  kpDebugSeq: number
   handbookSeq: number
   encounterSeq: number
   floor: { running: boolean; number: number; starting: boolean; startedAt: number }
@@ -200,6 +201,7 @@ export function newRoom(opts?: NewRoomOptions): Room {
     ooc: [],
     oocUnread: 0,
     classifierLogs: [],
+    kpDebugSeq: 0,
     handbookSeq: 0,
     encounterSeq: 0,
     floor: { running: false, number: 0, starting: false, startedAt: 0 },
@@ -465,6 +467,9 @@ export function applyFrame(room: Room, frame: Partial<Frame> | null | undefined)
       break
     case 'classifier_log':
       onClassifierLog(room, d)
+      break
+    case 'kp_debug_update':
+      room.kpDebugSeq += 1
       break
     case 'handbook_update':
       room.handbookSeq += 1

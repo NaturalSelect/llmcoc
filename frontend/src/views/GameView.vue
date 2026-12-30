@@ -25,6 +25,7 @@ import GameSidebar from '@/components/game/GameSidebar.vue'
 import HandbookPanel from '@/components/game/HandbookPanel.vue'
 import ImagePreview from '@/components/game/ImagePreview.vue'
 import InvestigatorListModal from '@/components/game/InvestigatorListModal.vue'
+import KpDebugPanel from '@/components/game/KpDebugPanel.vue'
 import MessageItem from '@/components/game/MessageItem.vue'
 import StatusDock from '@/components/game/StatusDock.vue'
 import TableTalkPanel from '@/components/game/TableTalkPanel.vue'
@@ -68,6 +69,7 @@ const companionOpen = ref(false)
 const companionBusy = ref(false)
 const oocOpen = ref(false)
 const handbookOpen = ref(false)
+const kpDebugOpen = ref(false)
 const debriefOpen = ref(false)
 const novelMode = ref(false)
 const handbook = ref<HandbookData>(emptyHandbook())
@@ -190,6 +192,7 @@ async function enter(id: number) {
   hasNewMessages.value = false
   initialScrollPending = true
   classifierWarned = false
+  kpDebugOpen.value = false
   await controller.enter(id)
   // NOTE: 进房失败（房间不存在或无权限）时 enter 已经弹过提示，回到大厅
   if (!room.value) void router.replace({ name: 'sessions' })
@@ -566,6 +569,7 @@ defineExpose({ viewCard })
           @toggle-sound="toggleSound"
           @open-ooc="oocOpen = true"
           @open-handbook="handbookOpen = true"
+          @open-kp-debug="kpDebugOpen = true"
           @toggle-novel="novelMode = !novelMode"
           @export-replay="exportReplay"
         />
@@ -672,6 +676,9 @@ defineExpose({ viewCard })
       <div class="-mx-5 -mb-5 flex h-96 flex-col">
         <TableTalkPanel :session="session" :room="room" :user-id="auth.user?.id" :can-post="canPostOoc" :active="oocOpen" />
       </div>
+    </BaseModal>
+    <BaseModal v-if="auth.isAdmin && room" :open="kpDebugOpen" title="KP 调试" max-width="max-w-md" @close="kpDebugOpen = false">
+      <KpDebugPanel :room="room" />
     </BaseModal>
     <BaseModal :open="handbookOpen" title="调查手册" max-width="max-w-md" @close="handbookOpen = false">
       <div class="-mx-5 -mb-5 flex h-96 flex-col">

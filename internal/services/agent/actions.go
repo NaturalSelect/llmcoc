@@ -371,9 +371,10 @@ func (updateLocationAction) Execute(call ToolCall, actx ActionContext) []ToolRes
 				return progressionReject(ToolUpdateLocation, err)
 			}
 			return []ToolResult{{
-				Action: ToolUpdateLocation,
-				Result: fmt.Sprintf("%s 当前位置已更新为: %s", xmlEscape(who), xmlEscape(player.Location)) + renderProgressionEffect(effect),
-				Events: []models.GameEvent{{Type: "location", Character: who, Location: player.Location}},
+				keeperStateChanged: effect != nil,
+				Action:             ToolUpdateLocation,
+				Result:             fmt.Sprintf("%s 当前位置已更新为: %s", xmlEscape(who), xmlEscape(player.Location)) + renderProgressionEffect(effect),
+				Events:             []models.GameEvent{{Type: "location", Character: who, Location: player.Location}},
 			}}
 		}
 	}
@@ -539,9 +540,10 @@ func (revealClueAction) Execute(call ToolCall, actx ActionContext) []ToolResult 
 	}
 	debugf("tool", "session=%d reveal_clue title=%q source=%q", actx.Sid, title, source)
 	return []ToolResult{{
-		Action: ToolRevealClue,
-		Result: "已登记线索至全队线索板：" + xmlEscape(title) + renderProgressionEffect(effect),
-		Events: []models.GameEvent{{Type: "clue", Name: title, Detail: content}},
+		keeperStateChanged: effect != nil,
+		Action:             ToolRevealClue,
+		Result:             "已登记线索至全队线索板：" + xmlEscape(title) + renderProgressionEffect(effect),
+		Events:             []models.GameEvent{{Type: "clue", Name: title, Detail: content}},
 	}}
 }
 

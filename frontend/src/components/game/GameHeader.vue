@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ArrowLeft, Award, BookMarked, BookOpen, Download, Ellipsis, IdCard, LogOut, MessageCircle, Play, RotateCcw, Square, UserPlus, Users, Volume2, VolumeX } from '@lucide/vue'
+import { ArrowLeft, Award, BookMarked, BookOpen, Bug, Download, Ellipsis, IdCard, LogOut, MessageCircle, Play, RotateCcw, Square, UserPlus, Users, Volume2, VolumeX } from '@lucide/vue'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import type { Session } from '@/api/types'
@@ -22,6 +22,7 @@ const emit = defineEmits<{
   toggleSound: []
   openOoc: []
   openHandbook: []
+  openKpDebug: []
   toggleNovel: []
   exportReplay: []
 }>()
@@ -31,6 +32,7 @@ const menuRoot = ref<HTMLElement | null>(null)
 
 const isCreator = computed(() => props.session.created_by === props.user?.id)
 const isAdmin = computed(() => props.user?.role === 'admin')
+const canDebug = computed(() => isAdmin.value && props.session.status !== 'lobby')
 const scenarioName = computed(() => (props.session.scenario as { name?: string } | undefined)?.name || '')
 
 const actions = computed(() => {
@@ -102,6 +104,17 @@ onBeforeUnmount(() => {
         <span v-if="scenarioName" class="hidden truncate sm:inline">· {{ scenarioName }}</span>
       </p>
     </div>
+
+    <button
+      v-if="canDebug"
+      type="button"
+      class="hidden size-9 shrink-0 items-center justify-center rounded-full text-fg-muted transition hover:bg-surface-2 hover:text-fg md:inline-flex lg:hidden"
+      aria-label="打开 KP 调试"
+      title="KP 调试"
+      @click="emit('openKpDebug')"
+    >
+      <Bug :size="16" :stroke-width="1.75" />
+    </button>
 
     <button
       type="button"
@@ -210,6 +223,15 @@ onBeforeUnmount(() => {
           @click="menuOpen = false; emit('exportReplay')"
         >
           <Download :size="16" />导出战报
+        </button>
+        <button
+          v-if="canDebug"
+          type="button"
+          role="menuitem"
+          class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-sm text-fg hover:bg-surface-3"
+          @click="menuOpen = false; emit('openKpDebug')"
+        >
+          <Bug :size="16" :stroke-width="1.75" />KP 调试
         </button>
         <button
           v-for="a in actions"

@@ -228,6 +228,7 @@ func snapshotGameContext(g GameContext) GameContext {
 	g.SceneToken, g.SceneReset, g.pendingScene = nil, nil, nil
 	g.sceneHandoff = false
 	g.RecordClassifierLog = nil
+	g.OnKeeperStateChange = nil
 	return g
 }
 

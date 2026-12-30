@@ -76,6 +76,7 @@ function json(body: unknown, status = 200) {
 
 // NOTE: 管理员进房、重连后请求的分类器历史接口（limit 写在路径里）；非管理员不会请求
 const CLASSIFIER_PATH = '/api/admin/sessions/7/classifier-logs?limit=500'
+const KP_DEBUG_PATH = '/api/admin/sessions/7/kp-debug'
 
 function classifierLog(id: number, extra: Record<string, unknown> = {}) {
   return {
@@ -144,9 +145,10 @@ interface Setup {
   classifierLogs?: Array<Record<string, unknown>>
   // NOTE: 自定义分类器历史接口的响应（可以挂起、失败）；不传就按 classifierLogs 返回，用例中途可以改 setup 返回的 classifier.logs
   classifierRespond?: () => Promise<Response>
+  kpDebugRespond?: () => Promise<Response> | Response
 }
 
-async function setup({ hostId = 1, spotlight = SPOT_ME, extraMessages = [], players, status = 'playing', asAdmin = false, maxPlayers, handbook, classifierLogs, classifierRespond }: Setup = {}) {
+async function setup({ hostId = 1, spotlight = SPOT_ME, extraMessages = [], players, status = 'playing', asAdmin = false, maxPlayers, handbook, classifierLogs, classifierRespond, kpDebugRespond }: Setup = {}) {
   const fetchCalls: Array<{ method: string; path: string }> = []
   const classifier = { logs: classifierLogs ?? [] }
   const session = {
@@ -180,6 +182,7 @@ async function setup({ hostId = 1, spotlight = SPOT_ME, extraMessages = [], play
       if (path === '/api/admin/messages/4/direction') return json({ id: 4, call_id: 'call_w1', auto: false, direction: '描述门廊，强调霉味' })
       if (path === '/api/admin/messages/5/direction') return json({ id: 5, call_id: '', auto: true, direction: '' })
       if (path === CLASSIFIER_PATH) return classifierRespond ? classifierRespond() : json({ logs: classifier.logs })
+      if (path === KP_DEBUG_PATH && kpDebugRespond) return kpDebugRespond()
       if (path === '/api/characters/5') return json({ id: 5, name: '爱丽丝', occupation: '记者', inventory: [{ name: '最新的怀表', count: 1, type: 'misc' }], stats: { hp: 3, max_hp: 10, san: 20, max_san: 50, mp: 8, max_mp: 8 } })
       if (path === '/api/characters/5/portrait') return json({ portrait_hash: 'FF00AA' })
       return json({})
@@ -264,6 +267,107 @@ describe('GameView', () => {
     const rows = list.findAll('li').map((li) => li.findAll('span, b').map((n) => n.text()).join(' '))
     expect(rows).toStrictEqual(['爱丽丝 侦查 45 难度 困难', 'KP 暗骰了一次', '爱丽丝 HP 10 → 9'])
     expect(list.element.closest('article')?.querySelector('.font-medium')).toBeNull()
+    wrapper.unmount()
+  })
+
+  test('房主不是管理员时，侧栏和移动端都没有 KP 调试入口，也不请求调试数据', async () => {
+    const { wrapper, ws, fetchCalls } = await setup({ hostId: 2 })
+    ws.recv(4, 'floor_start', { floor: 2 })
+    ws.recv(5, 'floor_end', { floor: 2 })
+    await flushPromises()
+    await wrapper.get('button[aria-label="更多操作"]').trigger('click')
+    expect(wrapper.find('button[aria-label*="KP 调试"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('KP 调试')
+    expect(fetchCalls.some(({ path }) => path.startsWith('/api/admin/'))).toBe(false)
+    wrapper.unmount()
+  })
+
+  test('管理员侧栏按需读取 KP 计划和进度，收到通知才刷新，私笺不进消息流', async () => {
+    const notes = {
+      plan: '若仍在车站，接上回电。<b>暂定</b>',
+      adventure: '寻找失踪证人',
+      shift: '两份签名不同',
+      threads: { 回电: '站员答应午后回电' },
+    }
+    const progress = { flags: { key_found: true, locked: false }, revealed: { brass_key: true }, visited: { hall: '', cellar: '从后窗进入' } }
+    const respond = vi.fn(() => json({ kp_hint: '等旅客决定', kp_continuity: notes, progression: progress }))
+    const { wrapper, ws } = await setup({ asAdmin: true, kpDebugRespond: respond })
+    ws.recv(0, 'kp_debug_update')
+    expect(respond).not.toHaveBeenCalled()
+    await wrapper.get('aside button[aria-label="KP 调试"]').trigger('click')
+    await flushPromises()
+    const panel = wrapper.get('[aria-label="KP 调试信息"]')
+    for (const expected of [notes.plan, notes.adventure, notes.shift, notes.threads.回电, '等旅客决定', 'key_found', 'brass_key', 'hall', 'cellar', '变通理由：从后窗进入']) {
+      expect(panel.text()).toContain(expected)
+    }
+    expect(panel.find('b').exists()).toBe(false)
+    expect(panel.text()).not.toContain('locked')
+    expect(wrapper.get('[role="log"]').text()).not.toContain('回电')
+    ws.recv(4, 'floor_start', { floor: 2 })
+    ws.recv(0, 'kp_status', { text: 'KP 正在整理记忆…' })
+    await flushPromises()
+    expect(panel.text()).toContain('第 2 周期')
+    expect(panel.text()).toContain('KP 正在整理记忆')
+    expect(respond).toHaveBeenCalledTimes(1)
+    respond.mockReturnValue(json({ kp_hint: '', kp_continuity: null, progression: null }))
+    ws.recv(0, 'kp_debug_update')
+    await flushPromises()
+    expect(panel.text()).toContain('尚未记录下一步安排')
+    expect(panel.text()).toContain('暂无模组进度记录')
+    expect(panel.text()).not.toContain('回电')
+    await wrapper.findAll('aside button').find((b) => b.text() === '状态')!.trigger('click')
+    ws.recv(0, 'kp_debug_update')
+    await flushPromises()
+    expect(respond).toHaveBeenCalledTimes(2)
+    expect(wrapper.find('[aria-label="KP 调试信息"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  test('调试面板忽略过期请求，无缝重连补拉短笺，换房后清空', async () => {
+    let release!: (r: Response) => void
+    const first = new Promise<Response>((resolve) => { release = resolve })
+    const respond = vi.fn(() => Promise.resolve(json({ kp_continuity: { plan: '等证人下车' } }))).mockReturnValueOnce(first)
+    const { wrapper, ws, router } = await setup({ asAdmin: true, kpDebugRespond: respond })
+    await wrapper.get('aside button[aria-label="KP 调试"]').trigger('click')
+    ws.recv(0, 'kp_debug_update')
+    await flushPromises()
+    release(json({ kp_continuity: { plan: '旧安排' } }))
+    await flushPromises()
+    expect(wrapper.text()).toContain('等证人下车')
+    expect(wrapper.text()).not.toContain('旧安排')
+
+    respond.mockResolvedValue(json({ kp_continuity: { plan: '等候下一班车' } }))
+    ws.onclose?.()
+    document.dispatchEvent(new Event('visibilitychange'))
+    FakeWS.all.at(-1)!.recv(0, 'hello', { epoch: 'E1', seq: 3 })
+    await flushPromises()
+    expect(wrapper.text()).toContain('等候下一班车')
+    expect(respond).toHaveBeenCalledTimes(3)
+    await router.push('/sessions/8')
+    await flushPromises()
+    expect(wrapper.find('[aria-label="KP 调试信息"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('等候下一班车')
+    wrapper.unmount()
+  })
+
+  test('移动端管理员在结团后仍能打开调试弹窗，读取失败可重试并关闭', async () => {
+    const respond = vi.fn(() => json({ kp_hint: '已离开车站' })).mockReturnValueOnce(json({ error: '查询失败' }, 500))
+    const { wrapper, ws } = await setup({ asAdmin: true, status: 'ended', kpDebugRespond: respond })
+    await wrapper.get('button[aria-label="更多操作"]').trigger('click')
+    await wrapper.findAll('[role="menuitem"]').find((item) => item.text() === 'KP 调试')!.trigger('click')
+    await flushPromises()
+    const modal = document.querySelector<HTMLElement>('[role="dialog"][aria-label="KP 调试"]')!
+    expect(modal.textContent).toContain('查询失败')
+    modal.querySelector<HTMLButtonElement>('[aria-label="KP 调试信息"] button')!.click()
+    await flushPromises()
+    expect(modal.textContent).toContain('已离开车站')
+    expect(modal.textContent).not.toContain('查询失败')
+    modal.querySelector<HTMLButtonElement>('button[aria-label="关闭"]')!.click()
+    await flushPromises()
+    ws.recv(0, 'kp_debug_update')
+    await flushPromises()
+    expect(respond).toHaveBeenCalledTimes(2)
+    expect(document.body.textContent).not.toContain('已离开车站')
     wrapper.unmount()
   })
 

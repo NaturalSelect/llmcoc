@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { BookMarked, Clock, MapPin, MessageCircle, Sparkles, Users } from '@lucide/vue'
+import { BookMarked, Bug, Clock, MapPin, MessageCircle, Sparkles, Users } from '@lucide/vue'
 import { computed, ref, watch } from 'vue'
 import type { CharacterCard, Session, SessionPlayer } from '@/api/types'
 import SectionHeading from '@/components/base/SectionHeading.vue'
@@ -9,6 +9,7 @@ import { portraitSrc } from '@/components/character/characterLogic'
 import CompanionActions from '@/components/game/CompanionActions.vue'
 import CompanionBadge from '@/components/game/CompanionBadge.vue'
 import HandbookPanel from '@/components/game/HandbookPanel.vue'
+import KpDebugPanel from '@/components/game/KpDebugPanel.vue'
 import TableTalkPanel from '@/components/game/TableTalkPanel.vue'
 import { playerTurnSubmitState } from '@/game/banner'
 import { isCompanionPlayer } from '@/game/companion'
@@ -42,7 +43,7 @@ const emit = defineEmits<{
 
 const auth = useAuthStore()
 
-const activeTab = ref<'status' | 'handbook' | 'ooc'>('status')
+const activeTab = ref<'status' | 'handbook' | 'ooc' | 'debug'>('status')
 const chips = computed(() => hudChips(props.card))
 const hasLuck = computed(() => props.card?.stats?.luck !== undefined)
 const occupation = computed(() => (props.card as { occupation?: string } | null)?.occupation || '未知职业')
@@ -116,6 +117,18 @@ function playerPublicChips(p: SessionPlayer) {
         >
           {{ oocUnread > 99 ? '99+' : oocUnread }}
         </span>
+      </button>
+      <button
+        v-if="auth.isAdmin && session && session.status !== 'lobby'"
+        type="button"
+        class="inline-flex flex-1 items-center justify-center gap-1 border-b-2 px-1.5 py-2 text-xs font-medium transition"
+        :class="activeTab === 'debug' ? 'border-accent text-fg' : 'border-transparent text-fg-subtle hover:text-fg'"
+        aria-label="KP 调试"
+        :aria-pressed="activeTab === 'debug'"
+        @click="activeTab = 'debug'"
+      >
+        <Bug :size="14" :stroke-width="1.75" class="shrink-0" />
+        调试
       </button>
     </div>
 
@@ -210,6 +223,8 @@ function playerPublicChips(p: SessionPlayer) {
       :can-edit="canPostOoc"
       @refresh="emit('refreshHandbook')"
     />
+
+    <KpDebugPanel v-if="activeTab === 'debug' && auth.isAdmin && room" class="min-h-0 flex-1 overflow-y-auto p-4" :room="room" />
 
     <TableTalkPanel
       v-show="activeTab === 'ooc'"

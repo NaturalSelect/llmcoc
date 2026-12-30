@@ -500,6 +500,7 @@ func directorBatchDispatch(st directorDispatchState) toolBatchDispatch {
 			resultSlots[r.idx] = r.results
 		}
 
+		keeperStateChanged := false
 		outcomes := make([]toolOutcome, len(calls))
 		for i := range calls {
 			if decodeErr[i] != nil {
@@ -512,11 +513,15 @@ func directorBatchDispatch(st directorDispatchState) toolBatchDispatch {
 			}
 			outcomes[i] = toolOutcome{result: joinToolResults(resultSlots[i]), done: hasEnd}
 			// NOTE: 事件只在调度主 goroutine 里按调用下标汇总，顺序即调用顺序，没执行的调用不产生事件。
-			if st.events != nil {
-				for _, r := range resultSlots[i] {
+			for _, r := range resultSlots[i] {
+				keeperStateChanged = keeperStateChanged || r.keeperStateChanged
+				if st.events != nil {
 					*st.events = append(*st.events, r.Events...)
 				}
 			}
+		}
+		if keeperStateChanged && st.gctx.OnKeeperStateChange != nil {
+			st.gctx.OnKeeperStateChange()
 		}
 		return outcomes
 	}

@@ -42,6 +42,8 @@ func (hintAction) Execute(call ToolCall, actx ActionContext) []ToolResult {
 	case "", "scene":
 		column = "kp_hint"
 		next.KPHint = hint
+	case "plan":
+		notes.Plan = hint
 	case "adventure":
 		notes.Adventure = hint
 	case "shift":
@@ -76,13 +78,16 @@ func (hintAction) Execute(call ToolCall, actx ActionContext) []ToolResult {
 	}
 	session.KPHint = next.KPHint
 	session.KPContinuity = next.KPContinuity
-	return []ToolResult{{Action: ToolHint, Result: "主持短笺已更新。"}}
+	return []ToolResult{{Action: ToolHint, Result: "主持短笺已更新。", keeperStateChanged: true}}
 }
 
 func renderKeeperHint(session models.GameSession) string {
 	var sb strings.Builder
 	sb.WriteString(xmlEscape(truncateRunes(session.KPHint, kpHintMaxRunes)))
 	if notes := session.KPContinuity.Data; notes != nil {
+		if notes.Plan != "" {
+			sb.WriteString("\n<plan>" + xmlEscape(notes.Plan) + "</plan>")
+		}
 		if notes.Adventure != "" {
 			sb.WriteString("\n<adventure>" + xmlEscape(notes.Adventure) + "</adventure>")
 		}

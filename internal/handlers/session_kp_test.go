@@ -185,6 +185,28 @@ func TestKPTurn_Rejections(t *testing.T) {
 
 // ── floor: multi-round publishing ────────────────────────────────────────────
 
+func TestFloor_KPDebugUpdateIsAdminOnly(t *testing.T) {
+	initTestDB(t)
+	sid, host := seedPlayingSession(t)
+	hub := hubFor(sid)
+	admin, _, _ := hub.SubscribeFor(0, 9, true)
+	player, _, _ := hub.SubscribeFor(0, host, false)
+	defer hub.Unsubscribe(admin)
+	defer hub.Unsubscribe(player)
+	h := NewSessionHandlers(&fakeRunner{run: func(_ context.Context, g agent.GameContext) (agent.RunOutput, error) {
+		g.OnKeeperStateChange()
+		return agent.RunOutput{}, nil
+	}})
+	before := hub.Seq()
+	h.runOneFloor(t.Context(), &activeFloor{sessionID: sid}, kpSegment{})
+	if len(player.ch) != 0 || len(admin.ch) != 1 || hub.Seq() != before {
+		t.Fatal("调试更新只应通知管理员，不能占用房间消息序号")
+	}
+	if ev := <-admin.ch; ev.Type != "kp_debug_update" || ev.Seq != 0 || ev.Data != nil {
+		t.Fatalf("只允许发送不带短笺的临时通知：%+v", ev)
+	}
+}
+
 func TestFloor_PublishesToolEventsAfterPublicReply(t *testing.T) {
 	initTestDB(t)
 	sessionID, user1ID, _ := seedTwoPlayerSession(t, "爱丽丝", "鲍勃")

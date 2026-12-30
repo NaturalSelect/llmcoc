@@ -175,6 +175,21 @@ export interface SessionContext {
   agents: SessionContextAgent[]
 }
 
+export interface KpDebugSnapshot {
+  kp_hint: string
+  kp_continuity: {
+    plan?: string
+    adventure?: string
+    shift?: string
+    threads?: Record<string, string>
+  } | null
+  progression: {
+    flags: Record<string, boolean> | null
+    revealed: Record<string, boolean> | null
+    visited: Record<string, string> | null
+  } | null
+}
+
 export interface WriterDirection {
   id: number
   call_id: string
