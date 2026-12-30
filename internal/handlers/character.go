@@ -89,59 +89,55 @@ func ListCharacters(c *gin.Context) {
 }
 
 func hotFixChar(card *models.CharacterCard) {
-	needUpdate := false
-	if card.Skills.Data == nil {
+	if updates := repairCharacter(card); len(updates) > 0 {
+		models.DB.Model(card).Updates(updates)
+	}
+}
+
+// NOTE: 读卡后可能已有新的仓库存取，只回写实际修正的列，不能用旧快照覆盖物品栏。
+func repairCharacter(card *models.CharacterCard) map[string]any {
+	updates := make(map[string]any)
+	if card.Race == "" {
+		card.Race = "人类"
+		updates["race"] = card.Race
+	}
+	if name := strings.TrimSpace(card.Name); name != card.Name {
+		card.Name = name
+		updates["name"] = name
+	}
+	age := min(max(card.Age, game.MinManualCharacterAge), game.MaxManualCharacterAge)
+	if age != card.Age {
+		card.Age = age
+		updates["age"] = age
+	}
+	before := card.Stats.Data
+	game.ApplyDerivedStats(&card.Stats.Data, card.Age, card.CthulhuMythosSkill, card.Race == "人类", false)
+	if before != card.Stats.Data {
+		updates["stats"] = card.Stats
+	}
+
+	skillsChanged := card.Skills.Data == nil
+	if skillsChanged {
 		card.Skills.Data = map[string]int{}
-		needUpdate = true
 	}
 	for skill := range card.Skills.Data {
 		if !game.IsValidSkill(skill) {
 			delete(card.Skills.Data, skill)
-			needUpdate = true
+			skillsChanged = true
 		}
-	}
-	if card.Race == "" {
-		card.Race = "人类"
-		needUpdate = true
-	}
-	before := card.Stats.Data
-	game.ApplyDerivedStats(&card.Stats.Data, card.Age, card.CthulhuMythosSkill, card.Race == "" || card.Race == "人类", false)
-	if before.MaxHP != card.Stats.Data.MaxHP || before.MaxMP != card.Stats.Data.MaxMP || before.MaxSAN != card.Stats.Data.MaxSAN ||
-		before.MOV != card.Stats.Data.MOV || before.Build != card.Stats.Data.Build || before.DB != card.Stats.Data.DB ||
-		before.HP != card.Stats.Data.HP || before.MP != card.Stats.Data.MP || before.SAN != card.Stats.Data.SAN {
-		needUpdate = true
-	}
-	trimed := strings.TrimSpace(card.Name)
-	if trimed != card.Name {
-		card.Name = trimed
-		needUpdate = true
-	}
-	if card.Age < 15 {
-		card.Age = 15
-		needUpdate = true
-	}
-	if card.Age > 90 {
-		card.Age = 90
-		needUpdate = true
-	}
-	before = card.Stats.Data
-	game.ApplyDerivedStats(&card.Stats.Data, card.Age, card.CthulhuMythosSkill, card.Race == "" || card.Race == "人类", false)
-	if before.MaxHP != card.Stats.Data.MaxHP || before.MaxMP != card.Stats.Data.MaxMP || before.MaxSAN != card.Stats.Data.MaxSAN ||
-		before.MOV != card.Stats.Data.MOV || before.Build != card.Stats.Data.Build || before.DB != card.Stats.Data.DB ||
-		before.HP != card.Stats.Data.HP || before.MP != card.Stats.Data.MP || before.SAN != card.Stats.Data.SAN {
-		needUpdate = true
 	}
 	if card.Skills.Data["母语"] != card.Stats.Data.EDU {
 		card.Skills.Data["母语"] = card.Stats.Data.EDU
-		needUpdate = true
+		skillsChanged = true
 	}
 	if card.Skills.Data["闪避"] != card.Stats.Data.DEX/2 {
 		card.Skills.Data["闪避"] = card.Stats.Data.DEX / 2
-		needUpdate = true
+		skillsChanged = true
 	}
-	if needUpdate {
-		models.DB.Save(card)
+	if skillsChanged {
+		updates["skills"] = card.Skills
 	}
+	return updates
 }
 
 func GetCharacter(c *gin.Context) {

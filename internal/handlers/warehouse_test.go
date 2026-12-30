@@ -556,6 +556,32 @@ func TestListCharacters_InSessionFlag(t *testing.T) {
 	}
 }
 
+func TestHotFixChar_PreservesNewerInventory(t *testing.T) {
+	initTestDB(t)
+	uid := seedUser(t, "keeper", "user", 0, 3)
+	cardID := seedCard(t, uid, " 甲 ")
+	setCardInventory(t, cardID, []models.Item{stack("手电", "", 8)})
+	var stale models.CharacterCard
+	if err := models.DB.First(&stale, cardID).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	// NOTE: 模拟下一笔取出先提交，上一笔请求才用旧快照修正人物卡。
+	setCardInventory(t, cardID, []models.Item{stack("手电", "", 10)})
+	hotFixChar(&stale)
+
+	var saved models.CharacterCard
+	if err := models.DB.First(&saved, cardID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if saved.Name != "甲" {
+		t.Errorf("人物卡姓名未修正：%q", saved.Name)
+	}
+	if got := fmt.Sprint(sortedItemLabels(saved.Inventory.Data)); got != "[手电 x10]" {
+		t.Errorf("修正人物卡覆盖了后一次取出的物品：%s", got)
+	}
+}
+
 // NOTE: 仓库的存入、取出、丢弃都要在事务里锁行重读并只写 warehouse 列，并发的物品转移和金币变动不能互相覆盖。
 func TestPG_Warehouse_ConcurrentTransfersKeepEveryItemAndCoin(t *testing.T) {
 	initPGTestDB(t)

@@ -48,6 +48,12 @@ func loadOwnedUnlockedCard(c *gin.Context, tx *gorm.DB, userID, cardID uint) (mo
 	return card, true
 }
 
+func saveWarehouseCard(tx *gorm.DB, card *models.CharacterCard) error {
+	updates := repairCharacter(card)
+	updates["inventory"] = card.Inventory
+	return tx.Model(card).Updates(updates).Error
+}
+
 // GetWarehouse 返回当前用户的账号级仓库物品列表。
 func GetWarehouse(c *gin.Context) {
 	userID := c.GetUint("user_id")
@@ -116,7 +122,7 @@ func DepositToWarehouse(c *gin.Context) {
 	taken.Equipped = false
 	user.Warehouse = models.JSONField[[]models.Item]{Data: models.AddItem(user.Warehouse.Data, taken)}
 
-	if err := tx.Save(&card).Error; err != nil {
+	if err := saveWarehouseCard(tx, &card); err != nil {
 		tx.Rollback()
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "更新人物卡物品栏失败"})
 		return
@@ -131,7 +137,6 @@ func DepositToWarehouse(c *gin.Context) {
 		return
 	}
 
-	hotFixChar(&card)
 	c.JSON(http.StatusOK, gin.H{
 		"message":        "已存入仓库",
 		"warehouse":      user.Warehouse.Data,
@@ -186,7 +191,7 @@ func WithdrawFromWarehouse(c *gin.Context) {
 	user.Warehouse = models.JSONField[[]models.Item]{Data: newWarehouse}
 	card.Inventory = models.JSONField[[]models.Item]{Data: models.AddItem(card.Inventory.Data, taken)}
 
-	if err := tx.Save(&card).Error; err != nil {
+	if err := saveWarehouseCard(tx, &card); err != nil {
 		tx.Rollback()
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "更新人物卡物品栏失败"})
 		return
@@ -201,7 +206,6 @@ func WithdrawFromWarehouse(c *gin.Context) {
 		return
 	}
 
-	hotFixChar(&card)
 	c.JSON(http.StatusOK, gin.H{
 		"message":        "已取出到人物卡",
 		"warehouse":      user.Warehouse.Data,
