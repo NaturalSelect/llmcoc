@@ -9,6 +9,24 @@ import (
 	"github.com/llmcoc/server/internal/services/llm"
 )
 
+func TestRegenerateTraits_ExcludesBackstory(t *testing.T) {
+	initSiteSettingTestDB(t)
+	card := &models.CharacterCard{Backstory: "她曾在海边的灯塔值夜。"}
+	guidance := "遇事沉着\n说话简短"
+	p := &sequentialFakeProvider{jsonResponses: []string{`{"traits":"她遇事沉着，说话简短。"}`}}
+	if _, err := regenerateTraitsWith(t.Context(), newChoreTestHandle(p), card, guidance); err != nil {
+		t.Fatal(err)
+	}
+	for _, msg := range p.recordedMessages[0] {
+		if strings.Contains(msg.Content, card.Backstory) || strings.Contains(msg.Content, "背景故事") {
+			t.Fatalf("重造性格不应传入或要求参考个人经历：%s", msg.Content)
+		}
+	}
+	if !strings.Contains(p.recordedMessages[0][1].Content, guidance) {
+		t.Fatal("重造性格应保留完整的玩家指导语")
+	}
+}
+
 func TestCharacterTextLimits_Generation(t *testing.T) {
 	initSiteSettingTestDB(t)
 	if err := models.SetSiteSetting(models.CharacterAppearanceMaxCharsKey, "3"); err != nil {

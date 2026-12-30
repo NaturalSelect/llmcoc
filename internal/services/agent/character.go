@@ -286,10 +286,6 @@ func regenerateTraitsWith(ctx context.Context, handle agentHandle, card *models.
 	if gender == "" {
 		gender = "(未指定)"
 	}
-	backstory := card.Backstory
-	if backstory == "" {
-		backstory = "(无)"
-	}
 
 	guidanceLine := ""
 	if guidance = strings.TrimSpace(guidance); guidance != "" {
@@ -303,13 +299,12 @@ func regenerateTraitsWith(ctx context.Context, handle agentHandle, card *models.
 - 姓名:%s
 - 职业:%s
 - 性别:%s
-- 背景故事:%s
 %s
-要求：%s结合背景故事，写出与之前不同的特征。
+要求：%s写出与之前不同的特征。
 
 请返回如下JSON格式：
 {"traits": "她很守时。"}`,
-		name, occupation, gender, backstory, guidanceLine, traitsRule(limits.Traits),
+		name, occupation, gender, guidanceLine, traitsRule(limits.Traits),
 	)
 
 	msgs := []llm.ChatMessage{
