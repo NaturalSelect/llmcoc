@@ -554,8 +554,8 @@ defineExpose({ viewCard })
 </script>
 
 <template>
-  <div class="flex min-h-0 flex-1 overflow-hidden bg-bg">
-    <div class="mx-auto flex min-h-0 w-full max-w-7xl">
+  <div class="flex min-h-0 flex-1 overflow-hidden">
+    <div class="mx-auto flex min-h-0 w-full max-w-7xl" :class="novelMode ? 'bg-bg' : 'bg-bg/80'">
       <section class="flex min-h-0 min-w-0 flex-1 flex-col">
         <GameHeader
           v-if="session"
@@ -619,7 +619,7 @@ defineExpose({ viewCard })
           </div>
         </div>
 
-        <footer v-if="room" class="shrink-0 border-t border-line bg-surface pb-[env(safe-area-inset-bottom)]">
+        <footer v-if="room" class="shrink-0 border-t border-line bg-surface/95 pb-[env(safe-area-inset-bottom)]">
           <div class="relative mx-auto w-full max-w-3xl px-3 sm:px-5">
             <button
               v-if="!stickToBottom"

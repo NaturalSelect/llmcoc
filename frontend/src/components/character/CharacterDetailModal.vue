@@ -292,7 +292,7 @@ const relationEntries = computed<Entry[]>(() =>
 <template>
   <BaseModal :open="open" :title="current?.name ?? ''" max-width="max-w-2xl" @close="onClose">
     <template v-if="current" :key="current.id">
-      <p class="mb-5 text-sm text-fg-muted">{{ detailSubtitle(current) }}</p>
+      <p class="dossier-heading -mx-5 -mt-5 mb-5 px-5 py-4 text-sm break-words text-fg">{{ detailSubtitle(current) }}</p>
 
       <CharacterVitals :card="current" />
 

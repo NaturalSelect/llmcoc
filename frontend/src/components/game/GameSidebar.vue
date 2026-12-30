@@ -135,10 +135,10 @@ function playerPublicChips(p: SessionPlayer) {
     <div v-show="activeTab === 'status'" class="min-h-0 flex-1 space-y-8 overflow-y-auto p-5">
       <section v-if="card || time" class="space-y-4">
         <template v-if="card">
-          <div class="flex min-w-0 items-center gap-3">
-            <img v-if="portrait" :src="portrait" alt="" class="h-20 w-14 shrink-0 rounded-lg bg-surface-2 object-cover object-top" />
+          <div class="dossier-heading -mx-5 -mt-5 flex min-w-0 items-center gap-3 p-5">
+            <img v-if="portrait" :src="portrait" alt="" class="h-20 w-14 shrink-0 rounded-lg border border-accent/60 bg-surface-2 object-cover object-top" />
             <div class="min-w-0 flex-1">
-              <p class="truncate text-base font-semibold text-fg">{{ card.name || '调查员' }}</p>
+              <p class="truncate font-prose text-lg font-bold text-fg">{{ card.name || '调查员' }}</p>
               <p class="mt-0.5 truncate text-sm text-fg-subtle">{{ occupation }}</p>
             </div>
           </div>

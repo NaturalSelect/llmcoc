@@ -43,30 +43,30 @@ async function logout() {
 </script>
 
 <template>
-  <div v-if="showShell" class="flex h-dvh flex-col overflow-hidden bg-bg text-fg">
+  <div v-if="showShell" class="night-sky flex h-dvh flex-col overflow-hidden text-fg">
     <nav
-      class="z-40 h-14 shrink-0 items-center justify-between gap-2 border-b border-line bg-surface/80 px-3 backdrop-blur sm:px-4"
+      class="z-40 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-line bg-surface/95 px-3 py-2 shadow-panel sm:px-4 lg:h-14 lg:flex-nowrap"
       :class="route.name === 'game' ? 'hidden lg:flex' : 'flex'"
     >
-      <div class="nav-scroll flex min-w-0 flex-1 items-center gap-1">
-        <RouterLink to="/" class="mr-2 flex shrink-0 items-center gap-2 font-semibold tracking-wide text-fg">
-          <img src="/icon.svg" alt="" class="size-7" />
-          <span class="sr-only sm:not-sr-only">LLM-COC</span>
-        </RouterLink>
+      <RouterLink to="/" class="flex min-w-0 items-center gap-2 font-display font-bold tracking-wider text-accent-strong sm:text-lg lg:mr-1">
+        <img src="/icon.svg" alt="" class="size-8 shrink-0" />
+        <span class="truncate">LLM-COC</span>
+      </RouterLink>
+      <div class="nav-scroll order-last flex min-w-0 basis-full items-center gap-1 lg:order-none lg:flex-1">
         <RouterLink
           v-for="l in links"
           :key="l.to"
           :to="l.to"
           :data-active="l.active ? 'true' : undefined"
-          class="flex h-9 shrink-0 items-center gap-1.5 rounded-lg px-3 text-sm transition"
-          :class="l.active ? 'bg-surface-3 font-medium text-fg' : 'text-fg-muted hover:bg-surface-2 hover:text-fg'"
+          class="flex h-11 flex-1 flex-col items-center justify-center gap-1 rounded-lg text-xs whitespace-nowrap transition sm:h-9 sm:flex-row sm:gap-1.5 sm:text-sm lg:flex-none lg:px-3"
+          :class="l.active ? 'bg-accent/12 font-medium text-accent-strong ring-1 ring-accent/25 ring-inset' : 'text-fg-muted hover:bg-surface-2 hover:text-fg'"
         >
           <component :is="l.icon" :size="16" :stroke-width="1.75" />
           {{ l.label }}
         </RouterLink>
       </div>
       <div class="flex shrink-0 items-center gap-2 text-sm sm:gap-3">
-        <span class="flex items-center gap-1.5 whitespace-nowrap rounded-full bg-surface-2 px-2.5 py-1 text-fg-muted">
+        <span class="flex items-center gap-1.5 whitespace-nowrap rounded-full border border-accent/20 bg-accent/5 px-2.5 py-1 text-fg-muted">
           <Coins :size="14" :stroke-width="1.75" class="text-accent" />
           <b class="font-semibold tabular-nums text-accent">{{ auth.user?.coins ?? 0 }}</b>
         </span>
@@ -74,7 +74,7 @@ async function logout() {
           人物卡 <b class="font-medium tabular-nums text-fg">{{ chars.characters.length }}</b>/{{ auth.user?.card_slots ?? 3 }}
           <template v-if="inSessionCount > 0">（{{ inSessionCount }} 张游戏中）</template>
         </span>
-        <span class="hidden text-fg md:inline">{{ auth.user?.username }}</span>
+        <span class="hidden max-w-28 truncate text-fg md:inline" :title="auth.user?.username">{{ auth.user?.username }}</span>
         <button
           type="button"
           class="flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-fg-muted transition hover:bg-surface-2 hover:text-fg"

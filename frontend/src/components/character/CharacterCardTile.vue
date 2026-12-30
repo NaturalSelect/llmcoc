@@ -25,13 +25,13 @@ const avatar = computed(() => portraitSrc(props.card) || props.card.avatar_url)
 
 <template>
   <PaperCard hover tag="article" class="focus-within:border-accent/60">
-    <div class="flex items-start gap-3">
-      <img v-if="avatar" :src="avatar" alt="" class="h-11 w-11 shrink-0 rounded-full bg-surface-3 object-cover object-top" />
-      <div v-else class="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-accent/15 text-base font-semibold text-accent" aria-hidden="true">
-        {{ initial }}
+    <div class="dossier-heading -mx-4 -mt-4 flex items-center gap-3 rounded-t-2xl p-4">
+      <div class="grid size-14 shrink-0 place-items-center overflow-hidden rounded-full border border-accent/60 bg-surface font-prose text-xl font-bold text-accent-strong ring-2 ring-accent/10" aria-hidden="true">
+        <img v-if="avatar" :src="avatar" alt="" class="size-full object-cover object-top" />
+        <template v-else>{{ initial }}</template>
       </div>
       <div class="min-w-0 flex-1">
-        <h3 class="truncate text-sm font-semibold text-fg">
+        <h3 class="truncate font-prose text-lg font-bold text-fg">
           <!-- NOTE: 标题按钮的伪元素铺满整张卡，整卡可点；删除按钮 z-10 压在上面，避免按钮嵌套按钮 -->
           <button type="button" class="max-w-full truncate text-left after:absolute after:inset-0" @click="emit('open', card)">{{ card.name }}</button>
         </h3>
@@ -39,7 +39,7 @@ const avatar = computed(() => portraitSrc(props.card) || props.card.avatar_url)
       </div>
       <button
         type="button"
-        class="relative z-10 shrink-0 rounded-lg p-2 text-fg-subtle transition hover:bg-danger/15 hover:text-danger"
+        class="relative z-10 shrink-0 rounded-full bg-surface/85 p-2 text-fg-muted transition hover:bg-surface hover:text-danger"
         :aria-label="`删除人物卡 ${card.name}`"
         @click="emit('delete', card)"
       >

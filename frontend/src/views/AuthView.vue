@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Sparkle } from '@lucide/vue'
 import { reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import BaseButton from '@/components/base/BaseButton.vue'
@@ -35,24 +36,27 @@ auth.loadPublicSettings()
 </script>
 
 <template>
-  <div class="relative flex min-h-dvh items-center justify-center overflow-hidden bg-bg px-4">
-    <div class="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_50%_0%,rgb(217_165_74/0.12),transparent_60%)]" aria-hidden="true" />
-    <PaperCard padding="lg" class="relative w-full max-w-sm">
-      <header class="mb-6 text-center">
-        <img src="/icon.svg" alt="" class="mx-auto mb-3 size-11" />
-        <h1 class="text-xl font-semibold tracking-wide text-fg">LLM-COC</h1>
-        <p class="mt-1.5 text-sm text-fg-muted">克苏鲁神话 TRPG · AI 主持系统</p>
+  <div class="night-sky welcome flex min-h-dvh items-center justify-center px-4 pt-24 pb-16 sm:pb-10">
+    <PaperCard padding="none" class="welcome-card w-full max-w-sm px-6 pb-8 sm:px-8">
+      <header class="relative mb-6 text-center">
+        <div class="-mt-16 mb-4 flex items-center justify-center gap-4 text-accent-strong">
+          <Sparkle :size="17" fill="currentColor" aria-hidden="true" />
+          <img src="@/assets/erica.webp" alt="守秘人 Erica" class="size-32 rounded-full border border-accent bg-surface p-1 ring-4 ring-accent/15" />
+          <Sparkle :size="17" fill="currentColor" aria-hidden="true" />
+        </div>
+        <h1 class="font-display text-3xl font-bold tracking-widest text-accent-strong">LLM-COC</h1>
+        <p class="mt-2 text-sm tracking-wide text-fg-muted">克苏鲁神话 TRPG · AI 主持系统</p>
       </header>
 
-      <div class="mb-5 grid grid-cols-2 gap-1 rounded-lg bg-surface-2 p-1" role="tablist">
+      <div class="mb-5 grid grid-cols-2 gap-1 rounded-xl bg-bg/75 p-1" role="tablist">
         <button
           v-for="t in [{ key: 'login', label: '登 录' }, { key: 'register', label: '注 册' }] as const"
           :key="t.key"
           type="button"
           role="tab"
           :aria-selected="tab === t.key"
-          class="rounded-md py-1.5 text-sm font-medium transition"
-          :class="tab === t.key ? 'bg-surface-3 text-fg' : 'text-fg-subtle hover:text-fg-muted'"
+          class="rounded-lg py-2 text-sm font-medium transition"
+          :class="tab === t.key ? 'bg-surface-3 text-accent-strong' : 'text-fg-muted hover:text-fg'"
           @click="((tab = t.key), (error = ''))"
         >
           {{ t.label }}
@@ -70,7 +74,7 @@ auth.loadPublicSettings()
           <BaseInput v-model="regForm.password" type="password" placeholder="密码（至少6位）" autocomplete="new-password" />
           <BaseInput v-if="auth.publicSettings.requireInviteCode" v-model="regForm.invite_code" placeholder="邀请码" />
         </template>
-        <BaseButton type="submit" class="mt-1 w-full" :loading="loading">
+        <BaseButton type="submit" class="mt-2 w-full tracking-wide" :loading="loading">
           {{ loading ? (tab === 'login' ? '验证中…' : '注册中…') : tab === 'login' ? '进入克苏鲁世界' : '创建账号' }}
         </BaseButton>
       </form>
@@ -81,3 +85,13 @@ auth.loadPublicSettings()
     </PaperCard>
   </div>
 </template>
+
+<style scoped>
+.welcome-card {
+  border-color: color-mix(in srgb, var(--color-accent) 60%, var(--color-line));
+  background-image: radial-gradient(ellipse at top, var(--color-surface-3), transparent 70%);
+  box-shadow: 0 20px 80px rgb(12 5 27 / 0.6);
+  outline: 1px solid color-mix(in srgb, var(--color-accent) 18%, transparent);
+  outline-offset: -7px;
+}
+</style>

@@ -145,10 +145,10 @@ onMounted(() => {
 
     <div class="grid grid-cols-1 gap-6 lg:grid-cols-3">
       <section class="space-y-6 lg:col-span-2" aria-label="我的调查员">
-        <div v-if="showSkeleton" class="grid grid-cols-1 gap-3 md:grid-cols-2" aria-busy="true">
+        <div v-if="showSkeleton" class="grid grid-cols-1 gap-4 md:grid-cols-2" aria-busy="true">
           <PaperCard v-for="i in 4" :key="i">
             <div class="mb-4 flex items-center gap-3">
-              <Skeleton class="h-11 w-11 rounded-full" />
+              <Skeleton class="size-14 rounded-full" />
               <Skeleton class="h-4 w-1/2" />
             </div>
             <div class="mb-3 grid grid-cols-4 gap-2">
@@ -164,7 +164,7 @@ onMounted(() => {
 
         <EmptyState v-if="showEmpty">还没有调查员档案，创建第一张人物卡开始冒险！</EmptyState>
 
-        <div v-if="cards.length > 0" class="grid grid-cols-1 gap-3 md:grid-cols-2">
+        <div v-if="cards.length > 0" class="grid grid-cols-1 gap-4 md:grid-cols-2">
           <CharacterCardTile v-for="c in cards" :key="c.id" :card="c" @open="openDetail" @delete="deleteCard" />
         </div>
 
@@ -173,7 +173,7 @@ onMounted(() => {
             <Skull :size="16" :stroke-width="1.75" class="text-fg-subtle" />
             已阵亡的调查员
           </SectionHeading>
-          <div class="grid grid-cols-1 gap-3 md:grid-cols-2">
+          <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
             <DeadCharacterCard
               v-for="c in deadCards"
               :key="c.id"

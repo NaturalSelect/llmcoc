@@ -9,7 +9,6 @@ import {
   Coins,
   Dices,
   EyeOff,
-  Feather,
   Footprints,
   Hand,
   HeartPulse,
@@ -178,8 +177,8 @@ const EVENT_TONES: Record<EventTone, string> = {
     >
       <span
         v-if="!novelMode"
-        class="grid size-8 shrink-0 place-items-center overflow-hidden rounded-full text-sm font-semibold sm:size-9"
-        :class="mine ? 'bg-accent/20 text-accent-strong' : 'bg-info/15 text-info'"
+        class="grid size-8 shrink-0 place-items-center overflow-hidden rounded-full text-sm font-semibold ring-1 ring-line-strong sm:size-10"
+        :class="mine ? 'bg-surface-3 text-san' : 'bg-info/15 text-info'"
         aria-hidden="true"
       >
         <img v-if="portrait" :src="portrait" alt="" loading="lazy" class="size-full object-cover object-top" />
@@ -195,13 +194,13 @@ const EVENT_TONES: Record<EventTone, string> = {
         </div>
         <p
           class="w-fit max-w-full leading-relaxed whitespace-pre-wrap text-fg"
-          :class="novelMode ? 'font-prose text-prose' : ['rounded-2xl px-3.5 py-2.5', mine ? 'ml-auto rounded-tr-md bg-accent/20' : 'rounded-tl-md bg-surface-2']"
+          :class="novelMode ? 'font-prose text-prose' : ['rounded-2xl px-3.5 py-2.5 shadow-panel', mine ? 'ml-auto rounded-tr-md bg-surface-3 ring-1 ring-san/30' : 'rounded-tl-md bg-surface-2']"
         >{{ msg.content }}</p>
       </div>
     </div>
 
     <ul v-else-if="kind === 'event'" class="mx-auto flex max-w-full flex-wrap justify-center gap-1.5 text-xs text-fg-muted" aria-label="KP 结算">
-      <li v-for="(ev, idx) in events" :key="idx" class="flex max-w-full flex-wrap items-center justify-center gap-x-1.5 gap-y-0.5 rounded-xl bg-surface px-2.5 py-1">
+      <li v-for="(ev, idx) in events" :key="idx" class="flex max-w-full flex-wrap items-center justify-center gap-x-1.5 gap-y-0.5 rounded-full border border-line bg-surface px-2.5 py-1">
         <component :is="EVENT_ICONS[ev.icon]" :size="16" :stroke-width="1.75" class="shrink-0" :class="EVENT_TONES[ev.tone]" />
         <span :class="ev.tone === 'danger' ? 'text-danger' : ''">{{ ev.text }}</span>
         <b v-if="ev.value" class="font-semibold tabular-nums" :class="ev.tone === 'plain' ? 'text-accent' : EVENT_TONES[ev.tone]">{{ ev.value }}</b>
@@ -210,17 +209,15 @@ const EVENT_TONES: Record<EventTone, string> = {
     </ul>
 
     <div v-else :class="keeperBubble ? 'relative max-w-[96%] pl-10 sm:max-w-[90%] sm:pl-12' : 'py-1'">
-      <span
-        v-if="keeperBubble"
-        class="absolute top-0 left-0 grid size-8 place-items-center rounded-full sm:size-9"
-        :class="isPrivate ? 'bg-info/15 text-info' : 'bg-accent text-accent-fg'"
-        aria-hidden="true"
-      >
-        <Lock v-if="isPrivate" :size="16" />
-        <Feather v-else :size="18" />
+      <span v-if="keeperBubble && isPrivate" class="absolute top-0 left-0 grid size-8 place-items-center rounded-full bg-info/15 text-info sm:size-10" aria-hidden="true">
+        <Lock :size="16" />
       </span>
       <div class="mb-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-fg-subtle">
-        <span v-if="dialogue" class="text-sm font-semibold" :class="isPrivate ? 'text-info' : 'text-accent'">KP</span>
+        <template v-if="!novelMode && !isPrivate && (dialogue || kind === 'writer')">
+          <img src="@/assets/erica.webp" alt="" class="rounded-full ring-1 ring-accent/70" :class="keeperBubble ? 'absolute top-0 left-0 size-8 sm:size-10' : 'size-7'" />
+          <span class="text-sm font-semibold text-accent-strong">Erica</span>
+        </template>
+        <span v-if="dialogue" :class="isPrivate ? 'text-info' : 'text-accent'">KP</span>
         <span
           v-if="isPrivate || !dialogue || (kind === 'ask' && !soloChat)"
           class="inline-flex items-center gap-1 font-medium"
@@ -350,7 +347,7 @@ const EVENT_TONES: Record<EventTone, string> = {
 
       <div
         v-else-if="dialogue"
-        :class="novelMode ? 'font-prose' : ['w-fit max-w-full rounded-2xl rounded-tl-md px-3.5 py-2.5', isPrivate ? 'border border-info/40 bg-info/10' : 'bg-surface-2']"
+        :class="novelMode ? 'font-prose' : ['w-fit max-w-full rounded-2xl rounded-tl-md px-3.5 py-2.5 shadow-panel', isPrivate ? 'border border-info/40 bg-info/10' : 'bg-surface-2 ring-1 ring-line']"
       >
         <!-- NOTE: 旁白同样是 AI 生成的不可信文字，和 writer 正文走同一个 renderProse，没有配图，所以不传 illustrations -->
         <div class="narration-md text-base leading-relaxed text-fg" v-html="renderProse(msg.content)" />

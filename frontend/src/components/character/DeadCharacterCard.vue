@@ -12,12 +12,12 @@ const emit = defineEmits<{ open: [card: CharacterCardFull]; delete: [card: Chara
 
 <template>
   <PaperCard tag="article">
-    <div class="flex items-start gap-3">
-      <div class="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-surface-3 text-fg-subtle" aria-hidden="true">
-        <Skull :size="16" :stroke-width="1.75" />
+    <div class="dossier-heading -mx-4 -mt-4 flex items-center gap-3 rounded-t-2xl p-4">
+      <div class="grid size-14 shrink-0 place-items-center rounded-full border border-line-strong bg-surface text-fg-muted" aria-hidden="true">
+        <Skull :size="22" :stroke-width="1.75" />
       </div>
       <div class="min-w-0 flex-1">
-        <h3 class="truncate text-sm font-semibold">
+        <h3 class="truncate font-prose text-lg font-bold">
           <button type="button" class="max-w-full truncate text-left text-fg-muted transition hover:text-fg" @click="emit('open', card)">{{ card.name }}</button>
         </h3>
         <p class="mt-0.5 truncate text-xs text-fg-subtle">{{ deadSubtitle(card) }}</p>

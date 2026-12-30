@@ -11,8 +11,8 @@ const model = defineModel<string>({ required: true })
       type="button"
       role="tab"
       :aria-selected="model === t.key"
-      class="shrink-0 border-b-2 px-3.5 py-2.5 text-sm font-medium transition"
-      :class="model === t.key ? 'border-accent text-fg' : 'border-transparent text-fg-subtle hover:text-fg-muted'"
+      class="shrink-0 rounded-t-lg border-b-2 px-3.5 py-2.5 text-sm font-medium transition"
+      :class="model === t.key ? 'border-accent bg-accent/10 text-accent-strong' : 'border-transparent text-fg-muted hover:bg-surface-2 hover:text-fg'"
       @click="model = t.key"
     >
       {{ t.label }}

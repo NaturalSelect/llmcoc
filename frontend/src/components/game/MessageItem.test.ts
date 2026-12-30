@@ -7,6 +7,7 @@ import { createMemoryHistory } from 'vue-router'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { reactive } from 'vue'
 import type { ClassifierLog } from '@/api/classifierTypes'
+import ericaAvatar from '@/assets/erica.webp'
 import { createAppRouter } from '@/router'
 import { newRoom } from '@/game/roomState'
 import type { Room, RoomMessage } from '@/game/roomState'
@@ -85,6 +86,24 @@ async function mountItem({ admin = true, logs, msg = playerMsg() }: MountOptions
 
 type Wrapper = Awaited<ReturnType<typeof mountItem>>
 const chips = (w: Wrapper) => w.findAll('[data-testid="classifier-chip"]')
+
+describe('守秘人头像', () => {
+  test.each(['kp', 'ask', 'writer'])('公开的 %s 消息显示 Erica，小说模式不显示头像', async (kind) => {
+    const w = await mountItem({ admin: false, msg: { id: 1, role: 'assistant', kind, status: 'done', content: '门开了。' } })
+    expect(w.get('img').attributes('src')).toBe(ericaAvatar)
+    expect(w.text()).toContain('Erica')
+    await w.setProps({ novelMode: true })
+    expect(w.find('img').exists()).toBe(false)
+    expect(w.text()).not.toContain('Erica')
+    expect(w.text()).toContain('门开了。')
+  })
+
+  test('密讯保留私密标识，不显示公开头像', async () => {
+    const w = await mountItem({ msg: { id: 1, role: 'assistant', kind: 'kp', status: 'done', content: '脚步声。', meta: { private: true } } })
+    expect(w.find('img').exists()).toBe(false)
+    expect(w.text()).toContain('密讯')
+  })
+})
 
 describe('MessageItem 内嵌分类器（管理员）', () => {
   test('玩家气泡下方（同一个 article 里）一排 chip，写明种类、判定和分数/阈值', async () => {

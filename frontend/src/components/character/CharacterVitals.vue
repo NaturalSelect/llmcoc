@@ -32,9 +32,9 @@ function madnessText(state: string | undefined): string {
 
 <template>
   <div class="mb-4 grid grid-cols-3 gap-2">
-    <div v-for="v in VITALS" :key="v.cur" class="rounded-lg bg-surface-2 px-3 py-2 text-center">
+    <div v-for="v in VITALS" :key="v.cur" class="rounded-lg bg-surface-2 px-1 py-2 text-center sm:px-3">
       <div class="text-xs text-fg-subtle">{{ v.label }}</div>
-      <div class="text-xl font-semibold tabular-nums" :class="v.tone">{{ (card.stats?.[v.cur] ?? 0) + ' / ' + (card.stats?.[v.max] ?? 0) }}</div>
+      <div class="text-base font-semibold tabular-nums sm:text-xl" :class="v.tone">{{ (card.stats?.[v.cur] ?? 0) + ' / ' + (card.stats?.[v.max] ?? 0) }}</div>
     </div>
   </div>
 

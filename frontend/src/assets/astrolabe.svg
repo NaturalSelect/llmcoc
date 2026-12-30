@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 206 100" fill="none" stroke="#ffc68b" stroke-width=".8">
+  <g transform="translate(125 52)">
+    <g opacity=".55">
+      <circle r="58"/><circle r="54" stroke-dasharray=".9 4.75" stroke-width="4"/>
+      <circle r="48"/><circle r="32" stroke-dasharray="2 3"/>
+      <path d="M0-47 41 24h-82ZM0 47 41-24h-82Z"/>
+      <ellipse rx="81" ry="17" transform="rotate(-25)"/>
+    </g>
+    <circle r="25"/>
+    <path d="M-23 0Q0-24 23 0-1 25-23 0Z"/>
+    <path fill="#ffc68b" stroke="none" fill-rule="evenodd" d="M-11 0a11 11 0 1 0 22 0 11 11 0 1 0-22 0M0-9Q1-1 6 0 1 1 0 9-1 1-6 0-1-1 0-9"/>
+    <path id="gem" fill="#ffc68b" d="m-48-6 3 6-3 6-3-6Z"/>
+    <use href="#gem" transform="rotate(180)"/>
+    <path fill="#ffc68b" d="M-76 3q2 10 7 11-6 2-7 11-1-9-7-11 5-1 7-11M54 21q1 5 5 6-4 1-5 6-1-5-5-6 4-1 5-6"/>
+    <path d="M-57-19a9 9 0 1 1-8-14 10 10 0 0 0 8 14Z"/>
+  </g>
+</svg>

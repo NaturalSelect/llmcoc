@@ -55,14 +55,14 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKey))
         role="dialog"
         aria-modal="true"
         :aria-label="title || undefined"
-        class="flex max-h-[90vh] w-full flex-col overflow-hidden rounded-xl border border-line bg-surface shadow-panel outline-none"
+        class="flex max-h-[90vh] w-full flex-col overflow-hidden rounded-2xl border border-line-strong bg-surface shadow-panel outline-none"
         :class="maxWidth"
       >
-        <header v-if="title" class="flex shrink-0 items-center justify-between border-b border-line px-5 py-3.5">
-          <h2 class="text-base font-semibold text-fg">{{ title }}</h2>
+        <header v-if="title" class="flex shrink-0 items-center justify-between gap-3 border-b border-line bg-linear-to-r from-surface-3 to-surface px-5 py-3.5">
+          <h2 class="min-w-0 font-prose text-lg font-bold break-words text-accent-strong">{{ title }}</h2>
           <button
             type="button"
-            class="rounded-md p-1 text-fg-subtle transition hover:bg-surface-3 hover:text-fg"
+            class="shrink-0 rounded-md p-1 text-fg-subtle transition hover:bg-surface-3 hover:text-fg"
             aria-label="关闭"
             @click="emit('close')"
           >

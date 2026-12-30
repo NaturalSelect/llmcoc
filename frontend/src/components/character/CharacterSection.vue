@@ -18,6 +18,7 @@ const panelId = useId()
         :aria-controls="panelId"
         @click="expanded = !expanded"
       >
+        <span class="size-1.5 shrink-0 rotate-45 border border-accent/80" :class="expanded ? 'bg-accent' : ''" aria-hidden="true" />
         {{ title }}
         <span v-if="count != null" class="rounded-full bg-surface-3 px-2 py-0.5 text-xs font-normal tabular-nums text-fg-muted">{{ count }}</span>
         <ChevronDown :size="16" class="ml-auto text-fg-muted transition-transform" :class="expanded ? '' : '-rotate-90'" aria-hidden="true" />

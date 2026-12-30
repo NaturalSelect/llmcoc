@@ -1,35 +1,36 @@
 @import 'tailwindcss';
 
 @theme {
-  --color-bg: #0e1013;
-  --color-surface: #161a1f;
-  --color-surface-2: #1d2228;
-  --color-surface-3: #262c33;
-  --color-line: #2a3038;
-  --color-line-strong: #3a424c;
-  --color-fg: #e8e6e1;
-  --color-fg-muted: #b0b5bc;
-  --color-fg-subtle: #8a919a;
-  --color-accent: #d9a54a;
-  --color-accent-strong: #e8b75c;
-  --color-accent-fg: #1a1306;
-  --color-danger: #e5534b;
-  --color-success: #57ab5a;
-  --color-info: #539bf5;
-  --color-warning: #d29922;
-  --color-hp: #e5534b;
-  --color-san: #a371f7;
-  --color-mp: #539bf5;
+  --color-bg: #120e20;
+  --color-surface: #20192f;
+  --color-surface-2: #2b223e;
+  --color-surface-3: #392e50;
+  --color-line: #473759;
+  --color-line-strong: #68547f;
+  --color-fg: #fff4e3;
+  --color-fg-muted: #d4c8df;
+  --color-fg-subtle: #b4a5c6;
+  --color-accent: #ffa45c;
+  --color-accent-strong: #ffd08b;
+  --color-accent-fg: #2b1320;
+  --color-danger: #ff858a;
+  --color-success: #82dcba;
+  --color-info: #92caff;
+  --color-warning: #f8d57f;
+  --color-hp: #ff808b;
+  --color-san: #ca9aff;
+  --color-mp: #84c5ff;
 
   --font-sans: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Noto Sans SC', sans-serif;
   /* NOTE: 故意不放 SimSun/宋体：没有中文衬线字体的 Windows 退回微软雅黑，比宋体的点阵渲染好看 */
   --font-prose: 'Noto Serif CJK SC', 'Noto Serif SC', 'Source Han Serif SC', 'Songti SC', 'STSong', var(--font-sans);
+  --font-display: 'Palatino Linotype', 'Book Antiqua', Georgia, 'Times New Roman', var(--font-prose);
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 
   --text-prose: 1.0625rem;
   --text-prose--line-height: 1.9;
 
-  --shadow-panel: 0 1px 0 rgb(255 255 255 / 0.03) inset, 0 12px 32px -16px rgb(0 0 0 / 0.7);
+  --shadow-panel: 0 1px 0 rgb(255 223 184 / 0.06) inset, 0 14px 32px -16px rgb(8 3 18 / 0.8);
 }
 
 @layer base {
@@ -60,6 +61,55 @@
 }
 
 @layer components {
+  .night-sky {
+    position: relative;
+    isolation: isolate;
+    background: radial-gradient(ellipse at 50% 0%, var(--color-surface-2), transparent 75%), var(--color-bg);
+  }
+  .night-sky::before,
+  .night-sky::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+  }
+  .night-sky::before {
+    background: url('../assets/halloween.svg') bottom center / 100% auto no-repeat, url('../assets/stars.svg') 0 0 / 30rem auto;
+    opacity: 0.22;
+  }
+  .night-sky::after {
+    background: url('../assets/cobweb.svg') top right / clamp(7rem, 16vw, 16rem) auto no-repeat;
+    opacity: 0.28;
+  }
+  .welcome {
+    background: radial-gradient(ellipse at 50% 80%, #633477, #301b4c 55%, var(--color-bg));
+  }
+  .welcome::before {
+    opacity: 1;
+  }
+  .welcome::after {
+    opacity: 0.85;
+  }
+  .lantern {
+    display: inline-block;
+    flex: none;
+    aspect-ratio: 84 / 50;
+    background: url('../assets/lantern.svg') center / contain no-repeat;
+    filter: drop-shadow(0 0 8px rgb(255 153 71 / 0.2));
+  }
+  .dossier-heading {
+    background:
+      linear-gradient(100deg, var(--color-surface-2) 20%, color-mix(in srgb, var(--color-surface-2) 90%, transparent) 60%, color-mix(in srgb, var(--color-surface-2) 64%, transparent)),
+      url('../assets/astrolabe.svg') right center / auto 100% no-repeat,
+      var(--color-surface-3);
+    border-bottom: 1px solid color-mix(in srgb, var(--color-accent) 32%, transparent);
+  }
+  .candlelight:enabled {
+    background-image: linear-gradient(to bottom, rgb(255 225 154 / 0.45), transparent);
+    box-shadow: inset 0 1px 0 rgb(255 245 211 / 0.35), 0 4px 14px -5px rgb(255 142 56 / 0.35);
+  }
+
   /* NOTE: Tailwind preflight 会清空标题和列表的默认样式，后台写的 Markdown 渲染出的标签需要重新排版；公告列表和公告编辑预览共用 */
   .announcement-md,
   .announcement-preview {
@@ -120,7 +170,7 @@
     max-width: 100%;
   }
 
-  /* NOTE: Writer 正文（.prose-md）和 KP 旁白（.narration-md）共用的排版：段间留白；引用块是人物读到的信件/字迹，用偏暗的斜体区分；--- 是场景跳转；代码块和行内代码用等宽字体 */
+  /* NOTE: 剧情正文（.prose-md）和 KP 旁白（.narration-md）共用的排版：段间留白；引用块是人物读到的信件/字迹，用偏暗的斜体区分；--- 是场景跳转；代码块和行内代码用等宽字体 */
   :is(.prose-md, .narration-md) > * + * {
     margin-top: 0.9em;
   }
@@ -138,10 +188,11 @@
     font-style: italic;
   }
   :is(.prose-md, .narration-md) hr {
-    width: 3em;
+    width: 6em;
+    height: 1px;
     margin-inline: auto;
     border: 0;
-    border-top: 1px solid var(--color-line-strong);
+    background: linear-gradient(to right, transparent, var(--color-accent), transparent);
   }
   :is(.prose-md, .narration-md) code {
     background: var(--color-surface-3);

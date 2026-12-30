@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 368" fill="#f9d79d">
+  <defs>
+    <path id="star" d="M0-7Q.7-.6 5 0 .7.6 0 7-.7.6-5 0-.7-.6 0-7"/>
+  </defs>
+  <use href="#star" x="142" y="67"/>
+  <use href="#star" transform="translate(71 290) scale(.7)"/>
+  <use href="#star" transform="translate(324 194) scale(.85)"/>
+  <use href="#star" transform="translate(457 43) scale(.5)"/>
+  <path stroke="#ffe1ba" stroke-linecap="round" stroke-width="2.6" d="M72 125h0m158 103h0m200 68h0M148 335h0M387 28h0M266 92h0M39 213h0"/>
+  <path stroke="#ceb8ff" stroke-width="1.6" stroke-linecap="round" d="M16 149h0m170 55h0m-60 38h0m74 53h0m-36-148h0m-72-101h0m174-2h0m29 112h0m130-15h0m-16 97h0m-86 123h0m21-87h0M458 333h0M52 9h0M373 94h0M292 308h0M463 202h0M107 161h0"/>
+</svg>

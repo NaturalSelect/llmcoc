@@ -91,7 +91,7 @@ defineExpose({ focus, insert })
         </BaseButton>
       </template>
     </div>
-    <div class="flex items-end gap-2 rounded-2xl border border-line-strong bg-surface-2 p-1.5 pl-3.5 transition focus-within:border-accent">
+    <div class="flex items-end gap-2 rounded-2xl border border-line-strong bg-bg/60 p-1.5 pl-3.5 transition focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/15">
       <textarea
         ref="input"
         v-model="draft.input"
@@ -105,7 +105,7 @@ defineExpose({ focus, insert })
       <button
         type="submit"
         :disabled="!canSend"
-        class="inline-flex size-9 shrink-0 items-center justify-center rounded-full bg-accent text-accent-fg transition hover:bg-accent-strong focus-visible:outline-accent disabled:cursor-not-allowed disabled:bg-surface-3 disabled:text-fg-subtle"
+        class="inline-flex size-9 shrink-0 items-center justify-center rounded-full bg-accent text-accent-fg candlelight transition hover:bg-accent-strong focus-visible:outline-accent disabled:cursor-not-allowed disabled:bg-surface-3 disabled:text-fg-subtle"
         :title="drafting ? '轮到你后才能发送' : draft.editing ? '重新提交' : '提交'"
       >
         <Send :size="18" aria-hidden="true" />

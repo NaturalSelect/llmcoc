@@ -27,7 +27,7 @@ function ratio(fg: string, bg: string): number {
 }
 
 describe('主题对比度', () => {
-  const backgrounds = ['bg', 'surface', 'surface-2']
+  const backgrounds = ['bg', 'surface', 'surface-2', 'surface-3']
 
   test.each(['fg', 'fg-muted', 'fg-subtle'].flatMap((f) => backgrounds.map((b) => [f, b])))('文字 %s 在 %s 上至少 4.5', (f, b) => {
     expect(ratio(f, b)).toBeGreaterThanOrEqual(4.5)
