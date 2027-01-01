@@ -13,6 +13,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/llmcoc/server/internal/models"
 	"github.com/llmcoc/server/internal/services/agent"
+	"github.com/llmcoc/server/internal/services/rulebook"
 )
 
 func adminRouter() *gin.Engine {
@@ -292,7 +293,10 @@ func TestAdminGetCacheEntry_ReturnsEntry(t *testing.T) {
 	t.Cleanup(agent.WaitLawyerBackfill)
 	key := "#手枪 #伤害"
 	value := "手枪伤害为1D10。"
-	hashes := agent.LawyerCacheHashes{RulebookHash: "rule-hash", SpellbookHash: "spell-hash", MonsterbookHash: "monster-hash"}
+	hashes := make(agent.LawyerCacheHashes)
+	for _, source := range rulebook.Catalog() {
+		hashes[source.Path] = "hash:" + source.Path
+	}
 	payload := map[string]any{
 		"hashes":   hashes,
 		"saved_at": "2026-01-01T00:00:00Z",

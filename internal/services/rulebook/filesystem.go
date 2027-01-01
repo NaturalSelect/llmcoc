@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -17,7 +18,30 @@ const (
 	RulebookPath    = "COC_kp.md"
 	SpellbookPath   = "COC_spell.md"
 	MonsterbookPath = "COC_monster.md"
+	sourceDir       = "rulebooks"
 )
+
+type Source struct {
+	Path        string
+	Filename    string
+	Description string
+}
+
+// NOTE: 每次返回独立的目录副本；只有这里登记的虚拟路径才能被挂载。
+func Catalog() []Source {
+	return []Source{
+		{RulebookPath, "COC7th Keeper Rulebook 2002c.md", "守秘人规则书：基础规则、典籍、系统机制"},
+		{SpellbookPath, "The Grand Grimoire of Cthulhu Mythos Magic 1.1 (1).md", "法术大全：法术词条、施法细节、MP/SAN 消耗"},
+		{MonsterbookPath, "COC_monster.md", "怪物图鉴：怪物、神格、生物属性"},
+		{"Cthulhu Through the Ages 1.0 (1).md", "Cthulhu Through the Ages 1.0 (1).md", "跨时代补充：不同年代的背景和规则"},
+		{"Call of Cthulhu Keeper Deck - Curious Characters Cards.md", "Call of Cthulhu Keeper Deck - Curious Characters Cards.md", "守秘人卡牌：奇异人物"},
+		{"Call of Cthulhu Keeper Deck - Phobia Cards.md", "Call of Cthulhu Keeper Deck - Phobia Cards.md", "守秘人卡牌：恐惧症"},
+		{"Call of Cthulhu Keeper Deck - Unfortunate Events Cards.md", "Call of Cthulhu Keeper Deck - Unfortunate Events Cards.md", "守秘人卡牌：不幸事件"},
+		{"Call of Cthulhu Keeper Deck - Weapon Cards.md", "Call of Cthulhu Keeper Deck - Weapon Cards.md", "守秘人卡牌：武器"},
+		{"Additional Rules.md", "Additional Rules.md", "额外规则补充"},
+		{"Additional Wiki Data.md", "Additional Wiki Data.md", "Wiki 补充资料，不是守秘人规则书正文"},
+	}
+}
 
 // NOTE: 启动时一次性发布快照；缺失的资料不会阻止其余资料被读取。
 var DefaultFS FS
@@ -44,26 +68,23 @@ type bookFile struct {
 
 func LoadFS(paths SourcePaths) (FS, error) {
 	books := FS{files: make(map[string]bookFile)}
-	sources := []struct {
-		virtualPath string
-		hostPath    string
-	}{
-		{RulebookPath, paths.Rulebook},
-		{SpellbookPath, paths.Spellbook},
-		{MonsterbookPath, paths.Monsterbook},
+	overrides := map[string]string{
+		RulebookPath:    paths.Rulebook,
+		SpellbookPath:   paths.Spellbook,
+		MonsterbookPath: paths.Monsterbook,
 	}
 	var loadErrors []error
-	for _, source := range sources {
-		hostPath := source.hostPath
+	for _, source := range Catalog() {
+		hostPath := overrides[source.Path]
 		if hostPath == "" {
-			hostPath = source.virtualPath
+			hostPath = filepath.Join(sourceDir, source.Filename)
 		}
 		file, err := loadBookFile(hostPath)
 		if err != nil {
-			loadErrors = append(loadErrors, fmt.Errorf("%s from %q: %w", source.virtualPath, hostPath, err))
+			loadErrors = append(loadErrors, fmt.Errorf("%s from %q: %w", source.Path, hostPath, err))
 			continue
 		}
-		books.files[source.virtualPath] = file
+		books.files[source.Path] = file
 	}
 	return books, errors.Join(loadErrors...)
 }

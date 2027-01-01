@@ -138,11 +138,35 @@ docker compose up -d
 - `CONFIG_PATH`：配置文件路径（默认 `./config.yaml`）
 - `LOG_LEVEL`：日志级别，可选 `debug` / `info` / `warn` / `error`（默认 `debug`，`start.sh --debug` 也会强制为 `debug`）
 - `JWT_SECRET`：覆盖 `config.yaml` 中的 JWT 密钥
-- `RULEBOOK_PATH`：规则书路径（默认 `COC_kp.md`）
-- `SPELLBOOK_PATH`：法术书路径（默认 `COC_spell.md`）
-- `MONSTERBOOK_PATH`：怪物书路径（默认 `COC_monster.md`）
+- `RULEBOOK_PATH`：覆盖守秘人规则书的磁盘路径
+- `SPELLBOOK_PATH`：覆盖法术书的磁盘路径
+- `MONSTERBOOK_PATH`：覆盖怪物书的磁盘路径
+- `LAWYER_CACHE_PATH`：Lawyer 规则缓存路径（默认 `data/lawyer_cache.json`）
 
-这三个变量只覆盖服务启动时读取的源文件路径。Lawyer 的只读虚拟文件系统仅挂载这三本资料，文件名固定为 `COC_kp.md`、`COC_spell.md` 和 `COC_monster.md`，不随源文件改名。任一本加载失败时，服务会记录警告并继续启动，Lawyer 仍可查阅加载成功的资料。只有三本全部加载成功，才会启用 Lawyer 规则缓存及其命中统计的持久化。
+### Lawyer 规则资料
+
+服务启动时按固定清单从工作目录下的 `rulebooks/` 读取资料，不扫描目录。Docker 镜像把该目录复制到 `/app/rulebooks/`。下表列出服务所需的 Markdown 源文件与 Lawyer 工具使用的虚拟路径：
+
+| `rulebooks/` 下的源文件 | 虚拟路径 |
+| --- | --- |
+| `COC7th Keeper Rulebook 2002c.md` | `COC_kp.md` |
+| `The Grand Grimoire of Cthulhu Mythos Magic 1.1 (1).md` | `COC_spell.md` |
+| `COC_monster.md` | `COC_monster.md` |
+| `Cthulhu Through the Ages 1.0 (1).md` | `Cthulhu Through the Ages 1.0 (1).md` |
+| `Call of Cthulhu Keeper Deck - Curious Characters Cards.md` | `Call of Cthulhu Keeper Deck - Curious Characters Cards.md` |
+| `Call of Cthulhu Keeper Deck - Phobia Cards.md` | `Call of Cthulhu Keeper Deck - Phobia Cards.md` |
+| `Call of Cthulhu Keeper Deck - Unfortunate Events Cards.md` | `Call of Cthulhu Keeper Deck - Unfortunate Events Cards.md` |
+| `Call of Cthulhu Keeper Deck - Weapon Cards.md` | `Call of Cthulhu Keeper Deck - Weapon Cards.md` |
+| `Additional Rules.md` | `Additional Rules.md` |
+| `Additional Wiki Data.md` | `Additional Wiki Data.md` |
+
+三个资料路径变量只改变对应核心文件的磁盘来源，不改变虚拟路径；其他七个来源不可通过环境变量覆盖。Lawyer 用 `list_files` 查看已加载的虚拟路径和行数，再用现有检索与读取工具查阅；Scripter 的规则书检索仍只查 `COC_kp.md`。
+
+有资料加载失败时，服务记录警告后继续启动，Lawyer 仍可查阅其余资料并在内存中缓存裁定，但不读取或覆盖磁盘缓存，也不读取或落库命中统计。只有十项全部加载成功才启用这两项持久化。缓存按虚拟路径和原始内容的 SHA-256 校验：任一来源内容变化或缓存仍是旧三项哈希格式，都会从冷缓存开始；仅将相同内容移到另一磁盘路径不会导致失效。
+
+守秘人规则书、法术大典、跨时代补充及卡牌来自离线转换，Markdown 内的 PDF 页码按文件顺序标注，不等同于印刷页码。Lawyer 只搜索文字，图例、地图和样例角色卡未转录的部分可在本地附图中查看。武器卡保留游戏数值，省略的现实武器制作与操作段落在对应位置标明。
+
+旧版《怪物之锤》另存于 `docs/rulebooks/Malleus Monstrorum (1).md`，随附原有插图。其数值和规则与第七版不兼容，不加入 Lawyer 的挂载清单或 Docker 运行时资料。对局仍使用原有的第七版双卷怪物图鉴。
 
 ## 默认数据与初始化行为
 

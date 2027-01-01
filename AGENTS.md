@@ -49,7 +49,7 @@ npm run build              # 产物输出到 ../cmd/server/dist/app
 ## 架构
 
 ### 入口与前端
-- `cmd/server/main.go` 完成：加载配置 → `models.InitDB` → 播种 → 加载三本规则资料并算哈希 → 启动统计持久化/图片清理/已结束房间回收 → 注册路由 → 优雅退出时保存 Lawyer 缓存。
+- `cmd/server/main.go` 完成：加载配置 → `models.InitDB` → 播种 → 按固定清单加载十项规则资料并算哈希 → 启动统计持久化/图片清理/已结束房间回收 → 注册路由 → 优雅退出时保存 Lawyer 缓存。
 - 已结束房间回收（`handlers/session_purge.go`）启动时跑一次、之后每 24 小时一次：删除 `status=ended`、`updated_at`（结束后没有代码再改它，即结束时刻）早于站点设置 `session_retention_days`（默认 30，0 为关闭，后台可改）的房间，被任意用户收藏的房间永不删除。每个房间一个事务，先删子表再删房间（正式库开着外键），最后一条带条件的 DELETE 没命中（期间被复活或被收藏）就整体回滚；有运行中周期或排队 Writer 的房间跳过。硬删除不可恢复；配图文件在同一轮回收的最后一步按引用清理（`handlers/image_purge.go`）：删除不被任何现存消息引用（writer 消息 `meta.illustrations[].hash`，或旧消息正文里的 `<image_ref>`，后者早期会追加到任意 kind 的消息上，所以不只扫 image 消息）且修改时间早于 1 小时的文件，所以被回收房间独占的图同一轮就会删掉，进行中和被收藏房间的图永久保留，`session_retention_days=0` 时只清孤儿。引用扫描出错时整轮跳过、不删任何文件（拿空集合去删会清空整个目录）。新增在消息里引用配图文件的方式必须加进 `referencedImageHashes`，否则会被当成孤儿删掉；`SaveDataURL` 复用已有文件时会刷新修改时间，宽限期才对复用的旧文件有效。新增用 `session_id` 引用房间的表必须加进 `sessionChildTables`。
 - 模组物理回收（`handlers/scenario_purge.go`）搭在上面同一个每日循环里（`purgeOnce`，先房间后模组，所以房间被回收后同一轮就能释放模组）：`is_active=false` 且没有任何房间引用的模组，连同 `scenario_generation_logs`（含故事全文，是占空间的大头）物理删除，没有保留期，不可恢复。房间没有软删除状态，所以「无房间引用」就等于「关联房间都已删除」；被收藏的已结束房间会一直留着，它的模组也就留着。每个模组一个事务，先清依赖再做带条件的 DELETE，期间有人用它开了房间就整体回滚。线上模组记录保留，只把指向已删模组的 `scenario_id` 置空（不刷新 `updated_at`），提取的正文还在，可以重新编译。新增用 `scenario_id` 引用模组的表必须在 `deleteUnusedScenario` 里处理，否则开着外键会挡住删除。PostgreSQL 的常规 VACUUM 会回收死元组空间供复用。
 - 前端是仓库根目录 `frontend/` 下的 Vue 3 + TypeScript + Vite + Tailwind v4 + Pinia + Vue Router 工程。`npm run build` 把产物输出到 `cmd/server/dist/app/`（不入库，`dist/.gitkeep` 保证目录存在），`main.go` 用 `//go:embed all:dist` 嵌入，`frontend.go` 的 `frontendHandler` 挂在 `NoRoute` 上：真实文件按路径返回（`assets/*` 带内容哈希，缓存一年），目录和不存在的路径回落到 `index.html`（`no-cache`），没有 `index.html`（没构建前端）时返回 503 和构建提示。改前端后需要重新 build 并重启（或用 `npm run dev` 热更新）。
@@ -128,13 +128,13 @@ npm run build              # 产物输出到 ../cmd/server/dist/app
 `types.go`（`ToolCallType` 常量和 `ToolCall` 字段）→ `director_tools.go`（`XxxTool()` 定义 + 加入 `directorTools` + `decodeDirectorToolCall` 分支）→ `actions.go`（`actionRegistry` 登记，并按需加入 `noSideEffectActions` / `narrateCompatibleActions`）→ `director_dispatch.go`（`directorBatchPolicy` 的批次规则；`narrate` / `ask_players` / `end_game` 是回复类工具，不能和需要先读结果的工具同批，其中只有 `ask_players` / `end_game` 结束周期）。`directorTools()` 每轮发送同一份完整列表，这是为了保持提示词缓存前缀稳定（见提交 1b395d7）；不要按回合状态裁剪工具列表。Director 历史同理：发送版即归档版，不要在归档时再裁剪。工具如果有玩家可见的结算，就在 `ToolResult.Events` 里给出 `models.GameEvent`（辅助函数在 `game_events.go`），并同步前端 `frontend/src/game/events.ts` 的文案。读取类工具（返回信息供 KP 阅读的）的正文要给字段化 XML，用 `xmlAttr` 转义属性值、`xmlEscape` 转义元素正文，不要复用 Scripter / 事件消息共用的纯文本格式化函数（`formatSingleDiceResult`、`formatLawyerResults`、`formatNPCNames` 都不能改）；拒绝照旧在 `Result` 里写 `SYSTEM REJECT: …`，信封会自动转成 `status="rejected"`。新工具如果针对单个 NPC，要把它加进 `toolResultNPC` 的白名单，信封才会带 `npc` 属性。工具列表和描述也是 Writer 请求的前缀（Writer 会声明同一份工具），改动会同时影响 Director 和 Writer 的提示词缓存。
 
 ### Lawyer 规则缓存
-- `COC_kp.md`、`COC_spell.md`、`COC_monster.md` 各有 1–2MB，启动时加载并计算 SHA-256；不要整文件读取它们。
-- 三本全部哈希并加载成功才会启用缓存持久化（`data/lawyer_cache.json`，可由 `LAWYER_CACHE_PATH` 覆盖）。缓存文件里的哈希与当前资料不一致时整体丢弃，所以改这三份 md 会使缓存失效。缓存只在优雅退出时落盘，统计每 30 秒落库。
+- `internal/services/rulebook/filesystem.go` 的 `Catalog` 是十项挂载的唯一清单，加载、Lawyer 提示词和缓存完整性校验共用；不扫描目录。磁盘默认读 `rulebooks/`，仅 `RULEBOOK_PATH` / `SPELLBOOK_PATH` / `MONSTERBOOK_PATH` 可覆盖对应文件，核心虚拟路径仍是 `COC_kp.md`、`COC_spell.md`、`COC_monster.md`。Scripter 的 `GrepRuleBook` 只查 `COC_kp.md`。资料可能很大，不要整文件读进上下文。
+- 规则资料和 SHA-256 来自同一次读取。缺少任何挂载时，已加载的资料仍可查阅，但不读写磁盘缓存或命中统计。完整时，缓存（`data/lawyer_cache.json`，可由 `LAWYER_CACHE_PATH` 覆盖）按十项虚拟路径及内容哈希精确匹配；任一哈希变化或旧三项格式都会冷启动，磁盘路径变更本身不影响匹配。缓存只在优雅退出时落盘，命中统计每 30 秒检查，有变化才落库。
 - `agent` 包的全局状态（`lawyerCache` 4GB 预算 LRU、`sessionAgents`、`activeSessions`）在包导入时创建，且几乎所有函数都依赖全局 `models.DB` 已初始化。
 - 向量检索（`lawyer_embedding.go`，索引在 `cache.go`）：条目除标签串和正文外还可带一个已归一化的向量和 `vecModel`（`<provider_config_id>:<model_name>`）。`search_cache` 先嵌入 keyword（标签串，不是原始问题），在 chromem-go 内存索引里按余弦相似度取 ≥ 阈值的前 10 条，再用标签匹配补上还没有当前模型向量的条目；嵌入失败或没有嵌入器时整体退回原来的 `Search`。回执向量命中写“相似度 0.xx”，标签命中写“匹配 n/m 标签”。
   - 标签串仍是条目身份：覆盖写入、后台列表、删除都按它。`save_cache` 同步嵌入 `标签串\n正文`（超过 2000 字符截断），失败就先存无向量条目；`LoadLawyerCache` 和每次检索都会触发单飞的后台补算（每批 32 条），某批失败就结束本轮，下次再补。补算用 `AttachVector`，正文已变则拒绝挂载。
   - 换嵌入模型或 Provider 后 `vecModel` 不符，旧向量不参与检索，并被补算覆盖；不需要手动清缓存。
-  - 向量随条目落进 `lawyer_cache.json`（`vector` 为小端 float32 字节的 base64，`vec_model`）。缺字段即无向量，旧文件可直接加载，旧二进制读新文件会忽略未知字段。向量计入 4GB 预算。
+  - 向量随条目落进 `lawyer_cache.json`（`vector` 为小端 float32 字节的 base64，`vec_model`）。缺字段即无向量，不影响哈希匹配的缓存加载。向量计入 4GB 预算。
   - chromem-go 只用内存索引和 `QueryEmbedding`，不用它的落盘。建 collection 时必须传一个总是报错的桩嵌入函数：传 nil 会回落到默认的 OpenAI 函数并读 `OPENAI_API_KEY`。`QueryEmbedding` 在 `nResults` 大于条目数时直接报错，`SearchVector` 已先截断。
   - 相似度阈值是站点设置 `lawyer_cache_min_similarity`（默认 `models.DefaultLawyerCacheMinSimilarity`，范围 [-1, 1]，后台保存时校验）。默认值 0.3 没有数据依据，上线后看 debug 日志里每条命中的相似度再调。
   - 测试通过替换 `lawyerEmbedderLoader` 注入假嵌入器，等补算用 `waitLawyerBackfill`。

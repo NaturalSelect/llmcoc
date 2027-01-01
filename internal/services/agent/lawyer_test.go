@@ -73,6 +73,11 @@ func TestPersistLawyerCacheStats_SkipsWhenUnchanged(t *testing.T) {
 func mountLawyerTestBooks(t *testing.T, documents map[string]string) rulebook.SourcePaths {
 	t.Helper()
 	dir := t.TempDir()
+	t.Chdir(dir)
+	booksDir := filepath.Join(dir, "rulebooks")
+	if err := os.Mkdir(booksDir, 0755); err != nil {
+		t.Fatal(err)
+	}
 	paths := rulebook.SourcePaths{
 		Rulebook:    filepath.Join(dir, "rules.local"),
 		Spellbook:   filepath.Join(dir, "spells.local"),
@@ -83,8 +88,16 @@ func mountLawyerTestBooks(t *testing.T, documents map[string]string) rulebook.So
 		rulebook.SpellbookPath:   paths.Spellbook,
 		rulebook.MonsterbookPath: paths.Monsterbook,
 	}
-	for name, content := range documents {
-		if err := os.WriteFile(pathsByName[name], []byte(content), 0644); err != nil {
+	for _, source := range rulebook.Catalog() {
+		content, ok := documents[source.Path]
+		if !ok {
+			continue
+		}
+		path := pathsByName[source.Path]
+		if path == "" {
+			path = filepath.Join(booksDir, source.Filename)
+		}
+		if err := os.WriteFile(path, []byte(content), 0644); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -143,6 +156,14 @@ func TestLawyerFileToolSchemas(t *testing.T) {
 	for _, retired := range []string{"grep_spell", "grep_monster", "read_spell_lines", "read_monster_lines"} {
 		if strings.Contains(lawyerSystemPromptBase+lawyerSystemPromptTail, retired) {
 			t.Errorf("prompt mentions retired tool %q", retired)
+		}
+	}
+	for _, source := range rulebook.Catalog() {
+		if !strings.Contains(lawyerSystemPromptBase, source.Path+"："+source.Description) {
+			t.Errorf("prompt omits source %q", source.Path)
+		}
+		if source.Filename != source.Path && strings.Contains(lawyerSystemPromptBase, source.Filename) {
+			t.Errorf("prompt exposes a disk filename %q", source.Filename)
 		}
 	}
 }
@@ -277,6 +298,7 @@ func TestRunLawyerRetrievesByVirtualPath(t *testing.T) {
 		rulebook.RulebookPath:    "调查规则\n理智 损失 检定\n",
 		rulebook.SpellbookPath:   "法术图鉴\n火球术\n消耗 5 MP\n",
 		rulebook.MonsterbookPath: "怪物图鉴\n拜亚基\n护甲 2 点\n",
+		"Additional Rules.md":    "补充规则\n测试检定\n失败时重掷一次\n",
 	})
 	prov := &sequentialFakeProvider{
 		toolResponses: []llm.ToolChatResult{
@@ -285,22 +307,27 @@ func TestRunLawyerRetrievesByVirtualPath(t *testing.T) {
 				fakeToolCall("early-grep", toolNameGrepAll, `{"keyword":"火球术"}`),
 			}},
 			{ToolCalls: []llm.ToolCall{fakeToolCall("cache", toolNameSearchCache, `{"keyword":"#测试"}`)}},
-			{ToolCalls: []llm.ToolCall{fakeToolCall("list", toolNameListFiles, `{}`)}},
+			{ToolCalls: []llm.ToolCall{
+				fakeToolCall("list", toolNameListFiles, `{}`),
+				fakeToolCall("grep-all", toolNameGrepAll, `{"keyword":"测试检定"}`),
+			}},
 			{ToolCalls: []llm.ToolCall{
 				fakeToolCall("grep-rules", toolNameGrep, `{"path":"COC_kp.md","keyword":"理智 .* 检定"}`),
 				fakeToolCall("grep-spell", toolNameGrep, `{"path":"COC_spell.md","keyword":"火球术"}`),
 				fakeToolCall("no-matches", toolNameGrep, `{"path":"COC_monster.md","keyword":"火球术"}`),
+				fakeToolCall("grep-extra", toolNameGrep, `{"path":"Additional Rules.md","keyword":"测试检定"}`),
 			}},
 			{ToolCalls: []llm.ToolCall{
 				fakeToolCall("read-spell", toolNameReadLines, `{"path":"COC_spell.md","start":2,"end":50}`),
 				fakeToolCall("read-monster", toolNameReadLines, `{"path":"COC_monster.md","start":2,"end":3}`),
+				fakeToolCall("read-extra", toolNameReadLines, `{"path":"Additional Rules.md","start":2,"end":3}`),
 			}},
-			{ToolCalls: []llm.ToolCall{fakeToolCall("answer", toolNameLawyerResponse, responseArgsJSON(t, "火球术消耗 5 MP，拜亚基护甲 2 点。"))}},
+			{ToolCalls: []llm.ToolCall{fakeToolCall("answer", toolNameLawyerResponse, responseArgsJSON(t, "火球术消耗 5 MP，拜亚基护甲 2 点，测试检定失败时重掷一次。"))}},
 		},
 	}
 
-	results := runLawyer(context.Background(), newLawyerTestHandle(prov), "火球术消耗和拜亚基护甲")
-	if len(results) != 1 || results[0].RuleText != "火球术消耗 5 MP，拜亚基护甲 2 点。" {
+	results := runLawyer(context.Background(), newLawyerTestHandle(prov), "火球术消耗、拜亚基护甲和测试检定")
+	if len(results) != 1 || results[0].RuleText != "火球术消耗 5 MP，拜亚基护甲 2 点，测试检定失败时重掷一次。" {
 		t.Fatalf("expected final ruling, got %+v", results)
 	}
 	for _, id := range []string{"early-list", "early-grep"} {
@@ -309,7 +336,10 @@ func TestRunLawyerRetrievesByVirtualPath(t *testing.T) {
 		}
 	}
 	for id, want := range map[string]string{
-		"list":         "【list_files】\nCOC_kp.md：2 行\nCOC_monster.md：3 行\nCOC_spell.md：3 行",
+		"list":         "【list_files】\nAdditional Rules.md：3 行\nCOC_kp.md：2 行\nCOC_monster.md：3 行\nCOC_spell.md：3 行",
+		"grep-all":     "【grep_all】\nAdditional Rules.md：1 条命中\n[1] Hit Line: 2 Content: 测试检定\nCOC_kp.md：0 条命中\nCOC_monster.md：0 条命中\nCOC_spell.md：0 条命中",
+		"grep-extra":   "【grep Additional Rules.md：1 条命中】\n[1] Hit Line: 2 Content: 测试检定",
+		"read-extra":   "【read_lines Additional Rules.md:2-3】\n测试检定\n失败时重掷一次\n",
 		"grep-rules":   "【grep COC_kp.md：1 条命中】\n[1] Hit Line: 2 Content: 理智 损失 检定",
 		"grep-spell":   "【grep COC_spell.md：1 条命中】\n[1] Hit Line: 2 Content: 火球术",
 		"no-matches":   "【grep COC_monster.md：0 条命中】",

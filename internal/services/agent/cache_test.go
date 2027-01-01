@@ -1,17 +1,21 @@
 package agent
 
 import (
+	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/llmcoc/server/internal/services/rulebook"
 )
 
 func testLawyerCacheHashes() LawyerCacheHashes {
-	return LawyerCacheHashes{
-		RulebookHash:    "rule-hash",
-		SpellbookHash:   "spell-hash",
-		MonsterbookHash: "monster-hash",
+	hashes := make(LawyerCacheHashes)
+	for _, source := range rulebook.Catalog() {
+		hashes[source.Path] = "hash:" + source.Path
 	}
+	return hashes
 }
 
 func TestLawyerCachePersistenceRequiresMatchingHashes(t *testing.T) {
@@ -25,39 +29,12 @@ func TestLawyerCachePersistenceRequiresMatchingHashes(t *testing.T) {
 		t.Fatalf("SaveToFile failed: %v", err)
 	}
 
-	mismatches := []struct {
-		name   string
-		hashes LawyerCacheHashes
-	}{
-		{
-			name: "rulebook",
-			hashes: LawyerCacheHashes{
-				RulebookHash:    "other-rule-hash",
-				SpellbookHash:   hashes.SpellbookHash,
-				MonsterbookHash: hashes.MonsterbookHash,
-			},
-		},
-		{
-			name: "spellbook",
-			hashes: LawyerCacheHashes{
-				RulebookHash:    hashes.RulebookHash,
-				SpellbookHash:   "other-spell-hash",
-				MonsterbookHash: hashes.MonsterbookHash,
-			},
-		},
-		{
-			name: "monsterbook",
-			hashes: LawyerCacheHashes{
-				RulebookHash:    hashes.RulebookHash,
-				SpellbookHash:   hashes.SpellbookHash,
-				MonsterbookHash: "other-monster-hash",
-			},
-		},
-	}
-	for _, tc := range mismatches {
-		t.Run(tc.name, func(t *testing.T) {
+	for _, source := range rulebook.Catalog() {
+		t.Run(source.Path, func(t *testing.T) {
+			changed := maps.Clone(hashes)
+			changed[source.Path] = "changed-digest"
 			mismatch := NewLawyerCache(1024)
-			loaded, err := mismatch.LoadFromFile(path, tc.hashes)
+			loaded, err := mismatch.LoadFromFile(path, changed)
 			if err != nil {
 				t.Fatalf("LoadFromFile with mismatched hash failed: %v", err)
 			}
@@ -71,7 +48,13 @@ func TestLawyerCachePersistenceRequiresMatchingHashes(t *testing.T) {
 	}
 
 	matched := NewLawyerCache(1024)
-	loaded, err := matched.LoadFromFile(path, hashes)
+	reordered := make(LawyerCacheHashes)
+	catalog := rulebook.Catalog()
+	for i := len(catalog) - 1; i >= 0; i-- {
+		name := catalog[i].Path
+		reordered[name] = hashes[name]
+	}
+	loaded, err := matched.LoadFromFile(path, reordered)
 	if err != nil {
 		t.Fatalf("LoadFromFile with matching hashes failed: %v", err)
 	}
@@ -83,29 +66,80 @@ func TestLawyerCachePersistenceRequiresMatchingHashes(t *testing.T) {
 	}
 }
 
-func TestLawyerCachePersistenceRejectsMissingHashes(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "lawyer_cache.json")
-	legacyPayload := `{
-  "rulebook_hash": "rule-hash",
-  "saved_at": "2026-01-01T00:00:00Z",
-  "entries": [
-    {"key": "旧裁定", "value": "不应加载"}
-  ]
-}`
-	if err := os.WriteFile(path, []byte(legacyPayload), 0644); err != nil {
-		t.Fatalf("write legacy cache failed: %v", err)
+func TestLawyerCachePersistenceRejectsLegacyHashes(t *testing.T) {
+	for name, fields := range map[string]string{
+		"root field":   `"rulebook_hash":"rule-hash"`,
+		"three fields": `"hashes":{"rulebook_hash":"rule-hash","spellbook_hash":"spell-hash","monsterbook_hash":"monster-hash"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "lawyer_cache.json")
+			payload := `{` + fields + `,"entries":[{"key":"旧裁定","value":"不应加载"}]}`
+			if err := os.WriteFile(path, []byte(payload), 0644); err != nil {
+				t.Fatal(err)
+			}
+			cache := NewLawyerCache(1024)
+			loaded, err := cache.LoadFromFile(path, testLawyerCacheHashes())
+			if loaded || err != nil {
+				t.Fatalf("legacy cache should be a cold miss, got loaded=%v err=%v", loaded, err)
+			}
+			if entries, _, _ := cache.Stats(); entries != 0 {
+				t.Fatalf("legacy cache should stay empty, got %d entries", entries)
+			}
+		})
 	}
+}
 
-	cache := NewLawyerCache(1024)
-	loaded, err := cache.LoadFromFile(path, testLawyerCacheHashes())
-	if err != nil {
-		t.Fatalf("LoadFromFile failed: %v", err)
-	}
-	if loaded {
-		t.Fatal("LoadFromFile loaded legacy cache without spell/monster hashes")
-	}
-	if entries, _, _ := cache.Stats(); entries != 0 {
-		t.Fatalf("legacy cache should stay empty, got %d entries", entries)
+func TestLawyerCachePersistenceRequiresExactCatalog(t *testing.T) {
+	complete := testLawyerCacheHashes()
+	const missing = "Additional Wiki Data.md"
+	for name, modify := range map[string]func(LawyerCacheHashes){
+		"missing": func(h LawyerCacheHashes) { delete(h, missing) },
+		"empty":   func(h LawyerCacheHashes) { h[missing] = "" },
+		"extra":   func(h LawyerCacheHashes) { h["stray.md"] = "stray-hash" },
+		"substituted": func(h LawyerCacheHashes) {
+			delete(h, missing)
+			h["stray.md"] = "stray-hash"
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "lawyer_cache.json")
+			invalid := maps.Clone(complete)
+			modify(invalid)
+			if invalid.matches(invalid) {
+				t.Fatal("matching invalid maps must not make a valid cache")
+			}
+			cache := NewLawyerCache(1024)
+			cache.Set("memory", "must be preserved")
+			if err := cache.SaveToFile(path, complete); err != nil {
+				t.Fatal(err)
+			}
+			if ok, err := cache.LoadFromFile(path, invalid); ok || err != nil {
+				t.Fatalf("valid disk cache loaded with invalid corpus: ok=%v, err=%v", ok, err)
+			}
+			if err := cache.SaveToFile(path, invalid); err == nil {
+				t.Fatal("save accepted invalid corpus")
+			}
+			restored := NewLawyerCache(1024)
+			if ok, err := restored.LoadFromFile(path, complete); !ok || err != nil {
+				t.Fatalf("rejected save should leave the disk cache intact: ok=%v, err=%v", ok, err)
+			}
+
+			data, err := json.Marshal(persistentLawyerCache{
+				Hashes: invalid, Entries: []persistentRuling{{Key: "disk", Value: "not loadable"}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, data, 0644); err != nil {
+				t.Fatal(err)
+			}
+			if ok, err := cache.LoadFromFile(path, complete); ok || err != nil {
+				t.Fatalf("invalid disk hashes must be a cold miss: ok=%v err=%v", ok, err)
+			}
+			if got, _ := cache.Get("memory"); got != "must be preserved" {
+				t.Fatalf("cache miss replaced in-memory entry: %q", got)
+			}
+		})
 	}
 }
 

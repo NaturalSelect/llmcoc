@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"os"
 	"path/filepath"
 	"testing"
 )
@@ -198,26 +197,6 @@ func TestLawyerCachePersistenceRoundTripsVectors(t *testing.T) {
 	}
 	if missing := loaded.MissingVectors("m1"); len(missing) != 1 || missing[0].Key != "without" {
 		t.Fatalf("entry without a vector must stay without one, got %v", missing)
-	}
-}
-
-func TestLawyerCacheLoadsLegacyFileWithoutVectors(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "lawyer_cache.json")
-	legacy := `{"hashes":{"rulebook_hash":"rule-hash","spellbook_hash":"spell-hash","monsterbook_hash":"monster-hash"},` +
-		`"saved_at":"2026-11-10T01:26:46Z","entries":[{"key":"#技能 #侦查","value":"旧格式条目"}]}`
-	if err := os.WriteFile(path, []byte(legacy), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	c := NewLawyerCache(1 << 20)
-	ok, err := c.LoadFromFile(path, testLawyerCacheHashes())
-	if err != nil || !ok {
-		t.Fatalf("legacy file must load: ok=%v err=%v", ok, err)
-	}
-	if v, found := c.Get("#技能 #侦查"); !found || v != "旧格式条目" {
-		t.Fatalf("legacy entry lost: %q %v", v, found)
-	}
-	if missing := c.MissingVectors("m1"); len(missing) != 1 {
-		t.Fatalf("legacy entry should be listed for backfill, got %v", missing)
 	}
 }
 

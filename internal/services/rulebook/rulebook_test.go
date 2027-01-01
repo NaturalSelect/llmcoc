@@ -10,6 +10,50 @@ import (
 	"testing"
 )
 
+func TestLoadFSUsesOnlyCatalogDefaults(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	writeDefaultBooks(t, dir)
+	writeTestFile(t, filepath.Join(dir, sourceDir, "other.md"), "stray")
+	writeTestFile(t, filepath.Join(dir, RulebookPath), "legacy root copy")
+
+	catalog := Catalog()
+	catalog[0] = Source{Path: "other.md", Filename: "other.md", Description: "stray"}
+	books, err := LoadFS(SourcePaths{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []FileInfo{
+		{"Additional Rules.md", 1},
+		{"Additional Wiki Data.md", 1},
+		{RulebookPath, 1},
+		{MonsterbookPath, 1},
+		{SpellbookPath, 1},
+		{"Call of Cthulhu Keeper Deck - Curious Characters Cards.md", 1},
+		{"Call of Cthulhu Keeper Deck - Phobia Cards.md", 1},
+		{"Call of Cthulhu Keeper Deck - Unfortunate Events Cards.md", 1},
+		{"Call of Cthulhu Keeper Deck - Weapon Cards.md", 1},
+		{"Cthulhu Through the Ages 1.0 (1).md", 1},
+	}
+	if got := books.ListFiles(); !slices.Equal(got, want) {
+		t.Fatalf("files = %v, want %v", got, want)
+	}
+	for _, file := range want {
+		content := "共同关键词 " + file.Path
+		if got, _, err := books.ReadLines(file.Path, 1, 1); err != nil || got != content+"\n" {
+			t.Errorf("ReadLines(%q) = %q, %v; want %q", file.Path, got, err, content+"\n")
+		}
+		if got, want := books.Hash(file.Path), fmt.Sprintf("%x", sha256.Sum256([]byte(content))); got != want {
+			t.Errorf("hash(%q) = %q, want %q", file.Path, got, want)
+		}
+	}
+	for _, path := range []string{"other.md", filepath.Join(sourceDir, RulebookPath), filepath.Join(dir, RulebookPath)} {
+		if _, err := books.Grep(path, "共同关键词"); err == nil || books.Hash(path) != "" {
+			t.Errorf("unregistered path %q was mounted", path)
+		}
+	}
+}
+
 func TestLoadFSUsesStableVirtualPaths(t *testing.T) {
 	original := "# 规则\r\n旧规则"
 	paths := writeBookFiles(t, original, "# 法术\n血肉防护术 消耗MP\n结束\n", "# 怪物\n拜亚基\n护甲 2点\n结束\n")
@@ -17,9 +61,8 @@ func TestLoadFSUsesStableVirtualPaths(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantFiles := []FileInfo{{RulebookPath, 2}, {MonsterbookPath, 4}, {SpellbookPath, 3}}
-	if got := books.ListFiles(); !slices.Equal(got, wantFiles) {
-		t.Fatalf("files = %v, want %v", got, wantFiles)
+	if got := books.ListFiles(); len(got) != len(Catalog()) {
+		t.Fatalf("incomplete mounts: %v", got)
 	}
 	for _, test := range []struct {
 		path, keyword, line, content string
@@ -74,8 +117,8 @@ func TestLoadFSKeepsMountsFromSuccessfulScans(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), RulebookPath) {
 				t.Fatalf("load error = %v, want failed mount %s", err, RulebookPath)
 			}
-			if got, want := books.ListFiles(), []FileInfo{{MonsterbookPath, 1}, {SpellbookPath, 1}}; !slices.Equal(got, want) {
-				t.Fatalf("mounted files = %v, want %v", got, want)
+			if got := books.ListFiles(); len(got) != len(Catalog())-1 {
+				t.Fatalf("expected only one failed mount, got %v", got)
 			}
 			if books.Hash(RulebookPath) != "" {
 				t.Fatal("failed mount published a hash")
@@ -96,7 +139,7 @@ func TestFSRejectsUnregisteredPathsAndInvalidRanges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if files := books.ListFiles(); len(files) != 3 || files[2] != (FileInfo{SpellbookPath, 0}) || books.Hash(SpellbookPath) == "" {
+	if files := books.ListFiles(); !slices.Contains(files, FileInfo{SpellbookPath, 0}) || books.Hash(SpellbookPath) == "" {
 		t.Fatalf("empty file was not mounted with a digest: %v", files)
 	}
 	if hits, err := books.Grep(SpellbookPath, "规则"); err != nil || len(hits) != 0 {
@@ -179,6 +222,8 @@ func TestGrepRuleBookOnlySearchesMainRulebook(t *testing.T) {
 func writeBookFiles(t *testing.T, rules, spells, monsters string) SourcePaths {
 	t.Helper()
 	dir := t.TempDir()
+	t.Chdir(dir)
+	writeDefaultBooks(t, dir)
 	paths := SourcePaths{
 		Rulebook:    filepath.Join(dir, "rules.txt"),
 		Spellbook:   filepath.Join(dir, "spells.txt"),
@@ -188,6 +233,17 @@ func writeBookFiles(t *testing.T, rules, spells, monsters string) SourcePaths {
 	writeTestFile(t, paths.Spellbook, spells)
 	writeTestFile(t, paths.Monsterbook, monsters)
 	return paths
+}
+
+func writeDefaultBooks(t *testing.T, dir string) {
+	t.Helper()
+	booksDir := filepath.Join(dir, sourceDir)
+	if err := os.Mkdir(booksDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	for _, source := range Catalog() {
+		writeTestFile(t, filepath.Join(booksDir, source.Filename), "共同关键词 "+source.Path)
+	}
 }
 
 func writeTestFile(t *testing.T, path, content string) {

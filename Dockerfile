@@ -31,7 +31,8 @@ ENV TZ=Asia/Shanghai
 
 WORKDIR /app
 COPY --from=builder /app/llmcoc /app/migrate ./
-COPY config.yaml COC_kp.md COC_spell.md COC_monster.md ./
+COPY config.yaml ./
+COPY rulebooks/ ./rulebooks/
 
 RUN mkdir -p data
 

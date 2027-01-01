@@ -80,6 +80,7 @@ func main() {
 	// NOTE: 部分资料加载失败时仍可查阅其余资料，但不能复用或覆盖完整资料的缓存。
 	books, lawyerCacheHashes, booksErr := loadLawyerBooks()
 	rulebook.DefaultFS = books
+	// NOTE: 所有固定挂载均成功时 LoadFS 才返回 nil，缓存和命中统计共用此条件。
 	lawyerCacheEnabled := booksErr == nil
 	if lawyerCacheEnabled {
 		agent.LoadLawyerCache(lawyerCacheHashes)
@@ -426,10 +427,10 @@ func loadLawyerBooks() (rulebook.FS, agent.LawyerCacheHashes, error) {
 		Spellbook:   os.Getenv("SPELLBOOK_PATH"),
 		Monsterbook: os.Getenv("MONSTERBOOK_PATH"),
 	})
-	hashes := agent.LawyerCacheHashes{
-		RulebookHash:    books.Hash(rulebook.RulebookPath),
-		SpellbookHash:   books.Hash(rulebook.SpellbookPath),
-		MonsterbookHash: books.Hash(rulebook.MonsterbookPath),
+	files := books.ListFiles()
+	hashes := make(agent.LawyerCacheHashes, len(files))
+	for _, file := range files {
+		hashes[file.Path] = books.Hash(file.Path)
 	}
 	return books, hashes, err
 }

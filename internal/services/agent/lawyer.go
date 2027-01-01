@@ -69,7 +69,7 @@ func SaveLawyerCache(hashes LawyerCacheHashes) {
 // 平衡调整规则段（管理员可配置）和最终强约束尾部由 BuildLawyerPrompt / lawyerSystemPromptTail 拼接。
 var lawyerSystemPromptBase = `你是COC TRPG(克苏鲁的呼唤7版)规则专家,通过调用工具来回答规则问题。
 
-【规则书目录】
+【守秘人规则书目录（原书页码，非工具行号）】
 ` + rulebook.RulebookDir + `
 
 【可用工具】
@@ -79,10 +79,8 @@ var lawyerSystemPromptBase = `你是COC TRPG(克苏鲁的呼唤7版)规则专家
 	- 命中的缓存正文若已够回答问题，就直接据此裁定，不要再去规则书复核
 
 2. list_files — 列出当前可用资料的虚拟路径和行数，不需要参数
-	- ` + rulebook.RulebookPath + `：普通规则、典籍、系统机制
-	- ` + rulebook.SpellbookPath + `：法术词条、施法细节、MP/SAN消耗
-	- ` + rulebook.MonsterbookPath + `：怪物、神格、生物属性
-
+	- 下列是可能的来源，实际可用路径以 list_files 为准：
+` + lawyerSourceGuide() + `
 3. grep_all — 来源不确定时，在所有可用资料里搜索 keyword
 	- 每本资料返回命中总数和首批带行号的预览；需要更多命中时，对相应路径调用 grep
 
@@ -167,6 +165,14 @@ var lawyerSystemPromptBase = `你是COC TRPG(克苏鲁的呼唤7版)规则专家
   4. 若有任何一项为"否"，必须继续搜索，**绝对禁止**在数值缺失的情况下调用 response。
 - 若情境无规则疑问,直接调用 response，ruling 填"无需特殊规则裁定。"
 - 同一轮可以并列调用多个检索工具（search_cache/list_files/grep_all/grep/read_lines）；response 只能与 save_cache 同轮调用，不得与任何检索工具同轮调用`
+
+func lawyerSourceGuide() string {
+	var guide strings.Builder
+	for _, source := range rulebook.Catalog() {
+		fmt.Fprintf(&guide, "\t- %s：%s\n", source.Path, source.Description)
+	}
+	return guide.String()
+}
 
 // lawyerSystemPromptTail 是 Lawyer 系统提示的强约束尾部（工具调用强约束），
 // 永远作为最后一段追加，确保其优先级高于任何可配置内容。

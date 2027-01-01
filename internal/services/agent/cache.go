@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/llmcoc/server/internal/services/rulebook"
 	"github.com/philippgille/chromem-go"
 )
 
@@ -57,11 +59,7 @@ type cacheNode struct {
 }
 
 // LawyerCacheHashes binds persisted rulings to the exact reference documents used to produce them.
-type LawyerCacheHashes struct {
-	RulebookHash    string `json:"rulebook_hash"`
-	SpellbookHash   string `json:"spellbook_hash"`
-	MonsterbookHash string `json:"monsterbook_hash"`
-}
+type LawyerCacheHashes map[string]string
 
 type persistentLawyerCache struct {
 	Hashes  LawyerCacheHashes  `json:"hashes"`
@@ -72,20 +70,26 @@ type persistentLawyerCache struct {
 type persistentRuling struct {
 	Key   string `json:"key"`
 	Value string `json:"value"`
-	// NOTE: 向量存小端 float32 原始字节(JSON 里是 base64)；缺字段表示该条目还没有向量，旧文件可直接加载。
+	// NOTE: 向量存小端 float32 原始字节(JSON 里是 base64)；缺字段表示该条目还没有向量。
 	Vector   []byte `json:"vector,omitempty"`
 	VecModel string `json:"vec_model,omitempty"`
 }
 
 func (h LawyerCacheHashes) complete() bool {
-	return h.RulebookHash != "" && h.SpellbookHash != "" && h.MonsterbookHash != ""
+	catalog := rulebook.Catalog()
+	if len(h) != len(catalog) {
+		return false
+	}
+	for _, source := range catalog {
+		if h[source.Path] == "" {
+			return false
+		}
+	}
+	return true
 }
 
 func (h LawyerCacheHashes) matches(other LawyerCacheHashes) bool {
-	return h.complete() && other.complete() &&
-		h.RulebookHash == other.RulebookHash &&
-		h.SpellbookHash == other.SpellbookHash &&
-		h.MonsterbookHash == other.MonsterbookHash
+	return h.complete() && other.complete() && maps.Equal(h, other)
 }
 
 // NewLawyerCache creates a new LRU cache with a specified capacity in bytes.
@@ -365,6 +369,9 @@ func decodeVector(b []byte) []float32 {
 
 // SaveToFile writes the cache to path together with the current document hashes.
 func (lc *LawyerCache) SaveToFile(path string, hashes LawyerCacheHashes) error {
+	if !hashes.complete() {
+		return errors.New("lawyer cache requires hashes for the complete rulebook catalog")
+	}
 	lc.mu.RLock()
 	entries := make([]persistentRuling, 0, len(lc.cache))
 	for elem := lc.list.Front(); elem != nil; elem = elem.Next() {
