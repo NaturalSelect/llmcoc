@@ -205,11 +205,21 @@ func LoadProviderFromDB(role models.AgentRole) (Provider, error) {
 	if cfg.ProviderConfigID == nil || cfg.ProviderConfig == nil || !cfg.ProviderConfig.IsActive {
 		return nil, fmt.Errorf("agent %q 未绑定可用的 LLM provider", role)
 	}
-	maxTok := cfg.MaxTokens
-	if maxTok == 0 {
-		maxTok = 1024
+	return NewAgentProvider(cfg), nil
+}
+
+// NewAgentProvider 使用已预加载的非空 ProviderConfig 构造单个 Agent 的基础 Provider。
+func NewAgentProvider(cfg models.AgentConfig) Provider {
+	maxTokens := cfg.MaxTokens
+	if maxTokens == 0 {
+		maxTokens = 1024
 	}
-	return newProviderByType(cfg.ProviderConfig.Provider, cfg.ProviderConfig.APIKey, cfg.ProviderConfig.BaseURL, cfg.ModelName, maxTok, cfg.Temperature, cfg.DisableTemperature, cfg.ThinkingLevel, cfg.ThinkingBudgetTokens, cfg.ImageViaChat), nil
+	base := NewProviderFromConfig(cfg.ProviderConfig, cfg.ModelName, maxTokens, cfg.Temperature, cfg.DisableTemperature, cfg.ThinkingLevel, cfg.ThinkingBudgetTokens, cfg.ImageViaChat)
+	return WithResponsesSettings(base, ResponsesSettings{
+		ProviderID:   cfg.ProviderConfig.ID,
+		Fast:         cfg.ResponsesFast,
+		Continuation: cfg.ResponsesContinuation,
+	})
 }
 
 // StripCodeFence removes markdown code fences from an LLM response.

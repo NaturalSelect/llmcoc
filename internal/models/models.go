@@ -937,7 +937,9 @@ type AgentConfig struct {
 	MaxTokens        int       `gorm:"default:1024" json:"max_tokens"`
 	Temperature      float32   `gorm:"default:0.7;type:real" json:"temperature"`
 	// DisableTemperature 为 true 时不在 API 请求中发送 temperature 参数（用于不支持的模型）
-	DisableTemperature bool `gorm:"default:false" json:"disable_temperature"`
+	DisableTemperature    bool `gorm:"default:false" json:"disable_temperature"`
+	ResponsesFast         bool `gorm:"default:false" json:"responses_fast"`
+	ResponsesContinuation bool `gorm:"default:false" json:"responses_continuation"`
 	// ImageViaChat 为 true 时画图请求改走 /chat/completions 接口而非专用图片生成接口；
 	// 部分画图模型/中转网关只能通过 Chat 接口调用，图片数据在响应的 delta.images[].image_url.url
 	// 字段中以 data URL 形式返回（仅 Painter 角色使用）。

@@ -68,24 +68,17 @@ func (h agentHandle) cacheKey(sessionID string) string {
 }
 
 func newAgentHandleFromConfig(cfg *models.AgentConfig, temperatureOverride *float32) (agentHandle, error) {
-	if cfg == nil {
-		return agentHandle{}, fmt.Errorf("agent config is nil")
-	}
 	if !cfg.IsActive {
 		return agentHandle{config: cfg, enabled: false}, nil
 	}
 	if cfg.ProviderConfigID == nil || cfg.ProviderConfig == nil || !cfg.ProviderConfig.IsActive {
 		return agentHandle{}, fmt.Errorf("agent %q 未绑定可用的 LLM provider", cfg.Role)
 	}
-	maxTok := cfg.MaxTokens
-	if maxTok == 0 {
-		maxTok = 1024
-	}
-	temperature := cfg.Temperature
+	providerConfig := *cfg
 	if temperatureOverride != nil {
-		temperature = *temperatureOverride
+		providerConfig.Temperature = *temperatureOverride
 	}
-	p := llm.NewProviderFromConfig(cfg.ProviderConfig, cfg.ModelName, maxTok, temperature, cfg.DisableTemperature, cfg.ThinkingLevel, cfg.ThinkingBudgetTokens, cfg.ImageViaChat)
+	p := llm.NewAgentProvider(providerConfig)
 	return agentHandle{provider: p, config: cfg, enabled: true}, nil
 }
 
@@ -191,6 +184,7 @@ func Run(ctx context.Context, gctx GameContext) (RunOutput, error) {
 }
 
 var sessionAgents = sync.Map{}
+var sessionConversations sync.Map
 
 func getCachedAgents(sessionID uint) (agent map[models.AgentRole]agentHandle, err error) {
 	tmp, ok := sessionAgents.Load(sessionID)
@@ -206,19 +200,27 @@ func getCachedAgents(sessionID uint) (agent map[models.AgentRole]agentHandle, er
 	return agent, err
 }
 
+func roomConversation(sessionID uint, role string) *llm.Conversation {
+	entry, ok := sessionConversations.Load(sessionID)
+	if !ok {
+		entry, _ = sessionConversations.LoadOrStore(sessionID, &sync.Map{})
+	}
+	conversations := entry.(*sync.Map)
+	conversation, ok := conversations.Load(role)
+	if !ok {
+		conversation, _ = conversations.LoadOrStore(role, &llm.Conversation{})
+	}
+	return conversation.(*llm.Conversation)
+}
+
 func deleteCachedAgents(sessionID uint) {
+	sessionConversations.Delete(sessionID)
 	sessionAgents.Delete(sessionID)
 }
 
 func ClearAllCachedAgents() {
-	agents := make([]uint, 0)
-	sessionAgents.Range(func(key, value any) bool {
-		agents = append(agents, key.(uint))
-		return true
-	})
-	for _, id := range agents {
-		sessionAgents.Delete(id)
-	}
+	sessionConversations.Clear()
+	sessionAgents.Clear()
 }
 
 func cleanPlayerVisibleText(text string) string {

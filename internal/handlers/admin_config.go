@@ -3,6 +3,8 @@ package handlers
 
 import (
 	"context"
+	"errors"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -13,6 +15,7 @@ import (
 	"github.com/llmcoc/server/internal/models"
 	"github.com/llmcoc/server/internal/services/agent"
 	"github.com/llmcoc/server/internal/services/llm"
+	"gorm.io/gorm"
 )
 
 var adminConfigLog = logging.For("admin_config")
@@ -128,6 +131,7 @@ func AdminUpdateProvider(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "更新失败"})
 		return
 	}
+	agent.ClearAllCachedAgents()
 	models.DB.First(&p, id)
 	adminConfigLog.Info("update provider ok", "id", p.ID, "name", p.Name)
 	c.JSON(http.StatusOK, toProviderView(p))
@@ -209,6 +213,27 @@ func AdminUpdateAgent(c *gin.Context) {
 		}
 	}
 
+	responsesFast, validFast := agentSettingBool(raw, "responses_fast")
+	responsesContinuation, validContinuation := agentSettingBool(raw, "responses_continuation")
+	if !validFast || !validContinuation {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "快速模式和 WebSocket 续接必须使用布尔值"})
+		return
+	}
+	if responsesFast || responsesContinuation {
+		var provider models.LLMProviderConfig
+		if providerConfigID != nil {
+			err := models.DB.First(&provider, *providerConfigID).Error
+			if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": "读取提供商失败"})
+				return
+			}
+		}
+		if message := responsesSettingsError(provider.Provider, models.AgentRole(role), responsesContinuation); message != "" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": message})
+			return
+		}
+	}
+
 	modelName, _ := raw["model_name"].(string)
 	maxTokens := int(toFloat(raw["max_tokens"]))
 	// NOTE: 不同模型的上下文窗口差异很大,0 表示不开启阈值 trim(director)或回落默认值(companion)。
@@ -269,6 +294,8 @@ func AdminUpdateAgent(c *gin.Context) {
 		"context_window":         contextWindow,
 		"temperature":            temperature,
 		"disable_temperature":    disableTemperature,
+		"responses_fast":         responsesFast,
+		"responses_continuation": responsesContinuation,
 		"image_via_chat":         imageViaChat,
 		"diffusion_mode":         diffusionMode,
 		"with_jailbreak":         withJailbreak,
@@ -281,39 +308,75 @@ func AdminUpdateAgent(c *gin.Context) {
 
 	var agentCfg models.AgentConfig
 	result := models.DB.Where("role = ?", role).First(&agentCfg)
-	if result.Error != nil {
-		// Create
+	switch {
+	case errors.Is(result.Error, gorm.ErrRecordNotFound):
 		active := true
 		if isActive != nil {
 			active = *isActive
 		}
 		agentCfg = models.AgentConfig{
-			Role:                 models.AgentRole(role),
-			ProviderConfigID:     providerConfigID,
-			ModelName:            modelName,
-			MaxTokens:            maxTokens,
-			ContextWindow:        contextWindow,
-			Temperature:          temperature,
-			DisableTemperature:   disableTemperature,
-			ImageViaChat:         imageViaChat,
-			DiffusionMode:        diffusionMode,
-			WithJailbreak:        withJailbreak,
-			ThinkingLevel:        thinkingLevel,
-			ThinkingBudgetTokens: thinkingBudgetTokens,
-			IsActive:             active,
+			Role:                  models.AgentRole(role),
+			ProviderConfigID:      providerConfigID,
+			ModelName:             modelName,
+			MaxTokens:             maxTokens,
+			ContextWindow:         contextWindow,
+			Temperature:           temperature,
+			DisableTemperature:    disableTemperature,
+			ResponsesFast:         responsesFast,
+			ResponsesContinuation: responsesContinuation,
+			ImageViaChat:          imageViaChat,
+			DiffusionMode:         diffusionMode,
+			WithJailbreak:         withJailbreak,
+			ThinkingLevel:         thinkingLevel,
+			ThinkingBudgetTokens:  thinkingBudgetTokens,
+			IsActive:              active,
 		}
-		models.DB.Create(&agentCfg)
-	} else {
-		models.DB.Model(&agentCfg).Updates(updates)
+		result = models.DB.Create(&agentCfg)
+	case result.Error == nil:
+		result = models.DB.Model(&agentCfg).Updates(updates)
 	}
-
-	models.DB.Preload("ProviderConfig").First(&agentCfg, agentCfg.ID)
+	if result.Error != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "保存 Agent 配置失败"})
+		return
+	}
+	agent.ClearAllCachedAgents()
+	if err := models.DB.Preload("ProviderConfig").First(&agentCfg, agentCfg.ID).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "读取已保存的 Agent 配置失败"})
+		return
+	}
 	if agentCfg.ProviderConfig != nil {
 		agentCfg.ProviderConfig.APIKey = ""
 	}
 	adminConfigLog.Info("update agent ok", "role", role, "provider_config_id", providerConfigID, "model", modelName)
 	c.JSON(http.StatusOK, agentCfg)
-	agent.ClearAllCachedAgents()
+}
+
+func agentSettingBool(raw map[string]any, key string) (bool, bool) {
+	value, exists := raw[key]
+	if !exists {
+		return false, true
+	}
+	flag, ok := value.(bool)
+	return flag, ok
+}
+
+func responsesSettingsError(provider string, role models.AgentRole, continuation bool) string {
+	if provider != "openai-responses" {
+		return "快速模式和 WebSocket 续接要求绑定 OpenAI Responses 提供商"
+	}
+	switch role {
+	case models.AgentRolePainter, models.AgentRolePainterNSFW, models.AgentRolePainterHQ, models.AgentRoleEmbedding, models.AgentRoleSystemOne:
+		return "快速模式和 WebSocket 续接仅适用于文本 Agent"
+	}
+	if continuation {
+		switch role {
+		case models.AgentRoleDirector, models.AgentRoleDirectorNSFW, models.AgentRoleCompanion, models.AgentRoleLawyer,
+			models.AgentRoleChore, models.AgentRoleArchitect, models.AgentRoleCompiler, models.AgentRoleQAGuard:
+		default:
+			return "WebSocket 续接仅适用于支持多轮工具调用的 Agent"
+		}
+	}
+	return ""
 }
 
 // toFloat safely coerces a JSON-decoded any value to float64.
@@ -347,11 +410,13 @@ func AdminPingProvider(c *gin.Context) {
 }
 
 type pingProviderRequest struct {
-	ModelName     string `json:"model_name"`
-	Mode          string `json:"mode"`
-	Role          string `json:"role"`
-	ImageViaChat  bool   `json:"image_via_chat"`
-	DiffusionMode bool   `json:"diffusion_mode"`
+	ModelName             string `json:"model_name"`
+	Mode                  string `json:"mode"`
+	Role                  string `json:"role"`
+	ImageViaChat          bool   `json:"image_via_chat"`
+	DiffusionMode         bool   `json:"diffusion_mode"`
+	ResponsesFast         bool   `json:"responses_fast"`
+	ResponsesContinuation bool   `json:"responses_continuation"`
 }
 
 func adminPingProviderWithFactory(c *gin.Context, factory ProviderFactory) {
@@ -367,10 +432,24 @@ func adminPingProviderWithFactory(c *gin.Context, factory ProviderFactory) {
 	}
 
 	var req pingProviderRequest
-	_ = c.ShouldBindJSON(&req)
+	if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
 	req.ModelName = strings.TrimSpace(req.ModelName)
 	req.Mode = strings.ToLower(strings.TrimSpace(req.Mode))
 	req.Role = strings.ToLower(strings.TrimSpace(req.Role))
+	withResponsesSettings := req.ResponsesFast || req.ResponsesContinuation
+	if withResponsesSettings {
+		if req.Mode != "" && req.Mode != "chat" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "快速模式和 WebSocket 续接仅适用于文本 Agent"})
+			return
+		}
+		if message := responsesSettingsError(p.Provider, models.AgentRole(req.Role), req.ResponsesContinuation); message != "" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": message})
+			return
+		}
+	}
 	if req.Mode == "image" || req.Role == string(models.AgentRolePainter) || req.Role == string(models.AgentRolePainterNSFW) || req.Role == string(models.AgentRolePainterHQ) {
 		adminPingImageProvider(c, factory, &p, req.ModelName, req.ImageViaChat, req.DiffusionMode)
 		return
@@ -392,7 +471,20 @@ func adminPingProviderWithFactory(c *gin.Context, factory ProviderFactory) {
 	defer cancel()
 
 	start := time.Now()
-	_, err := provider.Chat(ctx, "admin:ping", []llm.ChatMessage{{Role: "user", Content: "Reply with: pong"}})
+	messages := []llm.ChatMessage{{Role: "user", Content: "Reply with: pong"}}
+	var err error
+	if withResponsesSettings {
+		provider = llm.WithResponsesSettings(provider, llm.ResponsesSettings{
+			ProviderID: p.ID, Fast: req.ResponsesFast, Continuation: req.ResponsesContinuation,
+		})
+		var conversation llm.Conversation
+		provider, err = conversation.Bind(provider)
+		if err == nil {
+			_, err = provider.ChatWithTools(ctx, "admin:ping", messages, nil)
+		}
+	} else {
+		_, err = provider.Chat(ctx, "admin:ping", messages)
+	}
 	latencyMs := time.Since(start).Milliseconds()
 
 	if err != nil {

@@ -53,8 +53,10 @@ var retryCode4xx = map[int]bool{
 type fantasyProvider struct {
 	lm          fantasy.LanguageModel
 	isAnthropic bool
-	// isResponses 为 true 时请求走 POST {base}/responses，无状态(store=false)，推理内容不回放。
-	isResponses bool
+	// NOTE: Responses 默认走 HTTP；只有 Conversation.Bind 为普通对话绑定 WebSocket。
+	isResponses       bool
+	responsesSettings ResponsesSettings
+	responsesSocketLM fantasy.LanguageModel
 	// NOTE: jsonLM 只有 Responses 分支设置：json_object 需要写进请求体的 text.format，而 fantasy 的
 	// Responses 实现没有对应的逐次调用选项，只能另建一个带客户端级 text.format 的 LanguageModel。
 	jsonLM      fantasy.LanguageModel
@@ -107,23 +109,6 @@ func newFantasyProvider(kind providerKind, apiKey, baseURL, model string, maxTok
 		if reasoningEffort == "" {
 			reasoningEffort = defaultReasoningEffort
 		}
-		// NOTE: fantasy 默认只对名字含 gpt-4/gpt-5 的模型走 Responses，其余静默回落 chat completions，
-		// 所以用 WithResponsesAPIFunc 让所有模型名都走 /responses。
-		base := func(extra ...option.RequestOption) []fantasyopenai.Option {
-			opts := []fantasyopenai.Option{
-				fantasyopenai.WithAPIKey(apiKey),
-				fantasyopenai.WithHTTPClient(llmHTTPClient),
-				fantasyopenai.WithUseResponsesAPI(),
-				fantasyopenai.WithResponsesAPIFunc(func(string) bool { return true }),
-			}
-			if baseURL != "" {
-				opts = append(opts, fantasyopenai.WithBaseURL(baseURL))
-			}
-			if len(extra) > 0 {
-				opts = append(opts, fantasyopenai.WithSDKOptions(extra...))
-			}
-			return opts
-		}
 		// NOTE: fork 的 fantasy 把除 gpt-3/gpt-4/chatgpt/-chat 以外的名字都当推理模型并自己写 reasoning；
 		// 名字命中那几类(如 deepseek-chat)的会被丢掉，所以后台显式选了强度时仍用客户端级 JSON 覆盖强制写入。
 		// 显式选 none 不强制写入；留空只走默认值，由 fantasy 按模型名决定发不发。
@@ -131,21 +116,14 @@ func newFantasyProvider(kind providerKind, apiKey, baseURL, model string, maxTok
 		if explicitEffort != "" && explicitEffort != "none" {
 			sdk = append(sdk, option.WithJSONSet("reasoning.effort", explicitEffort))
 		}
-		provider, err := fantasyopenai.New(base(sdk...)...)
-		if err != nil {
-			return nil, err
-		}
-		lm, err = provider.LanguageModel(context.Background(), model)
+		var err error
+		lm, err = newResponsesLanguageModel(apiKey, baseURL, model, fantasyopenai.WithSDKOptions(sdk...))
 		if err != nil {
 			return nil, err
 		}
 		// NOTE: 每次都新建切片再追加，避免两个客户端共享底层数组而互相串选项。
 		jsonSDK := append(append([]option.RequestOption{}, sdk...), option.WithJSONSet("text.format", map[string]string{"type": "json_object"}))
-		jsonProvider, err := fantasyopenai.New(base(jsonSDK...)...)
-		if err != nil {
-			return nil, err
-		}
-		jsonLM, err = jsonProvider.LanguageModel(context.Background(), model)
+		jsonLM, err = newResponsesLanguageModel(apiKey, baseURL, model, fantasyopenai.WithSDKOptions(jsonSDK...))
 		if err != nil {
 			return nil, err
 		}
@@ -464,7 +442,12 @@ func (p *fantasyProvider) buildProviderOptions(ctx context.Context, cacheKey str
 	}
 
 	if p.isResponses {
-		opts := &fantasyopenai.ResponsesProviderOptions{}
+		store := false
+		opts := &fantasyopenai.ResponsesProviderOptions{Store: &store}
+		if p.responsesSettings.Fast {
+			tier := fantasyopenai.ServiceTierFast
+			opts.ServiceTier = &tier
+		}
 		if p.reasoningEffort != "" {
 			effort := fantasyopenai.ReasoningEffort(p.reasoningEffort)
 			opts.ReasoningEffort = &effort
@@ -709,33 +692,40 @@ func IsUnexpectedEOF(err error) bool {
 	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
 }
 
+func (p *fantasyProvider) chatModel(jsonMode bool) fantasy.LanguageModel {
+	if jsonMode && p.jsonLM != nil {
+		return p.jsonLM
+	}
+	if !jsonMode && p.responsesSocketLM != nil {
+		return p.responsesSocketLM
+	}
+	return p.lm
+}
+
 // chat 是 Chat/JsonChat/ChatWithTools 共用的内部实现：始终走 Stream 而非 Generate 并在内部
 // 聚合成完整结果——部分网关/反向代理对长耗时的非流式请求（尤其是 reasoning_effort=high 的
 // 模型）会因响应体迟迟无字节而触发空闲超时；流式请求持续有字节到达，可以规避这类超时。
-// 重试整段请求(换新连接)最多 maxRetries 次，只处理连接/传输错误，不处理"空响应"——那是
-// 调用方 Chat/JsonChat/ChatWithTools 各自的职责。
+// NOTE: HTTP 的连接/传输错误才在这里重试；WebSocket 交给 Fantasy 判断能否安全重发。
 func (p *fantasyProvider) chat(ctx context.Context, cacheKey string, messages []ChatMessage, jsonMode bool, tools []ToolDefinition) (content, reasoning string, blocks []ReasoningBlock, toolCalls []ToolCall, usage Usage, err error) {
 	start := time.Now()
 	role := roleFromCacheKey(cacheKey)
 	defer func() { recordLatency(role, p.model, "chat", time.Since(start), err) }()
 
 	call := p.buildCall(ctx, cacheKey, messages, jsonMode, tools)
+	lm := p.chatModel(jsonMode)
 
 	var res streamResult
 	for attempt := 0; attempt < maxRetries; attempt++ {
 		attemptStart := time.Now()
 		var stream fantasy.StreamResponse
-		lm := p.lm
-		if jsonMode && len(tools) == 0 && p.jsonLM != nil {
-			lm = p.jsonLM
-		}
 		stream, err = lm.Stream(ctx, call)
 		if err == nil {
 			res, err = p.consumeStream(stream, nil)
 		}
 		log.Debug("chat attempt done", "model", p.model, "attempt", attempt+1,
 			"elapsed_ms", float64(time.Since(attemptStart).Microseconds())/1000)
-		if err == nil || !isRetryableFantasyError(err) {
+		// NOTE: WS 请求可能已经送达；只有 Fantasy 能判断何时可以安全地重新发送。
+		if err == nil || (!jsonMode && p.responsesSocketLM != nil) || !isRetryableFantasyError(err) {
 			break
 		}
 		log.Warn("chat attempt failed, retrying", "attempt", attempt+1, "max_retries", maxRetries, "err", err)
@@ -770,6 +760,9 @@ func (p *fantasyProvider) Chat(ctx context.Context, cacheKey string, messages []
 	var err error
 	for i := 0; i < 3; i++ {
 		msg, _, _, _, _, err = p.chat(ctx, cacheKey, messages, false, nil)
+		if p.responsesSocketLM != nil {
+			return msg, err
+		}
 		if err != nil {
 			log.Error("chat error", "err", err)
 			continue
@@ -798,7 +791,7 @@ func (p *fantasyProvider) JsonChat(ctx context.Context, cacheKey string, message
 }
 
 // ChatWithTools 发起一次支持原生 tool calling 的对话；模型既不返回文本也不请求工具调用时
-// 视为一次可重试的空响应，3 次后返回 ErrEmptyLLMResponse。
+// 视为空响应；HTTP 最多尝试 3 次，WebSocket 只尝试一次。
 func (p *fantasyProvider) ChatWithTools(ctx context.Context, cacheKey string, messages []ChatMessage, tools []ToolDefinition) (ToolChatResult, error) {
 	var lastErr error
 	for i := 0; i < 3; i++ {
@@ -806,10 +799,16 @@ func (p *fantasyProvider) ChatWithTools(ctx context.Context, cacheKey string, me
 		if err != nil {
 			log.Error("chat with tools error", "err", err)
 			lastErr = err
+			if p.responsesSocketLM != nil {
+				break
+			}
 			continue
 		}
 		if content == "" && len(toolCalls) == 0 {
 			lastErr = nil
+			if p.responsesSocketLM != nil {
+				break
+			}
 			continue
 		}
 		return ToolChatResult{Content: content, ToolCalls: toolCalls, ReasoningBlocks: blocks, Reasoning: reasoning, Usage: usage}, nil
@@ -821,7 +820,7 @@ func (p *fantasyProvider) ChatWithTools(ctx context.Context, cacheKey string, me
 }
 
 // ChatStream 复刻旧实现的"探测首个事件"语义：只有连接尚未产出任何事件就失败时才整体重试
-// (换一次新连接)；一旦已经开始消费流(哪怕只收到一个非文本事件)后再失败，就不再重试，直接
+// (HTTP 换一次新连接，WebSocket 不在这里重试)；一旦已经开始消费流(哪怕只收到一个非文本事件)后再失败，就不再重试，直接
 // 把错误交给 errCh——重试会导致已转发内容前面再拼一段重复内容。
 func (p *fantasyProvider) ChatStream(ctx context.Context, cacheKey string, messages []ChatMessage, historyTools []ToolDefinition) (<-chan string, <-chan error, error) {
 	start := time.Now()
@@ -833,14 +832,14 @@ func (p *fantasyProvider) ChatStream(ctx context.Context, cacheKey string, messa
 	var first fantasy.StreamPart
 	var hasFirst bool
 	for attempt := 0; attempt < maxRetries; attempt++ {
-		s, err := p.lm.Stream(ctx, call)
+		s, err := p.chatModel(false).Stream(ctx, call)
 		if err != nil {
 			return nil, nil, fmt.Errorf("LLM chat stream error: %w", err)
 		}
 		n, st := iter.Pull(s)
 		part, ok := firstNonWarning(n)
 		if ok && part.Type == fantasy.StreamPartTypeError {
-			if isRetryableFantasyError(part.Error) && attempt < maxRetries-1 {
+			if p.responsesSocketLM == nil && isRetryableFantasyError(part.Error) && attempt < maxRetries-1 {
 				st()
 				log.Warn("chat stream attempt failed, retrying", "attempt", attempt+1, "max_retries", maxRetries, "err", part.Error)
 				select {
@@ -926,7 +925,7 @@ func (p *fantasyProvider) ChatStream(ctx context.Context, cacheKey string, messa
 }
 
 // ChatStreamTools 是 tool_choice=auto 的流式对话。首事件探测与重试语义和 ChatStream 一致：
-// 只有连接尚未产出任何事件就失败时才整体重试；流开始后出错，把已聚合的部分结果连同错误一起返回，
+// 只有 HTTP 连接尚未产出任何事件就失败时才整体重试；流开始后出错，把已聚合的部分结果连同错误一起返回，
 // 由调用方决定丢弃还是保留。
 func (p *fantasyProvider) ChatStreamTools(ctx context.Context, cacheKey string, messages []ChatMessage, tools []ToolDefinition, onText func(string)) (ToolChatResult, error) {
 	start := time.Now()
@@ -938,7 +937,7 @@ func (p *fantasyProvider) ChatStreamTools(ctx context.Context, cacheKey string, 
 	var first fantasy.StreamPart
 	var hasFirst bool
 	for attempt := 0; attempt < maxRetries; attempt++ {
-		s, err := p.lm.Stream(ctx, call)
+		s, err := p.chatModel(false).Stream(ctx, call)
 		if err != nil {
 			recordLatency(role, p.model, "stream", time.Since(start), err)
 			return ToolChatResult{}, fmt.Errorf("LLM chat stream error: %w", err)
@@ -946,7 +945,7 @@ func (p *fantasyProvider) ChatStreamTools(ctx context.Context, cacheKey string, 
 		n, st := iter.Pull(s)
 		part, ok := firstNonWarning(n)
 		if ok && part.Type == fantasy.StreamPartTypeError {
-			if isRetryableFantasyError(part.Error) && attempt < maxRetries-1 {
+			if p.responsesSocketLM == nil && isRetryableFantasyError(part.Error) && attempt < maxRetries-1 {
 				st()
 				log.Warn("chat stream tools attempt failed, retrying", "attempt", attempt+1, "max_retries", maxRetries, "err", part.Error)
 				select {

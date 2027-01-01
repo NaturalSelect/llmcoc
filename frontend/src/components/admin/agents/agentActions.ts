@@ -1,7 +1,5 @@
-import type { AgentFormState } from '@/api/adminTypesCore'
+import type { AgentFormState, ProviderConfig } from '@/api/adminTypesCore'
 import { agentLabel } from './agentRoles'
-
-// NOTE: 保存/测试模型的请求体构造，字段与旧 admin.js 的 saveAgent / pingAgentModel 逐项一致
 
 export function isPainterRole(role: string): boolean {
   return role === 'painter' || role === 'painter_nsfw' || role === 'painter_hq'
@@ -24,7 +22,27 @@ export function contextWindowPlaceholder(role: string): string {
   return role === 'companion' ? '0 = 使用默认 100000' : '0 = 不整体裁剪历史'
 }
 
-export function buildSavePayload(ag: AgentFormState) {
+// NOTE: 续接只开放给后端已支持的多轮工具角色。
+const responsesContinuationRoles = new Set([
+  'director', 'director_nsfw', 'companion', 'lawyer', 'chore', 'architect', 'compiler', 'qa_guard',
+])
+
+export function responsesAvailability(ag: AgentFormState, providers: readonly ProviderConfig[]) {
+  const provider = providers.find((p) => p.id === ag.provider_config_id)
+  const fast = provider?.provider === 'openai-responses' &&
+    !isPainterRole(ag.role) && !isEmbeddingRole(ag.role) && !isSystemOneRole(ag.role)
+  return { fast, continuation: fast && responsesContinuationRoles.has(ag.role) }
+}
+
+function responsesFlags(ag: AgentFormState, providers: readonly ProviderConfig[]) {
+  const { fast, continuation } = responsesAvailability(ag, providers)
+  return {
+    responses_fast: fast && ag.responses_fast,
+    responses_continuation: continuation && ag.responses_continuation,
+  }
+}
+
+export function buildSavePayload(ag: AgentFormState, providers: readonly ProviderConfig[]) {
   return {
     provider_config_id: ag.provider_config_id || null,
     model_name: ag.model_name,
@@ -32,6 +50,7 @@ export function buildSavePayload(ag: AgentFormState) {
     context_window: ag.context_window || 0,
     temperature: ag.temperature,
     disable_temperature: ag.disable_temperature || false,
+    ...responsesFlags(ag, providers),
     image_via_chat: ag.image_via_chat || false,
     diffusion_mode: ag.diffusion_mode || false,
     with_jailbreak: ag.with_jailbreak || false,
@@ -53,6 +72,8 @@ export interface PingPayload {
   model_name: string
   role: string
   mode?: 'image' | 'embedding' | 'systemone'
+  responses_fast?: boolean
+  responses_continuation?: boolean
   image_via_chat?: boolean
   diffusion_mode?: boolean
 }
@@ -61,7 +82,7 @@ export type PingPlan =
   | { ok: false; error: string }
   | { ok: true; providerId: number; role: string; isPainter: boolean; key: string; payload: PingPayload }
 
-export function planPing(ag: AgentFormState): PingPlan {
+export function planPing(ag: AgentFormState, providers: readonly ProviderConfig[]): PingPlan {
   const providerId = ag.provider_config_id ? Number(ag.provider_config_id) : 0
   const modelName = (ag.model_name || '').trim()
   if (!providerId) return { ok: false, error: '请先选择 Provider' }
@@ -78,6 +99,10 @@ export function planPing(ag: AgentFormState): PingPlan {
     payload.mode = 'embedding'
   } else if (isSystemOneRole(role)) {
     payload.mode = 'systemone'
+  } else {
+    const flags = responsesFlags(ag, providers)
+    if (flags.responses_fast) payload.responses_fast = true
+    if (flags.responses_continuation) payload.responses_continuation = true
   }
   return { ok: true, providerId, role, isPainter, key: `${role}:${providerId}`, payload }
 }

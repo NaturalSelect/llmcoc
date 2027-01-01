@@ -175,13 +175,13 @@ func (DefaultCompanion) RunCompanion(ctx context.Context, env CompanionEnv) erro
 	// NOTE: 运行内上下文又满时只总结一次，成败都不重试，免得总结持续失败时每轮白调一次 LLM。
 	var full, compacted bool
 	finalMsgs, loopErr := runToolLoop(ctx, toolLoopOptions{
-		room:      nil,
-		handle:    handle,
-		stage:     "companion",
-		msgs:      msgs,
-		tools:     companionTools(),
-		maxRounds: companionMaxRounds,
-		dispatch:  run.dispatch,
+		handle:             handle,
+		conversationRoomID: view.SessionID,
+		stage:              "companion",
+		msgs:               msgs,
+		tools:              companionTools(),
+		maxRounds:          companionMaxRounds,
+		dispatch:           run.dispatch,
 		afterCall: func(usage llm.Usage, msgs []llm.ChatMessage) []llm.ChatMessage {
 			out, f := cm.observe(usage, msgs)
 			full = f

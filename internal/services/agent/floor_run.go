@@ -298,18 +298,19 @@ func run(ctx context.Context, gctx GameContext) (RunOutput, error) {
 	round := 0
 	directorStart := time.Now()
 	finalMsgs, loopErr := runToolLoop(ctx, toolLoopOptions{
-		handle:           archive.handle,
-		stage:            "director",
-		msgs:             kpMsgs,
-		tools:            archive.tools,
-		cacheKeyOverride: archive.cacheKey,
-		maxRounds:        0,
-		batchPolicy:      directorBatchPolicy(&fr.combat, &fr.chase, &fr.roundClosed, &gctx, emitProgress),
-		batchDispatch:    fr.guard.wrapDispatch(directorBatchDispatch(st)),
-		afterCall:        fr.afterCall,
-		afterDispatch:    fr.afterDispatch,
-		renderResult:     renderDirectorToolResult,
-		callRound:        fr.callRound,
+		handle:             archive.handle,
+		conversationRoomID: sid,
+		stage:              "director",
+		msgs:               kpMsgs,
+		tools:              archive.tools,
+		cacheKeyOverride:   archive.cacheKey,
+		maxRounds:          0,
+		batchPolicy:        directorBatchPolicy(&fr.combat, &fr.chase, &fr.roundClosed, &gctx, emitProgress),
+		batchDispatch:      fr.guard.wrapDispatch(directorBatchDispatch(st)),
+		afterCall:          fr.afterCall,
+		afterDispatch:      fr.afterDispatch,
+		renderResult:       renderDirectorToolResult,
+		callRound:          fr.callRound,
 		beforeRound: func(r int) {
 			round = r
 			debugf("KP", "session=%d floor=%d round=%d — calling LLM", sid, floor, r)

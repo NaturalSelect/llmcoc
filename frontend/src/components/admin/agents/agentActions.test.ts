@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import type { AgentFormState } from '@/api/adminTypesCore'
+import type { AgentFormState, ProviderConfig } from '@/api/adminTypesCore'
 import {
   buildSavePayload,
   contextWindowPlaceholder,
@@ -11,6 +11,7 @@ import {
   pingLoadingKey,
   pingSuccessMessage,
   planPing,
+  responsesAvailability,
   savedMessage,
 } from './agentActions'
 
@@ -24,6 +25,8 @@ function form(over: Partial<AgentFormState> = {}): AgentFormState {
     context_window: 0,
     temperature: 0.7,
     disable_temperature: false,
+    responses_fast: false,
+    responses_continuation: false,
     image_via_chat: false,
     diffusion_mode: false,
     with_jailbreak: false,
@@ -33,6 +36,13 @@ function form(over: Partial<AgentFormState> = {}): AgentFormState {
     ...over,
   }
 }
+
+const providers: ProviderConfig[] = [
+  { id: 4, name: 'Responses', provider: 'openai-responses', base_url: '', api_key_set: true, is_active: true },
+  { id: 9, name: 'Chat Completions', provider: 'openai', base_url: '', api_key_set: true, is_active: true },
+]
+
+const enabledResponses = { responses_fast: true, responses_continuation: true }
 
 describe('角色判定', () => {
   test('painter 系与上下文窗口角色', () => {
@@ -70,9 +80,45 @@ describe('角色判定', () => {
   })
 })
 
+describe('Responses 开关', () => {
+  test.each(['director', 'director_nsfw', 'companion', 'lawyer', 'chore', 'architect', 'compiler', 'qa_guard'])(
+    '%s 支持两个开关',
+    (role) => {
+      expect(responsesAvailability(form({ role }), providers)).toEqual({ fast: true, continuation: true })
+    },
+  )
+
+  test.each(['parser', 'diffusion_translator'])('%s 只支持快速模式，保存和测试都不会提交续接', (role) => {
+    const draft = form({ role, ...enabledResponses })
+    expect(responsesAvailability(draft, providers)).toEqual({ fast: true, continuation: false })
+    expect(buildSavePayload(draft, providers)).toMatchObject({ responses_fast: true, responses_continuation: false })
+    const plan = planPing(draft, providers)
+    expect(plan).toMatchObject({ payload: { role, responses_fast: true } })
+    expect(plan).not.toHaveProperty('payload.responses_continuation')
+  })
+
+  test.each(['painter', 'painter_nsfw', 'painter_hq', 'embedding', 'systemone'])(
+    '%s 即使绑定 Responses 也不提交隐藏的开关',
+    (role) => {
+      const draft = form({ role, ...enabledResponses })
+      expect(responsesAvailability(draft, providers)).toEqual({ fast: false, continuation: false })
+      expect(buildSavePayload(draft, providers)).toMatchObject({ responses_fast: false, responses_continuation: false })
+      const plan = planPing(draft, providers)
+      expect(plan.ok).toBe(true)
+      expect(plan).not.toHaveProperty('payload.responses_fast')
+      expect(plan).not.toHaveProperty('payload.responses_continuation')
+    },
+  )
+
+  test.each(['', 9, 123] as const)('当前绑定 %s 不支持 Responses 时，保存不会提交隐藏的 true', (provider_config_id) => {
+    const draft = form({ provider_config_id, ...enabledResponses })
+    expect(buildSavePayload(draft, providers)).toMatchObject({ responses_fast: false, responses_continuation: false })
+  })
+})
+
 describe('buildSavePayload', () => {
   test('未绑定提供商（空串）提交 null，缺省数值归零，字符串原样提交', () => {
-    const p = buildSavePayload(form({ provider_config_id: '', context_window: '', thinking_budget_tokens: '' }))
+    const p = buildSavePayload(form({ provider_config_id: '', context_window: '', thinking_budget_tokens: '' }), providers)
     expect(p).toStrictEqual({
       provider_config_id: null,
       model_name: ' gpt-4o ',
@@ -80,6 +126,8 @@ describe('buildSavePayload', () => {
       context_window: 0,
       temperature: 0.7,
       disable_temperature: false,
+      responses_fast: false,
+      responses_continuation: false,
       image_via_chat: false,
       diffusion_mode: false,
       with_jailbreak: false,
@@ -91,11 +139,14 @@ describe('buildSavePayload', () => {
 
   test('保留已绑定的提供商与各开关；清空的 max_tokens 原样提交给后端校验', () => {
     const p = buildSavePayload(
-      form({ provider_config_id: 9, disable_temperature: true, with_jailbreak: true, thinking_level: 'xhigh', thinking_budget_tokens: 2048, max_tokens: '', is_active: false }),
+      form({ provider_config_id: 4, disable_temperature: true, with_jailbreak: true, thinking_level: 'xhigh', thinking_budget_tokens: 2048, max_tokens: '', is_active: false, ...enabledResponses }),
+      providers,
     )
     expect(p).toMatchObject({
-      provider_config_id: 9,
+      provider_config_id: 4,
       disable_temperature: true,
+      responses_fast: true,
+      responses_continuation: true,
       with_jailbreak: true,
       thinking_level: 'xhigh',
       thinking_budget_tokens: 2048,
@@ -111,12 +162,12 @@ describe('buildSavePayload', () => {
 
 describe('planPing', () => {
   test('未选提供商 / 未填模型名给出旧文案，提供商优先判断', () => {
-    expect(planPing(form({ provider_config_id: '', model_name: '' }))).toStrictEqual({ ok: false, error: '请先选择 Provider' })
-    expect(planPing(form({ model_name: '   ' }))).toStrictEqual({ ok: false, error: '请先填写模型名称' })
+    expect(planPing(form({ provider_config_id: '', model_name: '' }), providers)).toStrictEqual({ ok: false, error: '请先选择 Provider' })
+    expect(planPing(form({ model_name: '   ' }), providers)).toStrictEqual({ ok: false, error: '请先填写模型名称' })
   })
 
   test('文本角色：模型名去空格，不带 mode', () => {
-    expect(planPing(form())).toStrictEqual({
+    expect(planPing(form(), providers)).toStrictEqual({
       ok: true,
       providerId: 4,
       role: 'director',
@@ -127,7 +178,7 @@ describe('planPing', () => {
   })
 
   test('画图角色：附带 image 模式与两个开关', () => {
-    const plan = planPing(form({ role: 'painter_nsfw', provider_config_id: 2, model_name: 'dall-e-3', diffusion_mode: true }))
+    const plan = planPing(form({ role: 'painter_nsfw', provider_config_id: 2, model_name: 'dall-e-3', diffusion_mode: true }), providers)
     expect(plan).toMatchObject({
       ok: true,
       isPainter: true,
@@ -137,7 +188,7 @@ describe('planPing', () => {
   })
 
   test('embedding 角色：附带 embedding 模式，不带画图开关', () => {
-    const plan = planPing(form({ role: 'embedding', provider_config_id: 3, model_name: ' text-embedding-3-small ' }))
+    const plan = planPing(form({ role: 'embedding', provider_config_id: 3, model_name: ' text-embedding-3-small ' }), providers)
     expect(plan).toStrictEqual({
       ok: true,
       providerId: 3,
@@ -149,7 +200,7 @@ describe('planPing', () => {
   })
 
   test('systemone 角色：附带 systemone 模式，不带画图开关', () => {
-    const plan = planPing(form({ role: 'systemone', provider_config_id: 4, model_name: ' jev-latest ' }))
+    const plan = planPing(form({ role: 'systemone', provider_config_id: 4, model_name: ' jev-latest ' }), providers)
     expect(plan).toStrictEqual({
       ok: true,
       providerId: 4,
@@ -160,8 +211,15 @@ describe('planPing', () => {
     })
   })
 
+  test('非 Responses 提供商忽略隐藏的 true', () => {
+    const plan = planPing(form({ provider_config_id: 9, ...enabledResponses }), providers)
+    expect(plan).toMatchObject({ ok: true, providerId: 9 })
+    expect(plan).not.toHaveProperty('payload.responses_fast')
+    expect(plan).not.toHaveProperty('payload.responses_continuation')
+  })
+
   test('提供商 ID 无法转成数字时视为未选', () => {
-    expect(planPing(form({ provider_config_id: 'abc' as unknown as number }))).toStrictEqual({ ok: false, error: '请先选择 Provider' })
+    expect(planPing(form({ provider_config_id: 'abc' as unknown as number }), providers)).toStrictEqual({ ok: false, error: '请先选择 Provider' })
   })
 })
 

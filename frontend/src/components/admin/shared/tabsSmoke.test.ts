@@ -2,6 +2,9 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+import type { AgentConfigRow, ProviderConfig } from '@/api/adminTypesCore'
+import AgentCard from '@/components/admin/agents/AgentCard.vue'
+import { agentLabel, buildAgentForms } from '@/components/admin/agents/agentRoles'
 import AgentsTab from '@/views/admin/AgentsTab.vue'
 import CacheTab from '@/views/admin/CacheTab.vue'
 import ProvidersTab from '@/views/admin/ProvidersTab.vue'
@@ -32,7 +35,7 @@ function stubFetch() {
 }
 
 const user = (over: Record<string, unknown> = {}) => ({ id: 1, username: 'alice', email: 'a@x.io', role: 'user', is_banned: false, coins: 50, ...over })
-const agentRow = (role: string, over: Record<string, unknown> = {}) => ({
+const agentRow = (role: string, over: Partial<AgentConfigRow> = {}): AgentConfigRow => ({
   id: 3,
   role,
   provider_config_id: 2,
@@ -48,6 +51,9 @@ const agentRow = (role: string, over: Record<string, unknown> = {}) => ({
   thinking_budget_tokens: 0,
   is_active: true,
   ...over,
+})
+const provider = (id: number, type: string): ProviderConfig => ({
+  id, name: `Provider ${id}`, provider: type, base_url: '', api_key_set: true, is_active: true,
 })
 
 beforeEach(() => {
@@ -158,7 +164,7 @@ describe('ProvidersTab', () => {
 })
 
 describe('AgentsTab', () => {
-  test('库里缺行的角色补默认行（共 15 张卡），保存请求体与旧前端字段一致', async () => {
+  test('库里缺行的角色补默认行（共 15 张卡），保存时新开关默认为 false', async () => {
     routes['GET /api/admin/config/providers'] = [{ id: 2, name: 'prov', provider: 'openai', base_url: '', api_key_set: true, is_active: true }]
     routes['GET /api/admin/config/agents'] = ['director', 'scripter', 'npc', 'npc_nsfw', 'dramaturg', 'writer', 'writer_nsfw'].map((r) => agentRow(r))
     routes['PUT /api/admin/config/agents/director'] = {}
@@ -181,6 +187,8 @@ describe('AgentsTab', () => {
         context_window: 0,
         temperature: 0.7,
         disable_temperature: false,
+        responses_fast: false,
+        responses_continuation: false,
         image_via_chat: false,
         diffusion_mode: false,
         with_jailbreak: false,
@@ -202,6 +210,80 @@ describe('AgentsTab', () => {
     await btn(w.findAll('article')[0]!, '测试模型').trigger('click')
     expect(useUiStore().toasts.at(-1)).toMatchObject({ message: '请先选择 Provider', type: 'error' })
     expect(calls.length).toBe(before)
+    w.unmount()
+  })
+
+  test.each(['3', ''])('提供商迟到时保留回填值，切换到不适用的绑定 %s 时清空', async (ineligibleId) => {
+    const initial = buildAgentForms([agentRow('director', { responses_fast: true, responses_continuation: true })])[0]!
+    const w = mount(AgentCard, { props: { initial, providers: [] } })
+    const checkbox = (field: string) => w.find<HTMLInputElement>(`input[name="${field}"]`)
+    expect(checkbox('responses_fast').exists()).toBe(false)
+    expect(checkbox('responses_continuation').exists()).toBe(false)
+    const buttonDisabled = (label: string) => w.findAll<HTMLButtonElement>('button')
+      .find((button) => button.text() === label)?.element.disabled
+    expect(buttonDisabled('保存配置')).toBe(true)
+    expect(buttonDisabled('测试模型')).toBe(true)
+
+    await w.setProps({ providers: [provider(2, 'openai-responses'), provider(3, 'openai'), provider(4, 'openai-responses')] })
+    expect(buttonDisabled('保存配置')).toBe(false)
+    const binding = w.get('select')
+    const checkedFlags = () => [checkbox('responses_fast').element.checked, checkbox('responses_continuation').element.checked]
+    expect(checkedFlags()).toEqual([true, true])
+    await binding.setValue('4')
+    expect(checkedFlags()).toEqual([true, true])
+
+    await binding.setValue(ineligibleId)
+    expect(checkbox('responses_fast').exists()).toBe(false)
+    expect(checkbox('responses_continuation').exists()).toBe(false)
+    await binding.setValue('2')
+    expect(checkedFlags()).toEqual([false, false])
+    w.unmount()
+  })
+
+  test('测试和保存使用当前的提供商、模型与各自编辑的 Responses 开关', async () => {
+    routes['GET /api/admin/config/providers'] = [provider(2, 'openai'), provider(4, 'openai-responses')]
+    routes['GET /api/admin/config/agents'] = [agentRow('director'), agentRow('parser', { id: 5, provider_config_id: 4 })]
+    routes['POST /api/admin/config/providers/4/ping'] = { ok: true, mode: 'chat', latency_ms: 1 }
+    routes['PUT /api/admin/config/agents/director'] = {}
+    const w = mount(AgentsTab)
+    await flushPromises()
+    const cardFor = (role: string) => w.findAll('article').find((card) => card.attributes('aria-label') === agentLabel(role))!
+    const card = cardFor('director')
+    const parser = cardFor('parser')
+    expect(parser.find('input[name="responses_fast"]').exists()).toBe(true)
+    expect(parser.find('input[name="responses_continuation"]').exists()).toBe(false)
+    await card.get('select').setValue('4')
+    await card.get('input[placeholder="如 gpt-4o"]').setValue('draft-model')
+    const fast = card.get<HTMLInputElement>('input[name="responses_fast"]')
+    const continuation = card.get<HTMLInputElement>('input[name="responses_continuation"]')
+    expect(fast.element.checked).toBe(false)
+    expect(continuation.element.checked).toBe(false)
+    await continuation.setValue(true)
+    expect(fast.element.checked).toBe(false)
+    await btn(card, '测试模型').trigger('click')
+    await flushPromises()
+    expect(calls.at(-1)).toStrictEqual({
+      method: 'POST',
+      path: '/api/admin/config/providers/4/ping',
+      body: { model_name: 'draft-model', role: 'director', responses_continuation: true },
+    })
+
+    await fast.setValue(true)
+    await continuation.setValue(false)
+    await btn(card, '保存配置').trigger('click')
+    await flushPromises()
+    expect(calls.at(-1)).toMatchObject({
+      method: 'PUT',
+      path: '/api/admin/config/agents/director',
+      body: { provider_config_id: 4, model_name: 'draft-model', responses_fast: true, responses_continuation: false },
+    })
+
+    routes['GET /api/admin/config/agents'] = [agentRow('director', { provider_config_id: 4, responses_fast: true, responses_continuation: false })]
+    await btn(w, '刷新').trigger('click')
+    await flushPromises()
+    const refreshed = cardFor('director')
+    expect(refreshed.get<HTMLInputElement>('input[name="responses_fast"]').element.checked).toBe(true)
+    expect(refreshed.get<HTMLInputElement>('input[name="responses_continuation"]').element.checked).toBe(false)
     w.unmount()
   })
 

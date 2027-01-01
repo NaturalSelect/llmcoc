@@ -84,6 +84,9 @@ type toolLoopOptions struct {
 	// defer 写回 conv，供调用方在下一次修复轮次继续复用同一条对话。
 	conv *scripterConversation
 
+	// NOTE: 只让主持和陪玩在同一房间的多个周期之间保留续接状态。
+	conversationRoomID uint
+
 	// firstRoundTools 非空时，仅第1轮只接受这个列表里的工具调用（其余按未知工具拒绝），
 	// 第2轮起恢复接受 tools 全集。为空则每轮都接受 tools。
 	// NOTE: 发给模型的工具定义每轮恒为 tools，tools 变化会使 Anthropic 的 system/messages 前缀缓存整体失效。
@@ -219,6 +222,22 @@ func runToolLoop(ctx context.Context, opts toolLoopOptions) ([]llm.ChatMessage, 
 		}()
 	}
 
+	provider := handle.provider
+	if llm.ResponsesContinuationEnabled(provider) {
+		var local llm.Conversation
+		conversation := &local
+		if opts.conv != nil {
+			conversation = &opts.conv.continuation
+		} else if opts.conversationRoomID != 0 {
+			conversation = roomConversation(opts.conversationRoomID, handle.roleName())
+		}
+		var err error
+		provider, err = conversation.Bind(provider)
+		if err != nil {
+			return msgs, err
+		}
+	}
+
 	toolDefs, defValidNames, defSoloNames := buildToolState(opts.tools)
 	firstValidNames, firstSoloNames := defValidNames, defSoloNames
 	if len(opts.firstRoundTools) > 0 {
@@ -272,9 +291,9 @@ func runToolLoop(ctx context.Context, opts toolLoopOptions) ([]llm.ChatMessage, 
 		var resume string
 		var err error
 		if opts.callRound != nil {
-			result, resume, err = opts.callRound(round, handle.provider, cacheKey, msgs, toolDefs)
+			result, resume, err = opts.callRound(round, provider, cacheKey, msgs, toolDefs)
 		} else {
-			result, err = handle.provider.ChatWithTools(ctx, cacheKey, msgs, toolDefs)
+			result, err = provider.ChatWithTools(ctx, cacheKey, msgs, toolDefs)
 		}
 		if err != nil {
 			return msgs, err

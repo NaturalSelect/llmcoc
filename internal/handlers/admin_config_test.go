@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/gin-gonic/gin"
+	"github.com/gorilla/websocket"
 	"github.com/llmcoc/server/internal/handlers/mocks"
 	"github.com/llmcoc/server/internal/models"
 	"github.com/llmcoc/server/internal/services/llm"
@@ -330,6 +331,70 @@ func TestAdminPingProvider_LLMError(t *testing.T) {
 	}
 }
 
+func TestAdminPingProvider_UsesResponsesWebSocket(t *testing.T) {
+	initTestDB(t)
+	requests := make(chan map[string]any, 1)
+	upgrader := websocket.Upgrader{}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/responses" {
+			t.Errorf("expected WebSocket upgrade at /v1/responses, got %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.Close()
+		var frame map[string]any
+		if err := conn.ReadJSON(&frame); err != nil {
+			t.Error(err)
+			return
+		}
+		requests <- frame
+		for _, event := range []string{
+			`{"type":"response.output_item.added","output_index":0,"item":{"id":"msg_ping","type":"message","role":"assistant","status":"in_progress","content":[]}}`,
+			`{"type":"response.output_text.delta","output_index":0,"content_index":0,"item_id":"msg_ping","delta":"pong"}`,
+			`{"type":"response.completed","response":{"id":"resp_ping","status":"completed","output":[{"id":"msg_ping","type":"message","role":"assistant","content":[{"type":"output_text","text":"pong"}]}]}}`,
+		} {
+			if err := conn.WriteMessage(websocket.TextMessage, []byte(event)); err != nil {
+				t.Error(err)
+				return
+			}
+		}
+	}))
+	defer upstream.Close()
+	provider := models.LLMProviderConfig{Name: "Responses ping", Provider: "openai-responses", BaseURL: upstream.URL + "/v1", APIKey: "test-key"}
+	if err := models.DB.Create(&provider).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	r := adminConfigRouter()
+	path := fmt.Sprintf("/admin/config/providers/%d/ping", provider.ID)
+	body := map[string]any{"model_name": "gpt-5", "mode": "chat", "role": "director", "responses_fast": true, "responses_continuation": true}
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, jsonReq("POST", path, body))
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected successful Responses probe, got %d: %s", w.Code, w.Body.String())
+	}
+	select {
+	case frame := <-requests:
+		if frame["type"] != "response.create" || frame["store"] != false || frame["service_tier"] != "fast" {
+			t.Fatalf("unexpected ping frame: %v", frame)
+		}
+	default:
+		t.Fatal("ping did not use WebSocket")
+	}
+
+	body["role"] = "parser"
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, jsonReq("POST", path, body))
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("one-shot role must reject continuation: %d %s", w.Code, w.Body.String())
+	}
+}
+
 type fakeImageProvider struct {
 	base64Data string
 	mimeType   string
@@ -606,6 +671,73 @@ func TestAdminUpdateAgent_DiffusionModeRoundTrip(t *testing.T) {
 	if storedDiffusion() {
 		t.Fatal("DB: rejected request must not persist diffusion_mode")
 	}
+}
+
+func TestAdminUpdateAgent_ResponsesSettings(t *testing.T) {
+	initTestDB(t)
+	r := adminConfigRouter()
+	responses := models.LLMProviderConfig{Name: "Responses", Provider: "openai-responses", APIKey: "test-key"}
+	if err := models.DB.Create(&responses).Error; err != nil {
+		t.Fatal(err)
+	}
+	other := seedProvider(t, "Chat completions")
+	put := func(role string, body map[string]any, status int) *httptest.ResponseRecorder {
+		t.Helper()
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, jsonReq("PUT", "/admin/config/agents/"+role, body))
+		if w.Code != status {
+			t.Fatalf("PUT %s: got %d, want %d: %s", role, w.Code, status, w.Body.String())
+		}
+		return w
+	}
+	assertFlags := func(role string, fast, continuation bool) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, jsonReq("GET", "/admin/config/agents", nil))
+		var configs []models.AgentConfig
+		if err := json.NewDecoder(w.Body).Decode(&configs); err != nil {
+			t.Fatal(err)
+		}
+		for _, cfg := range configs {
+			if string(cfg.Role) == role {
+				if cfg.ResponsesFast != fast || cfg.ResponsesContinuation != continuation {
+					t.Fatalf("%s flags = (%t, %t), want (%t, %t)", role, cfg.ResponsesFast, cfg.ResponsesContinuation, fast, continuation)
+				}
+				return
+			}
+		}
+		t.Fatalf("Agent %s is missing", role)
+	}
+	put("director", map[string]any{"provider_config_id": responses.ID, "responses_fast": true}, http.StatusOK)
+	assertFlags("director", true, false)
+	put("lawyer", map[string]any{"provider_config_id": responses.ID, "responses_continuation": true}, http.StatusOK)
+	assertFlags("lawyer", false, true)
+	put("director", map[string]any{"provider_config_id": responses.ID, "responses_fast": true, "responses_continuation": true}, http.StatusOK)
+	assertFlags("director", true, true)
+	assertFlags("lawyer", false, true)
+
+	for _, invalid := range []struct {
+		role string
+		body map[string]any
+	}{
+		{"director", map[string]any{"provider_config_id": responses.ID, "responses_fast": "true"}},
+		{"director", map[string]any{"provider_config_id": responses.ID, "responses_continuation": nil}},
+		{"director", map[string]any{"provider_config_id": other, "responses_fast": true}},
+		{"director", map[string]any{"provider_config_id": responses.ID + other + 100, "responses_continuation": true}},
+		{"director", map[string]any{"responses_continuation": true}},
+		{"painter", map[string]any{"provider_config_id": responses.ID, "responses_fast": true}},
+		{"parser", map[string]any{"provider_config_id": responses.ID, "responses_continuation": true}},
+	} {
+		put(invalid.role, invalid.body, http.StatusBadRequest)
+	}
+	assertFlags("director", true, true)
+	put("parser", map[string]any{"provider_config_id": responses.ID, "responses_fast": true}, http.StatusOK)
+	assertFlags("parser", true, false)
+
+	put("director", map[string]any{"provider_config_id": responses.ID, "responses_fast": false, "responses_continuation": false}, http.StatusOK)
+	assertFlags("director", false, false)
+	put("lawyer", map[string]any{"provider_config_id": other}, http.StatusOK)
+	assertFlags("lawyer", false, false)
 }
 
 func TestAdminPingProvider_DiffusionImagePassesOptions(t *testing.T) {

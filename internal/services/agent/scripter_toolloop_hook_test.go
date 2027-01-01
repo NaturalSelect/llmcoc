@@ -5,7 +5,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
 
 	"github.com/llmcoc/server/internal/models"
 	"github.com/llmcoc/server/internal/services/llm"
@@ -31,6 +37,81 @@ func hookTestDispatch(_ context.Context, call llm.ToolCall) toolOutcome {
 		return toolOutcome{result: "ok", done: true}
 	}
 	return toolOutcome{result: "probed"}
+}
+
+func TestRunToolLoop_ContinuesAcrossRoomFloors(t *testing.T) {
+	const roomID, otherRoomID = 371, 372
+	t.Cleanup(func() {
+		deleteCachedAgents(roomID)
+		deleteCachedAgents(otherRoomID)
+	})
+	var responseID atomic.Int64
+	requests := make(chan string, 3)
+	upgrader := websocket.Upgrader{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		for {
+			var frame struct {
+				Previous string `json:"previous_response_id"`
+			}
+			if err := conn.ReadJSON(&frame); err != nil {
+				return
+			}
+			requests <- frame.Previous
+			id := responseID.Add(1)
+			for _, event := range []string{
+				`{"type":"response.output_item.added","output_index":0,"item":{"id":"msg","type":"message","role":"assistant","content":[]}}`,
+				`{"type":"response.output_text.delta","output_index":0,"content_index":0,"item_id":"msg","delta":"Narration"}`,
+				fmt.Sprintf(`{"type":"response.completed","response":{"id":"resp_%d","status":"completed","output":[{"id":"msg","type":"message","role":"assistant","content":[{"type":"output_text","text":"Narration"}]}]}}`, id),
+			} {
+				if err := conn.WriteMessage(websocket.TextMessage, []byte(event)); err != nil {
+					return
+				}
+			}
+		}
+	}))
+	defer server.Close()
+	cfg := models.AgentConfig{
+		ModelName: "gpt-5", ResponsesContinuation: true,
+		ProviderConfig: &models.LLMProviderConfig{ID: 1, Provider: "openai-responses", BaseURL: server.URL, APIKey: "test-key"},
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	run := func(room uint, messages []llm.ChatMessage, previous string) []llm.ChatMessage {
+		t.Helper()
+		history, err := runToolLoop(ctx, toolLoopOptions{
+			handle:             hookTestHandle(llm.NewAgentProvider(cfg)),
+			conversationRoomID: room,
+			stage:              "scope_test",
+			msgs:               messages,
+			maxRounds:          1,
+			onPlainText:        func(string) (bool, string) { return true, "" },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(history) != len(messages)+1 || history[len(messages)].Content != "Narration" {
+			t.Fatalf("full local history was not retained: %+v", history)
+		}
+		select {
+		case actual := <-requests:
+			if actual != previous {
+				t.Fatalf("room %d: previous response = %q, want %q", room, actual, previous)
+			}
+		default:
+			t.Fatal("no WebSocket request")
+		}
+		return history
+	}
+	first := run(roomID, []llm.ChatMessage{{Role: "user", Content: "First floor"}}, "")
+	next := append(first, llm.ChatMessage{Role: "user", Content: "Next floor"})
+	run(roomID, next, "resp_1")
+	run(otherRoomID, next, "")
 }
 
 func TestRunToolLoop_AfterDispatchSeesRejectedAndNormalRounds(t *testing.T) {

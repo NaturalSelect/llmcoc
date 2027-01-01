@@ -180,6 +180,10 @@ Lawyer 仍只搜索文字。文字不足时，`read_image` 可按虚拟路径和
 - 不会自动创建 LLM Provider，首次使用需在后台手动添加并绑定到各 Agent。
 - 自动补全所需 Agent 配置项（director、scripter、qa_guard 等）。
 
+绑定 OpenAI Responses 的文本 Agent 可单独启用「快速模式」，向上游请求 `service_tier: fast`。模型和网关必须支持该档位，费用可能更高。支持多轮工具调用的 Agent 还可单独启用「WebSocket 续接」。两项默认关闭。
+
+续接只用于多轮工具循环，要求网关支持 `/responses` 的 WebSocket 升级，不回退到 HTTP。它保留 `store: false`，同一对话可以在连接内复用已完整结束的响应，但不能从中断位置接着生成。断线、重启或历史改写后可能需要重发完整历史。总结、结团和单次请求仍用 HTTP。测试按钮可检查所选传输是否可用，不验证跨轮复用。
+
 ## 管理员账号说明
 
 项目不会自动创建管理员。首次使用可按以下方式之一获取管理员权限：

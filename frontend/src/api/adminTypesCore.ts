@@ -71,6 +71,8 @@ export interface AgentConfigRow {
   max_tokens: number
   temperature: number
   disable_temperature: boolean
+  responses_fast?: boolean
+  responses_continuation?: boolean
   image_via_chat: boolean
   diffusion_mode: boolean
   context_window: number
@@ -91,6 +93,8 @@ export interface AgentFormState {
   context_window: number | ''
   temperature: number | ''
   disable_temperature: boolean
+  responses_fast: boolean
+  responses_continuation: boolean
   image_via_chat: boolean
   diffusion_mode: boolean
   with_jailbreak: boolean

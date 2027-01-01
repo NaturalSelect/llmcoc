@@ -16,9 +16,10 @@ import (
 // 整份历史正文重新叠进上下文。logged 是 recordScripterLLMExchange 已经写入生成日志
 // 的消息前缀长度，避免同一条链被多次调用复用时把历史消息重复记入生成日志。
 type scripterConversation struct {
-	msgs      []llm.ChatMessage
-	logged    int
-	draftIdxs []int
+	msgs         []llm.ChatMessage
+	logged       int
+	draftIdxs    []int
+	continuation llm.Conversation
 }
 
 // newScripterConversation 以给定的初始消息（通常是 system+user）建立一条新链。
@@ -75,6 +76,7 @@ func (c *scripterConversation) reset(msgs ...llm.ChatMessage) {
 	c.msgs = append([]llm.ChatMessage(nil), msgs...)
 	c.logged = 0
 	c.draftIdxs = nil
+	c.continuation = llm.Conversation{}
 }
 
 // branch 返回一条以当前链内容为起点的独立分支：分支上的 append 不会影响原链，原链

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { reactive, ref } from 'vue'
+import { computed, reactive, ref } from 'vue'
 import type { AgentFormState, PingResult, ProviderConfig } from '@/api/adminTypesCore'
 import { api } from '@/api/client'
 import BaseButton from '@/components/base/BaseButton.vue'
@@ -19,6 +19,7 @@ import {
   pingLoadingKey,
   pingSuccessMessage,
   planPing,
+  responsesAvailability,
   savedMessage,
 } from './agentActions'
 import { agentDesc, agentLabel } from './agentRoles'
@@ -30,11 +31,24 @@ const ui = useUiStore()
 const form = reactive<AgentFormState>({ ...props.initial })
 const saving = ref(false)
 const pingingKey = ref<string | null>(null)
+const responses = computed(() => responsesAvailability(form, props.providers))
+const awaitingResponsesProvider = computed(() =>
+  (form.responses_fast || form.responses_continuation) &&
+  !props.providers.some((provider) => provider.id === form.provider_config_id),
+)
+
+function selectProvider(id: unknown) {
+  if (id !== '' && typeof id !== 'number') return
+  form.provider_config_id = id
+  // NOTE: 只在用户切换绑定时清理；提供商列表晚于配置加载时须保留回填值。
+  if (!responses.value.fast) form.responses_fast = false
+  if (!responses.value.continuation) form.responses_continuation = false
+}
 
 async function save() {
   saving.value = true
   try {
-    await api('PUT', '/api/admin/config/agents/' + form.role, buildSavePayload(form))
+    await api('PUT', '/api/admin/config/agents/' + form.role, buildSavePayload(form, props.providers))
     ui.toast(savedMessage(form.role))
   } catch (e) {
     ui.toast(errMsg(e), 'error')
@@ -44,7 +58,7 @@ async function save() {
 }
 
 async function ping() {
-  const plan = planPing(form)
+  const plan = planPing(form, props.providers)
   if (!plan.ok) {
     ui.toast(plan.error, 'error')
     return
@@ -76,7 +90,7 @@ const pinging = () => pingingKey.value === pingLoadingKey(form)
 
     <div class="grid grid-cols-1 gap-3 md:grid-cols-2">
       <FormField label="提供商">
-        <BaseSelect v-model="form.provider_config_id">
+        <BaseSelect :model-value="form.provider_config_id" @update:model-value="selectProvider">
           <option value="">使用全局配置</option>
           <option v-for="p in providers" :key="p.id" :value="p.id">{{ p.name }}</option>
         </BaseSelect>
@@ -140,16 +154,33 @@ const pinging = () => pingingKey.value === pingLoadingKey(form)
         <input v-model="form.with_jailbreak" type="checkbox" class="mt-1 accent-accent" />
         <span>启用越狱提示词（在该 Agent 提示词外包裹破限内容，降低模型因审查拒绝创作黑暗/成人向剧情的概率）</span>
       </label>
+      <label v-if="responses.fast" class="flex cursor-pointer items-start gap-2">
+        <input v-model="form.responses_fast" name="responses_fast" type="checkbox" class="mt-1 accent-accent" />
+        <span>
+          <span class="block text-fg">Responses 快速模式</span>
+          <span class="block text-xs text-fg-subtle">请求 service_tier=fast；需网关支持，费用可能更高。</span>
+        </span>
+      </label>
+      <label v-if="responses.continuation" class="flex cursor-pointer items-start gap-2">
+        <input v-model="form.responses_continuation" name="responses_continuation" type="checkbox" class="mt-1 accent-accent" />
+        <span>
+          <span class="block text-fg">WebSocket 续接</span>
+          <span class="block text-xs text-fg-subtle">
+            工具轮次仅走 WebSocket（store=false），不回退 HTTP；只复用上一条已完成的响应，不支持断点恢复。
+            使用原生推理设置，部分网关模型仅在 HTTP 下生效的推理强度覆盖不适用。
+          </span>
+        </span>
+      </label>
     </div>
 
     <div class="flex flex-wrap items-center gap-3 border-t border-line pt-4">
       <label class="flex cursor-pointer items-center gap-2 text-sm text-fg-muted">
         <input v-model="form.is_active" type="checkbox" class="accent-accent" /> 启用
       </label>
-      <BaseButton variant="ghost" size="sm" class="ml-auto" :disabled="pinging()" @click="ping">
+      <BaseButton variant="ghost" size="sm" class="ml-auto" :disabled="pinging() || awaitingResponsesProvider" @click="ping">
         {{ pinging() ? '测试中…' : '测试模型' }}
       </BaseButton>
-      <BaseButton size="sm" :loading="saving" @click="save">保存配置</BaseButton>
+      <BaseButton size="sm" :loading="saving" :disabled="awaitingResponsesProvider" @click="save">保存配置</BaseButton>
     </div>
   </PaperCard>
 </template>

@@ -98,6 +98,32 @@ func TestScripterConversation_BranchIsolation(t *testing.T) {
 	}
 }
 
+func TestRoomConversationIsolationAndEviction(t *testing.T) {
+	const first, second = 371, 372
+	t.Cleanup(ClearAllCachedAgents)
+	director := roomConversation(first, "director")
+	nsfw := roomConversation(first, "director_nsfw")
+	companion := roomConversation(first, "companion")
+	otherRoom := roomConversation(second, "director")
+	if director != roomConversation(first, "director") {
+		t.Fatal("the same room and role must retain its continuation")
+	}
+	if director == nsfw || director == companion || nsfw == companion || director == otherRoom {
+		t.Fatal("sharing a provider must not share continuation state across rooms or roles")
+	}
+	deleteCachedAgents(first)
+	if director == roomConversation(first, "director") || companion == roomConversation(first, "companion") {
+		t.Fatal("ending a room must discard all its continuation state")
+	}
+	if otherRoom != roomConversation(second, "director") {
+		t.Fatal("ending another room must not discard this room's continuation")
+	}
+	ClearAllCachedAgents()
+	if otherRoom == roomConversation(second, "director") {
+		t.Fatal("clearing agent configuration must discard continuation in every room")
+	}
+}
+
 // TestScripterConversation_Record 验证 record 只把相对上次记录新增的消息写入生成
 // 日志，并推进 logged 游标，避免同一条链被多次调用复用时把历史消息重复记入日志。
 func TestScripterConversation_Record(t *testing.T) {

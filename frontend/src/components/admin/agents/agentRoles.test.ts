@@ -161,6 +161,7 @@ describe('buildAgentForms', () => {
   test('空列表：所有角色按默认值补齐，顺序同角色表', () => {
     const forms = buildAgentForms([])
     expect(forms.map((f) => f.role)).toStrictEqual(EXPECTED_ROLES)
+    expect(forms.every((f) => !f.responses_fast && !f.responses_continuation)).toBe(true)
     const director = forms[0]!
     expect(director).toStrictEqual({
       id: 'new-director',
@@ -171,6 +172,8 @@ describe('buildAgentForms', () => {
       context_window: 0,
       temperature: 0.7,
       disable_temperature: false,
+      responses_fast: false,
+      responses_continuation: false,
       image_via_chat: false,
       diffusion_mode: false,
       with_jailbreak: false,
@@ -186,6 +189,19 @@ describe('buildAgentForms', () => {
     expect(systemone).toMatchObject({ role: 'systemone', model_name: 'gemini-decision-1', thinking_level: 'none', is_active: false, max_tokens: 0 })
     const embedding = forms.at(-3)!
     expect(embedding).toMatchObject({ role: 'embedding', model_name: 'text-embedding-3-small', thinking_level: 'none', is_active: false, max_tokens: 0 })
+  })
+
+  test('已有行分别回填两个 Responses 开关，缺失字段默认为 false', () => {
+    const forms = buildAgentForms([
+      row('director', { responses_fast: true }),
+      row('director_nsfw', { responses_continuation: true }),
+      row('lawyer'),
+    ])
+    expect(forms.slice(0, 3).map((f) => [f.responses_fast, f.responses_continuation])).toEqual([
+      [true, false],
+      [false, true],
+      [false, false],
+    ])
   })
 
   test('null / undefined 入参等同空列表', () => {

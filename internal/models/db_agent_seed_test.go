@@ -268,6 +268,29 @@ func TestSeedDefaultAgentConfigs_SeedsDirectorNSFWInactive(t *testing.T) {
 	}
 }
 
+func TestSeedDefaultAgentConfigs_PreservesResponsesSettings(t *testing.T) {
+	db := openSeedTestDB(t)
+	seedDefaultAgentConfigs()
+
+	var config AgentConfig
+	if err := db.Where("role = ?", AgentRoleDirector).First(&config).Error; err != nil {
+		t.Fatal(err)
+	}
+	if config.ResponsesFast || config.ResponsesContinuation {
+		t.Fatalf("Responses settings must default to off: %+v", config)
+	}
+	if err := db.Model(&config).Updates(AgentConfig{ResponsesFast: true, ResponsesContinuation: true}).Error; err != nil {
+		t.Fatal(err)
+	}
+	seedDefaultAgentConfigs()
+	if err := db.First(&config, config.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if !config.ResponsesFast || !config.ResponsesContinuation {
+		t.Fatal("seeding reset a saved Responses setting")
+	}
+}
+
 func TestSeedDefaultSiteSettings_SeedsNSFWRouteThresholdWithoutOverwriting(t *testing.T) {
 	db := openSeedTestDB(t)
 	if err := db.AutoMigrate(&SiteSetting{}); err != nil {
