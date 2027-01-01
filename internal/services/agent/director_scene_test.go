@@ -78,7 +78,7 @@ func TestDirectorSceneKeepsActiveDirectorPrefixAndHandsOff(t *testing.T) {
 	if xml.Unmarshal([]byte(receipt), new(struct{})) != nil || !strings.Contains(receipt, "第2张：illust://1") || strings.Contains(receipt, "私有画稿") {
 		t.Fatalf("配图分配回执错误：%s", receipt)
 	}
-	for _, cue := range []string{"一百来字", "只写调查员能察觉的事", "同一回复里调用 ask_players"} {
+	for _, cue := range []string{"一百来字", "只写调查员能察觉的事", "没说出口", "提议", "别替玩家动手", "同一回复里调用 ask_players"} {
 		if !strings.Contains(receipt, cue) {
 			t.Errorf("紧接正文前的回执缺少提示：%s", cue)
 		}

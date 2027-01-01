@@ -48,7 +48,7 @@ func (beginSceneAction) Execute(call ToolCall, actx ActionContext) []ToolResult 
 		fmt.Fprintf(&addresses, " 原请求第%d张：%s。", i+1, IllustrationPlaceholder(len(scene.Illustrations)))
 	}
 	actx.GCtx.pendingScene = scene
-	result := "仅下一次回复：先写 <scene>全桌可见的中文正文</scene>，再调工具。正文不含其他标签、指令、推理或秘密。像当面讲给玩家听，日常一百来字就好，重要场面可以慢慢演。接着刚才的话或动作，只写调查员能察觉的事，别把周围再介绍一遍。到玩家能接话就停，同一回复里调用 ask_players，不要接着开下一幕。非战斗、非追逐且无须补充时，只点名，question 填空串，不用 relay。"
+	result := "仅下一次回复：先写 <scene>全桌可见的中文正文</scene>，再调工具。正文不含其他标签、指令、推理或秘密。像当面讲给玩家听，日常一百来字就好，重要场面可以慢慢演。接着玩家声明的动作演。若只是提议，就让对方接话，别替玩家动手。只写调查员能察觉的事，NPC 没说出口的话不写，斜体也一样。别把周围再介绍一遍。到玩家能接话就停，同一回复里调用 ask_players，不要接着开下一幕。非战斗、非追逐且无须补充时，只点名，question 填空串，不用 relay。"
 	if !scene.NSFW {
 		result += "本段保持全年龄。"
 	}
