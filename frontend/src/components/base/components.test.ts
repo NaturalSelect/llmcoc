@@ -5,7 +5,7 @@ import { createMemoryHistory } from 'vue-router'
 import { beforeEach, describe, expect, test, vi } from 'vitest'
 import { defineComponent, h, nextTick, ref } from 'vue'
 import App from '@/App.vue'
-import ericaAvatar from '@/assets/erica.webp'
+import appIcon from '/icon.svg'
 import BaseModal from '@/components/base/BaseModal.vue'
 import BaseInput from '@/components/base/BaseInput.vue'
 import BaseFileInput from '@/components/base/BaseFileInput.vue'
@@ -235,10 +235,10 @@ describe('App 外壳', () => {
     return { wrapper, router }
   }
 
-  test('登录页显示守秘人头像，不显示顶栏', async () => {
+  test('登录页显示应用图标，不显示顶栏', async () => {
     const { wrapper } = await mountApp('/login', null)
     expect(wrapper.find('nav').exists()).toBe(false)
-    expect(wrapper.get('img[alt="守秘人 Erica"]').attributes('src')).toBe(ericaAvatar)
+    expect(wrapper.get('header img[alt=""]').attributes('src')).toBe(appIcon)
   })
 
   test('普通用户顶栏没有管理入口，并显示金币与卡槽', async () => {

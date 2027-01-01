@@ -41,7 +41,9 @@ auth.loadPublicSettings()
       <header class="relative mb-6 text-center">
         <div class="-mt-16 mb-4 flex items-center justify-center gap-4 text-accent-strong">
           <Sparkle :size="17" fill="currentColor" aria-hidden="true" />
-          <img src="@/assets/erica.webp" alt="守秘人 Erica" class="size-32 rounded-full border border-accent bg-surface p-1 ring-4 ring-accent/15" />
+          <div class="grid size-32 place-items-center rounded-full border border-accent bg-surface ring-4 ring-accent/15">
+            <img src="/icon.svg" alt="" class="size-20" />
+          </div>
           <Sparkle :size="17" fill="currentColor" aria-hidden="true" />
         </div>
         <h1 class="font-display text-3xl font-bold tracking-widest text-accent-strong">LLM-COC</h1>
