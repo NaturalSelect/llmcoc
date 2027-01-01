@@ -184,6 +184,7 @@ func (f *floorRun) flush(round int, msgs []llm.ChatMessage) error {
 	f.idleRounds = 0
 
 	if closesBeat {
+		f.gctx.sceneInBeat = false
 		f.beatRounds = 0
 		f.beatStart = time.Now()
 	}
@@ -226,7 +227,7 @@ func snapshotGameContext(g GameContext) GameContext {
 	g.Progress = nil
 	g.Publish = nil
 	g.SceneToken, g.SceneReset, g.pendingScene = nil, nil, nil
-	g.sceneHandoff = false
+	g.sceneInBeat, g.sceneHandoff = false, false
 	g.RecordClassifierLog = nil
 	g.OnKeeperStateChange = nil
 	return g

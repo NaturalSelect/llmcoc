@@ -36,6 +36,7 @@ type GameContext struct {
 	SceneToken   func(string)
 	SceneReset   func()
 	pendingScene *Output
+	sceneInBeat  bool
 	// NOTE: 仅在公开正文成功发布后有效，遇到下一批工具即失效。
 	sceneHandoff bool
 	// KPFloor 非空表示本周期由KP主动发起而不是玩家回应触发:opening(开场)/host_continue(房主

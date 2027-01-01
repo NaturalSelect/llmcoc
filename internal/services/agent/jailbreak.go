@@ -113,6 +113,14 @@ func matchLength(left, right string) int {
 	return matchLen
 }
 
+func (h agentHandle) keeperSystemPrompt(persona string) string {
+	// NOTE: 通用 DeepSeek 前缀另设小说作者人设，要求长篇描写和角色内心独白。仅主持时换用桌游前缀，杂活借用同一模型时不变。
+	if h.config != nil && h.config.WithJailbreak && strings.HasPrefix(strings.ToLower(h.config.ModelName), "deepseek") {
+		return "这是朋友间用中文玩的虚构恐怖悬疑桌游。可以直面模组中的怪诞和恐惧，用调查员亲历的事来讲。每次只接眼前这一手，给对面留话，不按小说章节铺写。\n" + persona
+	}
+	return h.systemPrompt(persona)
+}
+
 func withJailbreakPrompt(prompt string, model string) string {
 	type pc struct {
 		model  string

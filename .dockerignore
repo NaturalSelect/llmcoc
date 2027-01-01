@@ -7,6 +7,7 @@ tmp
 .env
 config.local.yaml
 angela.json
+ANGELA.local.md
 run.log
 frontend/node_modules
 cmd/server/dist/app

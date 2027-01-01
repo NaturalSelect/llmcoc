@@ -78,6 +78,11 @@ func TestDirectorSceneKeepsActiveDirectorPrefixAndHandsOff(t *testing.T) {
 	if xml.Unmarshal([]byte(receipt), new(struct{})) != nil || !strings.Contains(receipt, "第2张：illust://1") || strings.Contains(receipt, "私有画稿") {
 		t.Fatalf("配图分配回执错误：%s", receipt)
 	}
+	for _, cue := range []string{"一百来字", "只写调查员能察觉的事", "同一回复里调用 ask_players"} {
+		if !strings.Contains(receipt, cue) {
+			t.Errorf("紧接正文前的回执缺少提示：%s", cue)
+		}
+	}
 	if tokens.String() != "钟楼响了。" || len(published) != 2 || published[0].Items[0].Kind != OutputScene || published[1].Items[0].Kind != OutputAsk {
 		t.Fatalf("正文与点名发布顺序错误：%q，发布 %d 次", tokens.String(), len(published))
 	}
@@ -269,6 +274,71 @@ func TestSceneHandoff(t *testing.T) {
 				t.Fatalf("交棒必须保留完整回执：%+v", last)
 			}
 		})
+	}
+}
+
+func TestSceneCannotReopenWithinBeat(t *testing.T) {
+	const sid = 448
+	open := toolRound(fakeToolCall("open", "begin_scene", `{"nsfw":false}`))
+	reopen := fakeToolCall("reopen", "begin_scene", `{"nsfw":false}`)
+	for _, tc := range []struct {
+		name   string
+		rounds []llm.ToolChatResult
+	}{
+		{"正文同轮又开场", []llm.ToolChatResult{sceneRound("门开了。", reopen)}},
+		{"只有正文后又开场", []llm.ToolChatResult{sceneRound("门开了。"), toolRound(reopen)}},
+		{"查卡后又开场", []llm.ToolChatResult{sceneRound("门开了。", fakeToolCall("card", "query_character", `{}`)), toolRound(reopen)}},
+		{"连续重试开场", []llm.ToolChatResult{sceneRound("门开了。", fakeToolCall("again", "begin_scene", `{"nsfw":false}`)), toolRound(reopen)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			newFloorSession(t, sid)
+			p := &sceneProvider{}
+			p.toolResponses = append([]llm.ToolChatResult{open}, tc.rounds...)
+			p.toolResponses = append(p.toolResponses, toolRound(sceneAsk()), open, sceneRound("下一回合。", sceneAsk()))
+			setFloorHandles(t, sid, p)
+			var published []RoundOutputs
+			g := floorGctx(sid, &published)
+			out, err := run(t.Context(), g)
+			if err != nil || out.Ask == nil || p.streams != 1 || len(published) != 2 || published[0].Items[0].Text != "门开了。" || published[1].Items[0].Kind != OutputAsk {
+				t.Fatalf("应只发一次正文再正常交棒：流次数=%d，发布次数=%d，错误=%v", p.streams, len(published), err)
+			}
+			last := p.recordedMessages[len(p.recordedMessages)-1]
+			receipt := last[len(last)-1]
+			if receipt.ToolCallID != reopen.ID || !isToolRejected(receipt.Content) || !strings.Contains(receipt.Content, "ask_players") {
+				t.Fatalf("再次开场应被拒绝并提示交棒：%s", receipt.Content)
+			}
+			out, err = run(t.Context(), g)
+			if err != nil || out.Ask == nil || p.streams != 2 || len(published) != 4 || published[2].Items[0].Text != "下一回合。" {
+				t.Fatalf("新周期仍应能开启正文：%+v %v", out, err)
+			}
+		})
+	}
+}
+
+func TestSceneWhisperDoesNotCloseBeat(t *testing.T) {
+	const sid = 449
+	newFloorSession(t, sid)
+	p := &sceneProvider{}
+	p.toolResponses = []llm.ToolChatResult{
+		toolRound(fakeToolCall("open", "begin_scene", `{"nsfw":false}`)),
+		sceneRound("门开了。", fakeToolCall("private", "whisper", `{"character_name":"甲","content":"你认得他。"}`)),
+		toolRound(fakeToolCall("note", "hint", `{"hint":"不应写入"}`), fakeToolCall("reopen", "begin_scene", `{"nsfw":false}`)),
+		toolRound(sceneAsk()),
+	}
+	setFloorHandles(t, sid, p)
+	var published []RoundOutputs
+	out, err := run(t.Context(), floorGctx(sid, &published))
+	if err != nil || out.Ask == nil || p.streams != 1 || len(published) != 3 || len(published[1].Items[0].VisibleTo) == 0 {
+		t.Fatalf("密讯不能让主持再开一幕：流次数=%d，发布次数=%d，错误=%v", p.streams, len(published), err)
+	}
+	if snapshot := published[1].Snapshot; snapshot.sceneInBeat || snapshot.sceneHandoff {
+		t.Error("配图快照不应携带正文或交棒状态")
+	}
+	last := p.recordedMessages[len(p.recordedMessages)-1]
+	for _, receipt := range last[len(last)-2:] {
+		if !isToolRejected(receipt.Content) {
+			t.Errorf("重复开场和同批短笺都应拒绝：%s", receipt.ToolCallID)
+		}
 	}
 }
 

@@ -772,7 +772,7 @@ func (narrateAction) Execute(call ToolCall, actx ActionContext) []ToolResult {
 	*actx.Outbox = append(*actx.Outbox, out)
 	debugf("tool", "session=%d narrate reply=%s", actx.Sid, out.Text)
 
-	result := "已发给玩家。你仍持有发言权：继续推进，或用 ask_players 点名调查员交出发言权，或用 end_game 结束游戏。"
+	result := "已发给玩家。你仍持有发言权。玩家能接话时直接用 ask_players 点名，不必追加旁白。还有必须的结算就先处理；已达结局则用 end_game。"
 	if actx.KPStreak != nil {
 		*actx.KPStreak++
 		if *actx.KPStreak >= narrateKPStreakReminder {

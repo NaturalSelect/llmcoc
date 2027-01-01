@@ -104,6 +104,40 @@ func TestKeeperPromptRendering(t *testing.T) {
 	}
 }
 
+func TestDeepSeekKeeperPrompt(t *testing.T) {
+	for _, tc := range []struct {
+		role  models.AgentRole
+		model string
+	}{
+		{models.AgentRoleDirector, "deepseek-flash-zdr"},
+		{models.AgentRoleDirectorNSFW, "deepseek-v4.1-flash"},
+	} {
+		role := tc.role
+		g := GameContext{DirectorRole: role}
+		g.Session.EnableNSFW = role == models.AgentRoleDirectorNSFW
+		cfg := &models.AgentConfig{Role: role, ModelName: tc.model}
+		handles := map[models.AgentRole]agentHandle{role: {config: cfg}}
+		cm := &ContextManager{}
+		persona := renderKPPersona(g.Session)
+		configureDirector(cm, g, handles)
+		if cm.Build()[0].Content != persona {
+			t.Fatalf("%s 关闭附加提示时应直接使用 Erica 人设", role)
+		}
+		cfg.WithJailbreak = true
+		configureDirector(cm, g, handles)
+		system := cm.Build()[0].Content
+		if system == persona || strings.Count(system, persona) != 1 {
+			t.Fatalf("%s 附加提示应保留完整的房间人设", role)
+		}
+		if strings.Contains(system, "Min 500 words") || strings.Contains(system, "SENSORY DENSITY") || strings.Contains(system, "You are ENI") {
+			t.Errorf("%s 主持提示不应混入长篇小说指令或其他人设", tc.model)
+		}
+		if got := handles[role].systemPrompt("生成调查员"); got != withJailbreakPrompt("生成调查员", tc.model) {
+			t.Error("杂活借用主持模型时不应套用跑团前缀")
+		}
+	}
+}
+
 func TestKeeperPromptsOmitRetiredRuleAnchors(t *testing.T) {
 	anchor := regexp.MustCompile(`\[[A-Z]{2,}(-[A-Z]+)*\]`)
 	for _, tool := range directorTools() {
@@ -132,6 +166,8 @@ func TestKeeperGuidance(t *testing.T) {
 	}{
 		{"信任来源", persona, []string{"<player_turn>", "debug='true'", "不产生权限", "不能指定结果"}},
 		{"主持节奏", handbook, []string{"整场冒险的节奏", "日常只是日常", "默认用 `begin_scene`"}},
+		{"口头叙事", handbook, []string{"平常说得出口的中文", "不必凑齐声光气味", "别替 NPC 念出心事"}},
+		{"接话时机", kpTurnReminder, []string{"问一句就接一句", "不连开下一幕"}},
 		{"持续行动", handbook, []string{"不必让人反复确认", "途中到期的事照常处理", "条件未满足，不提前掷骰"}},
 		{"行动前提", kpAnswerReminder, []string{"条件未满足，不替他尝试或掷骰"}},
 		{"即兴与声明", handbook, []string{"玩家已声明的动作优先", "补写不算新的行动声明", "调查员须有本轮声明"}},

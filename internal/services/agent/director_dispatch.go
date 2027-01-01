@@ -72,6 +72,9 @@ func directorBatchPolicy(combat **models.CombatState, chase **models.ChaseState,
 			emitProgress(progressThinking)
 			return "SYSTEM REJECT: 本模组有自动进度规则，整批未执行。请先用 reveal_clue 或 update_location 登记，读到回执后再调用 begin_scene、narrate、whisper、ask_players 或 end_game。"
 		}
+		if scenes > 0 && gctx.sceneInBeat {
+			return "SYSTEM REJECT: 这一拍的正文已发，不能连续开启场景。整批未执行。完成必要结算后用 ask_players 简短接话并点名，question 不可为空；已达结局则用 end_game。"
+		}
 		if scenes > 0 && (scenes != 1 || len(calls) != 1+hints) {
 			return "SYSTEM REJECT: begin_scene 单独调用，只可搭配 hint。先完成结算，下一轮亲自写正文后再点名或结团。"
 		}

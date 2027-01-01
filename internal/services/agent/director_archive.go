@@ -49,7 +49,7 @@ func configureDirector(cm *ContextManager, gctx GameContext, handles map[models.
 	if role != models.AgentRoleDirector {
 		opts.Agent = string(role)
 	}
-	cm.Configure(buildKPHead(gctx, director.systemPrompt(renderKPPersona(gctx.Session))), opts)
+	cm.Configure(buildKPHead(gctx, director.keeperSystemPrompt(renderKPPersona(gctx.Session))), opts)
 	return a
 }
 
