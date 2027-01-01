@@ -1,124 +1,193 @@
 package rulebook
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 )
 
-func TestFixedDocumentLineCaches(t *testing.T) {
-	dir := t.TempDir()
-	spellPath := filepath.Join(dir, "spell.md")
-	monsterPath := filepath.Join(dir, "monster.md")
-	writeTestFile(t, spellPath, "# 法术\n第一行\n血肉防护术 消耗MP\n结束\n")
-	writeTestFile(t, monsterPath, "# 怪物\n拜亚基\n护甲 2点\n结束\n")
+func TestLoadFSUsesStableVirtualPaths(t *testing.T) {
+	original := "# 规则\r\n旧规则"
+	paths := writeBookFiles(t, original, "# 法术\n血肉防护术 消耗MP\n结束\n", "# 怪物\n拜亚基\n护甲 2点\n结束\n")
+	books, err := LoadFS(paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantFiles := []FileInfo{{RulebookPath, 2}, {MonsterbookPath, 4}, {SpellbookPath, 3}}
+	if got := books.ListFiles(); !slices.Equal(got, wantFiles) {
+		t.Fatalf("files = %v, want %v", got, wantFiles)
+	}
+	for _, test := range []struct {
+		path, keyword, line, content string
+		lastLine                     int
+	}{
+		{RulebookPath, "旧规则", "旧规则", "旧规则\n", 2},
+		{SpellbookPath, "血肉防护术", "血肉防护术 消耗MP", "血肉防护术 消耗MP\n结束\n", 3},
+		{MonsterbookPath, "拜亚基", "拜亚基", "拜亚基\n护甲 2点\n", 3},
+	} {
+		hits, err := books.Grep(test.path, test.keyword)
+		if want := []GrepResult{{2, test.line}}; err != nil || !slices.Equal(hits, want) {
+			t.Fatalf("grep %s = %v, %v; want %v", test.path, hits, err, want)
+		}
+		content, last, err := books.ReadLines(test.path, 2, 3)
+		if err != nil || content != test.content || last != test.lastLine {
+			t.Fatalf("read %s = %q through %d, %v", test.path, content, last, err)
+		}
+	}
+	if got, want := books.Hash(RulebookPath), fmt.Sprintf("%x", sha256.Sum256([]byte(original))); got != want {
+		t.Fatalf("raw file hash = %s, want %s", got, want)
+	}
 
-	if err := LoadSpellBook(spellPath); err != nil {
-		t.Fatalf("LoadSpellBook failed: %v", err)
+	writeTestFile(t, paths.Rulebook, "# 修订\n新规则\n")
+	updated, err := LoadFS(paths)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if err := LoadMonsterBook(monsterPath); err != nil {
-		t.Fatalf("LoadMonsterBook failed: %v", err)
+	if err := os.Remove(paths.Rulebook); err != nil {
+		t.Fatal(err)
 	}
-
-	spellHits := GrepSpellBook("血肉防护术")
-	if len(spellHits) != 1 || spellHits[0].LineNum != 3 || spellHits[0].Text != "血肉防护术 消耗MP" {
-		t.Fatalf("unexpected spell grep hits: %#v", spellHits)
-	}
-	if got := GetSpellContentByLineNum(2, 3); got != "第一行\n血肉防护术 消耗MP\n" {
-		t.Fatalf("unexpected spell content: %q", got)
-	}
-
-	monsterHits := GrepMonsterBook("拜亚基")
-	if len(monsterHits) != 1 || monsterHits[0].LineNum != 2 || monsterHits[0].Text != "拜亚基" {
-		t.Fatalf("unexpected monster grep hits: %#v", monsterHits)
-	}
-	if got := GetMonsterContentByLineNum(2, 3); got != "拜亚基\n护甲 2点\n" {
-		t.Fatalf("unexpected monster content: %q", got)
+	for _, test := range []struct {
+		books FS
+		want  string
+	}{{books, "旧规则\n"}, {updated, "新规则\n"}} {
+		text, last, err := test.books.ReadLines(RulebookPath, 2, 100)
+		if err != nil || text != test.want || last != 2 {
+			t.Fatalf("read snapshot = %q through %d, %v; want %q through 2", text, last, err, test.want)
+		}
 	}
 }
 
-func TestLoadRulebookResetsLineCache(t *testing.T) {
-	dir := t.TempDir()
-	firstPath := filepath.Join(dir, "first.md")
-	secondPath := filepath.Join(dir, "second.md")
-	writeTestFile(t, firstPath, "# 第一版\n旧规则\n")
-	writeTestFile(t, secondPath, "# 第二版\n新规则\n")
+func TestLoadFSKeepsMountsFromSuccessfulScans(t *testing.T) {
+	for _, failure := range []string{"missing", "long line"} {
+		t.Run(failure, func(t *testing.T) {
+			paths := writeBookFiles(t, "规则", "法术", "怪物")
+			if failure == "missing" {
+				paths.Rulebook += ".missing"
+			} else {
+				writeTestFile(t, paths.Rulebook, "有效首行\n"+strings.Repeat("a", 1024*1024)+"\n")
+			}
+			books, err := LoadFS(paths)
+			if err == nil || !strings.Contains(err.Error(), RulebookPath) {
+				t.Fatalf("load error = %v, want failed mount %s", err, RulebookPath)
+			}
+			if got, want := books.ListFiles(), []FileInfo{{MonsterbookPath, 1}, {SpellbookPath, 1}}; !slices.Equal(got, want) {
+				t.Fatalf("mounted files = %v, want %v", got, want)
+			}
+			if books.Hash(RulebookPath) != "" {
+				t.Fatal("failed mount published a hash")
+			}
+			if hits, err := books.Grep(RulebookPath, "有效首行"); err == nil || len(hits) != 0 {
+				t.Fatalf("failed mount returned hits %v, error %v", hits, err)
+			}
+			if text, _, err := books.ReadLines(SpellbookPath, 1, 1); err != nil || text != "法术\n" {
+				t.Fatalf("read surviving mount = %q, %v", text, err)
+			}
+		})
+	}
+}
 
-	if err := Load(firstPath); err != nil {
-		t.Fatalf("first Load failed: %v", err)
+func TestFSRejectsUnregisteredPathsAndInvalidRanges(t *testing.T) {
+	paths := writeBookFiles(t, "规则\n另一行", "", "怪物")
+	books, err := LoadFS(paths)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if err := Load(secondPath); err != nil {
-		t.Fatalf("second Load failed: %v", err)
+	if files := books.ListFiles(); len(files) != 3 || files[2] != (FileInfo{SpellbookPath, 0}) || books.Hash(SpellbookPath) == "" {
+		t.Fatalf("empty file was not mounted with a digest: %v", files)
 	}
-
-	if hits := GrepRuleBook("旧规则"); len(hits) != 0 {
-		t.Fatalf("rulebook line cache was not reset: %#v", hits)
+	if hits, err := books.Grep(SpellbookPath, "规则"); err != nil || len(hits) != 0 {
+		t.Fatalf("grep empty file = %v, %v", hits, err)
 	}
-	if hits := GrepRuleBook("新规则"); len(hits) != 1 || hits[0].LineNum != 2 {
-		t.Fatalf("unexpected new rule hits: %#v", hits)
+	for _, path := range []string{"", "*", "../" + RulebookPath, "/" + RulebookPath, "./" + RulebookPath, `.\` + RulebookPath, paths.Rulebook, "other.md"} {
+		if _, err := books.Grep(path, "规则"); err == nil || strings.Contains(err.Error(), paths.Rulebook) {
+			t.Errorf("grep invalid path %q returned error %v", path, err)
+		}
+		if _, _, err := books.ReadLines(path, 1, 1); err == nil || strings.Contains(err.Error(), paths.Rulebook) {
+			t.Errorf("read invalid path %q returned error %v", path, err)
+		}
+	}
+	for _, lines := range [][2]int{{-1, 2}, {0, 1}, {1, 0}, {2, 1}, {3, 4}} {
+		if _, _, err := books.ReadLines(RulebookPath, lines[0], lines[1]); err == nil {
+			t.Errorf("read invalid range %v succeeded", lines)
+		}
+	}
+	if _, _, err := books.ReadLines(SpellbookPath, 1, 1); err == nil {
+		t.Error("read an empty file succeeded")
+	}
+	var empty FS
+	if files := empty.ListFiles(); len(files) != 0 {
+		t.Fatalf("zero value files = %v", files)
+	}
+	if _, err := empty.Grep(RulebookPath, "规则"); err == nil {
+		t.Error("grep with no mounted files succeeded")
 	}
 }
 
 func TestGrepSupportsRegexpAndLiteralKeyword(t *testing.T) {
-	dir := t.TempDir()
-	spellPath := filepath.Join(dir, "spell.md")
-	writeTestFile(t, spellPath, "# 法术\n血肉防护术 消耗MP\n拜亚基召唤术\n理智 损失 检定\n结束\n")
-
-	if err := LoadSpellBook(spellPath); err != nil {
-		t.Fatalf("LoadSpellBook failed: %v", err)
+	paths := writeBookFiles(t, "", "# 法术\n血肉防护术 消耗MP\n拜亚基召唤术\n理智 损失 检定\n包含 a[ 字面量\n结束\n", "")
+	books, err := LoadFS(paths)
+	if err != nil {
+		t.Fatal(err)
 	}
-
-	literalHits := GrepSpellBook("血肉防护术")
-	if len(literalHits) != 1 || literalHits[0].LineNum != 2 || literalHits[0].Text != "血肉防护术 消耗MP" {
-		t.Fatalf("unexpected literal grep hits: %#v", literalHits)
-	}
-
-	regexHits := GrepSpellBook("血肉.*术")
-	if len(regexHits) != 1 || regexHits[0].LineNum != 2 || regexHits[0].Text != "血肉防护术 消耗MP" {
-		t.Fatalf("unexpected regexp grep hits: %#v", regexHits)
-	}
-
-	alternativeHits := GrepSpellBook("血肉防护术|拜亚基")
-	if len(alternativeHits) != 2 || alternativeHits[0].LineNum != 2 || alternativeHits[1].LineNum != 3 {
-		t.Fatalf("unexpected regexp alternative hits: %#v", alternativeHits)
-	}
-
-	spaceRegexHits := GrepSpellBook("理智 .* 检定")
-	if len(spaceRegexHits) != 1 || spaceRegexHits[0].LineNum != 4 || spaceRegexHits[0].Text != "理智 损失 检定" {
-		t.Fatalf("unexpected regexp with spaces hits: %#v", spaceRegexHits)
+	for _, test := range []struct {
+		keyword string
+		want    []GrepResult
+	}{
+		{"血肉防护术", []GrepResult{{2, "血肉防护术 消耗MP"}}},
+		{"血肉.*术", []GrepResult{{2, "血肉防护术 消耗MP"}}},
+		{"血肉防护术|拜亚基", []GrepResult{{2, "血肉防护术 消耗MP"}, {3, "拜亚基召唤术"}}},
+		{"理智 .* 检定", []GrepResult{{4, "理智 损失 检定"}}},
+		{"a[", []GrepResult{{5, "包含 a[ 字面量"}}},
+		{"", nil},
+		{"   ", nil},
+	} {
+		hits, err := books.Grep(SpellbookPath, test.keyword)
+		if err != nil || !slices.Equal(hits, test.want) {
+			t.Errorf("grep %q = %v, %v; want %v", test.keyword, hits, err, test.want)
+		}
 	}
 }
 
-func TestGrepInvalidRegexpFallsBackToLiteral(t *testing.T) {
-	dir := t.TempDir()
-	rulebookPath := filepath.Join(dir, "rulebook.md")
-	writeTestFile(t, rulebookPath, "# 测试规则\n包含 a[ 字面量\n另一行\n")
-
-	if err := Load(rulebookPath); err != nil {
-		t.Fatalf("Load failed: %v", err)
+func TestGrepRuleBookOnlySearchesMainRulebook(t *testing.T) {
+	previous := DefaultFS
+	t.Cleanup(func() { DefaultFS = previous })
+	paths := writeBookFiles(t, "共同关键词 规则", "共同关键词 法术", "共同关键词 怪物")
+	books, err := LoadFS(paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	DefaultFS = books
+	if hits, want := GrepRuleBook("共同关键词"), []GrepResult{{1, "共同关键词 规则"}}; !slices.Equal(hits, want) {
+		t.Fatalf("grep main book = %v, want %v", hits, want)
 	}
 
-	hits := GrepRuleBook("a[")
-	if len(hits) != 1 || hits[0].LineNum != 2 || hits[0].Text != "包含 a[ 字面量" {
-		t.Fatalf("unexpected invalid-regexp fallback hits: %#v", hits)
+	paths.Rulebook += ".missing"
+	books, err = LoadFS(paths)
+	if err == nil {
+		t.Fatal("expected main rulebook loading error")
+	}
+	DefaultFS = books
+	if hits := GrepRuleBook("共同关键词"); len(hits) != 0 {
+		t.Fatalf("missing rulebook returned hits from other books: %v", hits)
 	}
 }
 
-func TestGrepEmptyKeywordReturnsNoResults(t *testing.T) {
+func writeBookFiles(t *testing.T, rules, spells, monsters string) SourcePaths {
+	t.Helper()
 	dir := t.TempDir()
-	rulebookPath := filepath.Join(dir, "rulebook.md")
-	writeTestFile(t, rulebookPath, "# 测试规则\n任意内容\n")
-
-	if err := Load(rulebookPath); err != nil {
-		t.Fatalf("Load failed: %v", err)
+	paths := SourcePaths{
+		Rulebook:    filepath.Join(dir, "rules.txt"),
+		Spellbook:   filepath.Join(dir, "spells.txt"),
+		Monsterbook: filepath.Join(dir, "monsters.txt"),
 	}
-
-	if hits := GrepRuleBook(""); len(hits) != 0 {
-		t.Fatalf("empty keyword should not match all lines: %#v", hits)
-	}
-	if hits := GrepRuleBook("   "); len(hits) != 0 {
-		t.Fatalf("blank keyword should not match all lines: %#v", hits)
-	}
+	writeTestFile(t, paths.Rulebook, rules)
+	writeTestFile(t, paths.Spellbook, spells)
+	writeTestFile(t, paths.Monsterbook, monsters)
+	return paths
 }
 
 func writeTestFile(t *testing.T, path, content string) {

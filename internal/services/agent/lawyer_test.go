@@ -3,6 +3,10 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -66,22 +70,80 @@ func TestPersistLawyerCacheStats_SkipsWhenUnchanged(t *testing.T) {
 	}
 }
 
-func TestAppendGrepResultsKeepsKeywordAsOneRegexp(t *testing.T) {
-	var gotKeyword string
-	var sb strings.Builder
-	ok := appendGrepResults(&sb, "grep", "理智 .* 检定", "规则书", func(keyword string) []rulebook.GrepResult {
-		gotKeyword = keyword
-		return []rulebook.GrepResult{{LineNum: 42, Text: "理智 损失 检定"}}
-	})
+func mountLawyerTestBooks(t *testing.T, documents map[string]string) rulebook.SourcePaths {
+	t.Helper()
+	dir := t.TempDir()
+	paths := rulebook.SourcePaths{
+		Rulebook:    filepath.Join(dir, "rules.local"),
+		Spellbook:   filepath.Join(dir, "spells.local"),
+		Monsterbook: filepath.Join(dir, "monsters.local"),
+	}
+	pathsByName := map[string]string{
+		rulebook.RulebookPath:    paths.Rulebook,
+		rulebook.SpellbookPath:   paths.Spellbook,
+		rulebook.MonsterbookPath: paths.Monsterbook,
+	}
+	for name, content := range documents {
+		if err := os.WriteFile(pathsByName[name], []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	books, err := rulebook.LoadFS(paths)
+	if len(books.ListFiles()) != len(documents) {
+		t.Fatalf("mounting test books: %v", err)
+	}
+	previous := rulebook.DefaultFS
+	rulebook.DefaultFS = books
+	t.Cleanup(func() { rulebook.DefaultFS = previous })
+	return paths
+}
 
-	if !ok {
-		t.Fatal("appendGrepResults should accept non-empty keyword")
+func lawyerToolReply(t *testing.T, prov *sequentialFakeProvider, callID string) string {
+	t.Helper()
+	for _, msg := range prov.recordedMessages[len(prov.recordedMessages)-1] {
+		if msg.Role == "tool" && msg.ToolCallID == callID {
+			return msg.Content
+		}
 	}
-	if gotKeyword != "理智 .* 检定" {
-		t.Fatalf("keyword should be passed as one regexp, got %q", gotKeyword)
+	t.Fatalf("tool reply for %q was not sent", callID)
+	return ""
+}
+
+func TestLawyerFileToolSchemas(t *testing.T) {
+	want := []struct {
+		name     string
+		required []string
+	}{
+		{"search_cache", []string{"keyword"}},
+		{"list_files", nil},
+		{"grep_all", []string{"keyword"}},
+		{"grep", []string{"path", "keyword"}},
+		{"read_lines", []string{"path", "start", "end"}},
+		{"save_cache", []string{"cache_key", "ruling"}},
+		{"response", []string{"ruling"}},
 	}
-	if text := sb.String(); !strings.Contains(text, "【grep:理智 .* 检定】") || strings.Contains(text, "【grep:理智】") {
-		t.Fatalf("unexpected grep output: %q", text)
+	tools := lawyerAllTools()
+	if len(tools) != len(want) {
+		t.Fatalf("expected %d tools, got %d", len(want), len(tools))
+	}
+	for i, expected := range want {
+		var schema struct {
+			Type       string                     `json:"type"`
+			Properties map[string]json.RawMessage `json:"properties"`
+			Required   []string                   `json:"required"`
+		}
+		tool := tools[i].def
+		if err := json.Unmarshal(tool.Parameters, &schema); err != nil {
+			t.Fatalf("%s schema: %v", tool.Name, err)
+		}
+		if tool.Name != expected.name || schema.Type != "object" || !slices.Equal(schema.Required, expected.required) || len(schema.Properties) != len(expected.required) {
+			t.Errorf("tool %d: got %s %s, want %s with %v", i, tool.Name, tool.Parameters, expected.name, expected.required)
+		}
+	}
+	for _, retired := range []string{"grep_spell", "grep_monster", "read_spell_lines", "read_monster_lines"} {
+		if strings.Contains(lawyerSystemPromptBase+lawyerSystemPromptTail, retired) {
+			t.Errorf("prompt mentions retired tool %q", retired)
+		}
 	}
 }
 
@@ -191,18 +253,12 @@ func TestRunLawyerFirstRoundOnlySearchCache(t *testing.T) {
 	if len(results) != 1 || results[0].RuleText != "最终裁定" {
 		t.Fatalf("expected final ruling, got %+v", results)
 	}
-	allTools := lawyerAllTools()
 	if len(prov.recordedTools) != 3 {
 		t.Fatalf("expected 3 rounds, got %d", len(prov.recordedTools))
 	}
 	for round, tools := range prov.recordedTools {
-		if len(tools) != len(allTools) {
-			t.Fatalf("round %d should send all %d tools, got %d", round+1, len(allTools), len(tools))
-		}
-		for i := range tools {
-			if tools[i].Name != allTools[i].def.Name {
-				t.Fatalf("round %d tool[%d] = %q, want %q", round+1, i, tools[i].Name, allTools[i].def.Name)
-			}
+		if !reflect.DeepEqual(tools, prov.recordedTools[0]) {
+			t.Fatalf("round %d changed the tool definitions", round+1)
 		}
 	}
 	if len(prov.recordedMessages) < 2 {
@@ -215,40 +271,63 @@ func TestRunLawyerFirstRoundOnlySearchCache(t *testing.T) {
 	}
 }
 
-// TestRunLawyerMultipleRetrievalToolsSameRound 验证同一轮内可以同时调用多个
-// 检索工具（grep + grep_spell），驱动器不会整批拒绝，且两个结果都会回传。
-func TestRunLawyerMultipleRetrievalToolsSameRound(t *testing.T) {
+func TestRunLawyerRetrievesByVirtualPath(t *testing.T) {
 	initSiteSettingTestDB(t)
-
+	paths := mountLawyerTestBooks(t, map[string]string{
+		rulebook.RulebookPath:    "调查规则\n理智 损失 检定\n",
+		rulebook.SpellbookPath:   "法术图鉴\n火球术\n消耗 5 MP\n",
+		rulebook.MonsterbookPath: "怪物图鉴\n拜亚基\n护甲 2 点\n",
+	})
 	prov := &sequentialFakeProvider{
 		toolResponses: []llm.ToolChatResult{
-			{ToolCalls: []llm.ToolCall{fakeToolCall("c1", toolNameSearchCache, `{"keyword":"#测试"}`)}},
 			{ToolCalls: []llm.ToolCall{
-				fakeToolCall("c2", toolNameGrep, `{"keyword":"手枪"}`),
-				fakeToolCall("c3", toolNameGrepSpell, `{"keyword":"火球术"}`),
+				fakeToolCall("early-list", toolNameListFiles, `{}`),
+				fakeToolCall("early-grep", toolNameGrepAll, `{"keyword":"火球术"}`),
 			}},
-			{ToolCalls: []llm.ToolCall{fakeToolCall("c4", toolNameLawyerResponse, responseArgsJSON(t, "综合裁定"))}},
+			{ToolCalls: []llm.ToolCall{fakeToolCall("cache", toolNameSearchCache, `{"keyword":"#测试"}`)}},
+			{ToolCalls: []llm.ToolCall{fakeToolCall("list", toolNameListFiles, `{}`)}},
+			{ToolCalls: []llm.ToolCall{
+				fakeToolCall("grep-rules", toolNameGrep, `{"path":"COC_kp.md","keyword":"理智 .* 检定"}`),
+				fakeToolCall("grep-spell", toolNameGrep, `{"path":"COC_spell.md","keyword":"火球术"}`),
+				fakeToolCall("no-matches", toolNameGrep, `{"path":"COC_monster.md","keyword":"火球术"}`),
+			}},
+			{ToolCalls: []llm.ToolCall{
+				fakeToolCall("read-spell", toolNameReadLines, `{"path":"COC_spell.md","start":2,"end":50}`),
+				fakeToolCall("read-monster", toolNameReadLines, `{"path":"COC_monster.md","start":2,"end":3}`),
+			}},
+			{ToolCalls: []llm.ToolCall{fakeToolCall("answer", toolNameLawyerResponse, responseArgsJSON(t, "火球术消耗 5 MP，拜亚基护甲 2 点。"))}},
 		},
 	}
 
-	results := runLawyer(context.Background(), newLawyerTestHandle(prov), "某规则问题")
-
-	if len(results) != 1 || results[0].RuleText != "综合裁定" {
+	results := runLawyer(context.Background(), newLawyerTestHandle(prov), "火球术消耗和拜亚基护甲")
+	if len(results) != 1 || results[0].RuleText != "火球术消耗 5 MP，拜亚基护甲 2 点。" {
 		t.Fatalf("expected final ruling, got %+v", results)
 	}
-	// 第3轮发给模型的消息中应同时含 grep 和 grep_spell 的回执（tool_call_id c2/c3）。
-	lastRoundMsgs := prov.recordedMessages[2]
-	var gotGrep, gotGrepSpell bool
-	for _, m := range lastRoundMsgs {
-		if m.Role == "tool" && m.ToolCallID == "c2" {
-			gotGrep = true
-		}
-		if m.Role == "tool" && m.ToolCallID == "c3" {
-			gotGrepSpell = true
+	for _, id := range []string{"early-list", "early-grep"} {
+		if reply := lawyerToolReply(t, prov, id); !strings.Contains(reply, "未知工具") {
+			t.Errorf("first round %s was not rejected: %q", id, reply)
 		}
 	}
-	if !gotGrep || !gotGrepSpell {
-		t.Fatalf("both grep and grep_spell tool results should be fed back, msgs=%+v", lastRoundMsgs)
+	for id, want := range map[string]string{
+		"list":         "【list_files】\nCOC_kp.md：2 行\nCOC_monster.md：3 行\nCOC_spell.md：3 行",
+		"grep-rules":   "【grep COC_kp.md：1 条命中】\n[1] Hit Line: 2 Content: 理智 损失 检定",
+		"grep-spell":   "【grep COC_spell.md：1 条命中】\n[1] Hit Line: 2 Content: 火球术",
+		"no-matches":   "【grep COC_monster.md：0 条命中】",
+		"read-spell":   "【read_lines COC_spell.md:2-3】\n火球术\n消耗 5 MP\n",
+		"read-monster": "【read_lines COC_monster.md:2-3】\n拜亚基\n护甲 2 点\n",
+	} {
+		if reply := lawyerToolReply(t, prov, id); reply != want {
+			t.Errorf("%s reply = %q, want %q", id, reply, want)
+		}
+	}
+	for _, round := range prov.recordedMessages {
+		for _, msg := range round {
+			for _, path := range []string{paths.Rulebook, paths.Spellbook, paths.Monsterbook} {
+				if strings.Contains(msg.Content, path) {
+					t.Errorf("physical file path leaked in %s message: %q", msg.Role, msg.Content)
+				}
+			}
+		}
 	}
 }
 
@@ -285,18 +364,15 @@ func TestRunLawyerResponseWithSaveCacheSameRound(t *testing.T) {
 	}
 }
 
-// TestRunLawyerOutputToolMixedWithRetrievalRejected 验证 response 与检索类
-// 工具（grep）混批会被 lawyerBatchPolicy 整批拒绝，循环继续而不终止。
 func TestRunLawyerOutputToolMixedWithRetrievalRejected(t *testing.T) {
 	initSiteSettingTestDB(t)
 
 	prov := &sequentialFakeProvider{
 		toolResponses: []llm.ToolChatResult{
 			{ToolCalls: []llm.ToolCall{fakeToolCall("c1", toolNameSearchCache, `{"keyword":"#测试"}`)}},
-			// 违规：response 与 grep 混批。
 			{ToolCalls: []llm.ToolCall{
 				fakeToolCall("c2", toolNameLawyerResponse, responseArgsJSON(t, "过早的裁定")),
-				fakeToolCall("c3", toolNameGrep, `{"keyword":"手枪"}`),
+				fakeToolCall("c3", toolNameGrepAll, `{"keyword":"手枪"}`),
 			}},
 			// 修正：只调用 response。
 			{ToolCalls: []llm.ToolCall{fakeToolCall("c4", toolNameLawyerResponse, responseArgsJSON(t, "修正后的裁定"))}},
@@ -308,15 +384,10 @@ func TestRunLawyerOutputToolMixedWithRetrievalRejected(t *testing.T) {
 	if len(results) != 1 || results[0].RuleText != "修正后的裁定" {
 		t.Fatalf("expected corrected ruling after batch rejection, got %+v", results)
 	}
-	rejectedRoundMsgs := prov.recordedMessages[2]
-	found := false
-	for _, m := range rejectedRoundMsgs {
-		if m.Role == "tool" && strings.Contains(m.Content, "SYSTEM REJECT") && strings.Contains(m.Content, "不能与检索类工具") {
-			found = true
+	for _, id := range []string{"c2", "c3"} {
+		if reply := lawyerToolReply(t, prov, id); !strings.HasPrefix(reply, "SYSTEM REJECT:") || !strings.Contains(reply, "不能与检索类工具") {
+			t.Errorf("mixed response+grep_all call %s was not rejected: %q", id, reply)
 		}
-	}
-	if !found {
-		t.Fatalf("mixed response+grep batch should be rejected with SYSTEM REJECT, msgs=%+v", rejectedRoundMsgs)
 	}
 }
 
@@ -398,7 +469,7 @@ func TestRunLawyerConsecutiveEmptyRoundsFastFail(t *testing.T) {
 // 迭代末尾无条件记录一次"的逐轮记录时机保持一致。
 // full hit 用例：2轮（search_cache命中 → response），每轮都满足
 // "!searchedRulebook && cacheSearchHadResults"，故 full=2。
-// miss 用例：3轮（search_cache未命中 → grep → response），第1轮两个条件都不满足
+// miss 用例：3轮（search_cache未命中 → grep_all → response），第1轮两个条件都不满足
 // 不计数，第2/3轮都满足"searchedRulebook && !cacheSearchHadResults"，故 miss=2。
 func TestRunLawyerCacheStatsRecorded(t *testing.T) {
 	initSiteSettingTestDB(t)
@@ -424,12 +495,15 @@ func TestRunLawyerCacheStatsRecorded(t *testing.T) {
 	})
 
 	t.Run("miss requires rulebook search", func(t *testing.T) {
+		mountLawyerTestBooks(t, map[string]string{
+			rulebook.RulebookPath: "手枪", rulebook.SpellbookPath: "魔法", rulebook.MonsterbookPath: "手枪",
+		})
 		lawyerCache.ResetStats()
 
 		prov := &sequentialFakeProvider{
 			toolResponses: []llm.ToolChatResult{
 				{ToolCalls: []llm.ToolCall{fakeToolCall("c1", toolNameSearchCache, `{"keyword":"#绝不存在的标签xyz"}`)}},
-				{ToolCalls: []llm.ToolCall{fakeToolCall("c2", toolNameGrep, `{"keyword":"手枪"}`)}},
+				{ToolCalls: []llm.ToolCall{fakeToolCall("c2", toolNameGrepAll, `{"keyword":"手枪"}`)}},
 				{ToolCalls: []llm.ToolCall{fakeToolCall("c3", toolNameLawyerResponse, responseArgsJSON(t, "查规则书得出的裁定"))}},
 			},
 		}
@@ -440,34 +514,95 @@ func TestRunLawyerCacheStatsRecorded(t *testing.T) {
 			t.Fatalf("expected full=0 partial=0 miss=2, got full=%d partial=%d miss=%d", full, partial, miss)
 		}
 	})
+
+	t.Run("listing and rejected search do not count", func(t *testing.T) {
+		mountLawyerTestBooks(t, map[string]string{rulebook.RulebookPath: "手枪"})
+		lawyerCache.ResetStats()
+		prov := &sequentialFakeProvider{
+			toolResponses: []llm.ToolChatResult{
+				{ToolCalls: []llm.ToolCall{fakeToolCall("c1", toolNameSearchCache, `{"keyword":"#绝不存在的标签xyz"}`)}},
+				{ToolCalls: []llm.ToolCall{
+					fakeToolCall("c2", toolNameListFiles, `{}`),
+					fakeToolCall("c3", toolNameGrep, `{"path":"COC_spell.md","keyword":"手枪"}`),
+				}},
+				{ToolCalls: []llm.ToolCall{fakeToolCall("c4", toolNameLawyerResponse, responseArgsJSON(t, "规则未明确规定"))}},
+			},
+		}
+		runLawyer(context.Background(), newLawyerTestHandle(prov), "未命中缓存的问题")
+		if full, partial, miss := lawyerCache.HitStats(); full != 0 || partial != 0 || miss != 0 {
+			t.Fatalf("listing or rejected search recorded stats: full=%d partial=%d miss=%d", full, partial, miss)
+		}
+	})
 }
 
-// TestRunLawyerReadLinesInvalidRangeRejected 验证 read_lines 的 start/end
-// 为0（非法）时被拒绝，而不是被当作合法调用静默放行。
-func TestRunLawyerReadLinesInvalidRangeRejected(t *testing.T) {
+func TestRunLawyerInvalidFileCallsAreRetryable(t *testing.T) {
 	initSiteSettingTestDB(t)
-
+	paths := mountLawyerTestBooks(t, map[string]string{rulebook.RulebookPath: "规则正文"})
+	hostArgs, err := json.Marshal(lawyerGrepArgs{Path: paths.Rulebook, Keyword: "规则"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	invalid := []llm.ToolCall{
+		fakeToolCall("list-args", toolNameListFiles, `{"path":"COC_kp.md"}`),
+		fakeToolCall("malformed", toolNameGrep, `{`),
+		fakeToolCall("missing-path", toolNameGrep, `{"keyword":"规则"}`),
+		fakeToolCall("host-path", toolNameGrep, string(hostArgs)),
+		fakeToolCall("missing-book", toolNameGrep, `{"path":"COC_spell.md","keyword":"规则"}`),
+		fakeToolCall("blank-keyword", toolNameGrepAll, `{"keyword":" "}`),
+		fakeToolCall("bad-read", toolNameReadLines, `{"path":"COC_kp.md","start":0,"end":0}`),
+		fakeToolCall("past-end", toolNameReadLines, `{"path":"COC_kp.md","start":2,"end":3}`),
+		fakeToolCall("read-no-path", toolNameReadLines, `{"start":1,"end":1}`),
+	}
 	prov := &sequentialFakeProvider{
 		toolResponses: []llm.ToolChatResult{
-			{ToolCalls: []llm.ToolCall{fakeToolCall("c1", toolNameSearchCache, `{"keyword":"#测试"}`)}},
-			{ToolCalls: []llm.ToolCall{fakeToolCall("c2", toolNameReadLines, `{"start":0,"end":0}`)}},
-			{ToolCalls: []llm.ToolCall{fakeToolCall("c3", toolNameLawyerResponse, responseArgsJSON(t, "修正后的裁定"))}},
+			{ToolCalls: []llm.ToolCall{fakeToolCall("cache", toolNameSearchCache, `{"keyword":"#测试"}`)}},
+			{ToolCalls: invalid},
+			{ToolCalls: []llm.ToolCall{fakeToolCall("read", toolNameReadLines, `{"path":"COC_kp.md","start":1,"end":1}`)}},
+			{ToolCalls: []llm.ToolCall{fakeToolCall("answer", toolNameLawyerResponse, responseArgsJSON(t, "修正后的裁定"))}},
 		},
 	}
-
 	results := runLawyer(context.Background(), newLawyerTestHandle(prov), "某规则问题")
-
 	if len(results) != 1 || results[0].RuleText != "修正后的裁定" {
 		t.Fatalf("expected final ruling, got %+v", results)
 	}
-	rejectedRoundMsgs := prov.recordedMessages[2]
-	found := false
-	for _, m := range rejectedRoundMsgs {
-		if m.Role == "tool" && m.ToolCallID == "c2" && strings.Contains(m.Content, "SYSTEM REJECT") {
-			found = true
+	for _, call := range invalid {
+		reply := lawyerToolReply(t, prov, call.ID)
+		if !strings.HasPrefix(reply, "SYSTEM REJECT:") || strings.Contains(reply, paths.Rulebook) {
+			t.Errorf("invalid %s call returned %q", call.ID, reply)
 		}
 	}
-	if !found {
-		t.Fatalf("read_lines with start=0/end=0 should be rejected, msgs=%+v", rejectedRoundMsgs)
+	if reply := lawyerToolReply(t, prov, "read"); !strings.Contains(reply, "规则正文") {
+		t.Errorf("corrected read did not recover: %q", reply)
+	}
+}
+
+func TestGrepAllLawyerBooksShowsCountsAndBoundedPreviews(t *testing.T) {
+	mountLawyerTestBooks(t, map[string]string{
+		rulebook.RulebookPath:    "a[甲\n不匹配\na[乙\na[丙\na[丁\na[戊\n",
+		rulebook.MonsterbookPath: "怪物词条",
+		rulebook.SpellbookPath:   "标题\na[法术\n",
+	})
+	outcome := grepAllLawyerBooks(rulebook.DefaultFS, "a[")
+	want := "【grep_all】\nCOC_kp.md：5 条命中\n" +
+		"[1] Hit Line: 1 Content: a[甲\n[2] Hit Line: 3 Content: a[乙\n[3] Hit Line: 4 Content: a[丙\n" +
+		"另有 2 条未显示，请对该路径调用 grep 查看。\n" +
+		"COC_monster.md：0 条命中\nCOC_spell.md：1 条命中\n[1] Hit Line: 2 Content: a[法术"
+	if outcome.reject != "" || outcome.result != want {
+		t.Fatalf("grep_all = %q, rejected %q; want %q", outcome.result, outcome.reject, want)
+	}
+}
+
+func TestGrepAllLawyerBooksAllowsPartialMounts(t *testing.T) {
+	mountLawyerTestBooks(t, map[string]string{rulebook.SpellbookPath: "标题\n红色法术\n"})
+	outcome := grepAllLawyerBooks(rulebook.DefaultFS, "红.*术")
+	want := "【grep_all】\nCOC_spell.md：1 条命中\n[1] Hit Line: 2 Content: 红色法术"
+	if outcome.reject != "" || outcome.result != want {
+		t.Fatalf("grep_all with partial mounts = %q, rejected %q; want %q", outcome.result, outcome.reject, want)
+	}
+	if empty := grepAllLawyerBooks(rulebook.FS{}, "红.*术"); !strings.HasPrefix(empty.reject, "SYSTEM REJECT:") {
+		t.Fatalf("grep_all without mounts was not rejected: %+v", empty)
+	}
+	if listing := listLawyerBooks(rulebook.FS{}); !strings.Contains(listing, "没有已加载的规则资料") {
+		t.Fatalf("listing without mounts did not explain empty result: %q", listing)
 	}
 }

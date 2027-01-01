@@ -77,57 +77,15 @@ func main() {
 	// Seed default shop items
 	handlers.SeedShopItems()
 
-	// Load fixed COC reference documents for the Lawyer agent.
-	rbPath := os.Getenv("RULEBOOK_PATH")
-	if rbPath == "" {
-		rbPath = "COC_kp.md"
-	}
-	spellPath := os.Getenv("SPELLBOOK_PATH")
-	if spellPath == "" {
-		spellPath = "COC_spell.md"
-	}
-	monsterPath := os.Getenv("MONSTERBOOK_PATH")
-	if monsterPath == "" {
-		monsterPath = "COC_monster.md"
-	}
-
-	lawyerCacheEnabled := false
-	lawyerCacheHashes := agent.LawyerCacheHashes{}
-	if hash, err := rulebook.FileHash(rbPath); err != nil {
-		log.Warn("failed to hash rulebook, lawyer cache persistence disabled", "path", rbPath, "err", err)
-	} else {
-		rulebook.GlobalHash = hash
-		lawyerCacheHashes.RulebookHash = hash
-	}
-	if hash, err := rulebook.FileHash(spellPath); err != nil {
-		log.Warn("failed to hash spellbook, lawyer cache persistence disabled", "path", spellPath, "err", err)
-	} else {
-		lawyerCacheHashes.SpellbookHash = hash
-	}
-	if hash, err := rulebook.FileHash(monsterPath); err != nil {
-		log.Warn("failed to hash monsterbook, lawyer cache persistence disabled", "path", monsterPath, "err", err)
-	} else {
-		lawyerCacheHashes.MonsterbookHash = hash
-	}
-	if err := rulebook.Load(rbPath); err != nil {
-		log.Warn("failed to load rulebook, lawyer agent will have no rule data", "path", rbPath, "err", err)
-	} else {
-		log.Info("rulebook loaded", "path", rbPath)
-	}
-	if err := rulebook.LoadSpellBook(spellPath); err != nil {
-		log.Warn("failed to load spellbook, lawyer spell lookup unavailable", "path", spellPath, "err", err)
-	} else {
-		log.Info("spellbook loaded", "path", spellPath)
-	}
-	if err := rulebook.LoadMonsterBook(monsterPath); err != nil {
-		log.Warn("failed to load monsterbook, lawyer monster lookup unavailable", "path", monsterPath, "err", err)
-	} else {
-		log.Info("monsterbook loaded", "path", monsterPath)
-	}
-	if lawyerCacheHashes.RulebookHash != "" && lawyerCacheHashes.SpellbookHash != "" && lawyerCacheHashes.MonsterbookHash != "" {
-		lawyerCacheEnabled = true
+	// NOTE: 部分资料加载失败时仍可查阅其余资料，但不能复用或覆盖完整资料的缓存。
+	books, lawyerCacheHashes, booksErr := loadLawyerBooks()
+	rulebook.DefaultFS = books
+	lawyerCacheEnabled := booksErr == nil
+	if lawyerCacheEnabled {
 		agent.LoadLawyerCache(lawyerCacheHashes)
 		agent.LoadLawyerCacheStats()
+	} else {
+		log.Warn("failed to load lawyer books, lawyer cache persistence disabled", "err", booksErr)
 	}
 	llm.LoadStats()
 	var stopStatsPersistence func()
@@ -460,4 +418,18 @@ func main() {
 			os.Exit(1)
 		}
 	}
+}
+
+func loadLawyerBooks() (rulebook.FS, agent.LawyerCacheHashes, error) {
+	books, err := rulebook.LoadFS(rulebook.SourcePaths{
+		Rulebook:    os.Getenv("RULEBOOK_PATH"),
+		Spellbook:   os.Getenv("SPELLBOOK_PATH"),
+		Monsterbook: os.Getenv("MONSTERBOOK_PATH"),
+	})
+	hashes := agent.LawyerCacheHashes{
+		RulebookHash:    books.Hash(rulebook.RulebookPath),
+		SpellbookHash:   books.Hash(rulebook.SpellbookPath),
+		MonsterbookHash: books.Hash(rulebook.MonsterbookPath),
+	}
+	return books, hashes, err
 }

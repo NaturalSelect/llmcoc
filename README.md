@@ -139,6 +139,10 @@ docker compose up -d
 - `LOG_LEVEL`：日志级别，可选 `debug` / `info` / `warn` / `error`（默认 `debug`，`start.sh --debug` 也会强制为 `debug`）
 - `JWT_SECRET`：覆盖 `config.yaml` 中的 JWT 密钥
 - `RULEBOOK_PATH`：规则书路径（默认 `COC_kp.md`）
+- `SPELLBOOK_PATH`：法术书路径（默认 `COC_spell.md`）
+- `MONSTERBOOK_PATH`：怪物书路径（默认 `COC_monster.md`）
+
+这三个变量只覆盖服务启动时读取的源文件路径。Lawyer 的只读虚拟文件系统仅挂载这三本资料，文件名固定为 `COC_kp.md`、`COC_spell.md` 和 `COC_monster.md`，不随源文件改名。任一本加载失败时，服务会记录警告并继续启动，Lawyer 仍可查阅加载成功的资料。只有三本全部加载成功，才会启用 Lawyer 规则缓存及其命中统计的持久化。
 
 ## 默认数据与初始化行为
 

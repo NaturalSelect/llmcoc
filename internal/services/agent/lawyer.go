@@ -78,44 +78,28 @@ var lawyerSystemPromptBase = `你是COC TRPG(克苏鲁的呼唤7版)规则专家
 	- 标签只能取自【缓存使用手册】第二节的词表，写错等于必然落空
 	- 命中的缓存正文若已够回答问题，就直接据此裁定，不要再去规则书复核
 
-2. grep — 在规则书 COC_kp.md 中搜索关键词或Go正则表达式,返回匹配行及其上下文原文
-	- 普通规则、典籍、系统机制优先使用此工具、但内容可能在别的文件中出现
-	- 普通关键词可直接填写；正则元字符按Go regexp语义使用，必要时转义
-	- 如需搜索多个备选词,请使用正则 | 写法,不要用空格分隔
-	- 若提供的正则表达式无效,会按字面量关键词回退搜索
-	- 搜索结果仅用于本轮分析，不会被缓存
+2. list_files — 列出当前可用资料的虚拟路径和行数，不需要参数
+	- ` + rulebook.RulebookPath + `：普通规则、典籍、系统机制
+	- ` + rulebook.SpellbookPath + `：法术词条、施法细节、MP/SAN消耗
+	- ` + rulebook.MonsterbookPath + `：怪物、神格、生物属性
 
-3. read_lines — 直接读取规则书 COC_kp.md 的特定行号范围
-	- 仅当 grep 已定位相关内容但需要完整上下文时使用
-	- 结果仅用于本轮分析
+3. grep_all — 来源不确定时，在所有可用资料里搜索 keyword
+	- 每本资料返回命中总数和首批带行号的预览；需要更多命中时，对相应路径调用 grep
 
-4. grep_spell — 在法术图鉴 COC_spell.md 中搜索关键词或Go正则表达式
-	- 具体法术词条、法术细节、法术MP/SAN消耗优先使用此工具、但内容可能在别的文件中出现
-	- 普通关键词可直接填写；正则无效时按字面量关键词回退搜索
-	- 如需搜索多个备选词,请使用正则 | 写法,不要用空格分隔
-	- 搜索结果仅用于本轮分析
+4. grep — 在指定虚拟路径 path 搜索 keyword，返回带行号的匹配行预览
+	- 已知资料时直接用 grep，不必先列文件或跨文件搜索
+	- grep 和 grep_all 都支持普通关键词与 Go 正则；备选词用 | 分隔，无效正则按字面量搜索
 
-5. read_spell_lines — 直接读取法术图鉴 COC_spell.md 的特定行号范围
-	- 仅当 grep_spell 已定位相关内容但需要完整法术词条时使用
-	- 结果仅用于本轮分析
+5. read_lines — 读取 path 的 start 到 end 行，从 1 开始且包含两端
+	- 搜索定位后用同一虚拟路径读取完整词条或上下文
 
-6. grep_monster — 在怪物图鉴 COC_monster.md 中搜索关键词或Go正则表达式
-	- 具体怪物、神格、生物属性优先使用此工具、但内容可能在别的文件中出现
-	- 普通关键词可直接填写；正则无效时按字面量关键词回退搜索
-	- 如需搜索多个备选词,请使用正则 | 写法,不要用空格分隔
-	- 搜索结果仅用于本轮分析
-
-7. read_monster_lines — 直接读取怪物图鉴 COC_monster.md 的特定行号范围
-	- 仅当 grep_monster 已定位相关内容但需要完整怪物/神格/生物词条时使用
-	- 结果仅用于本轮分析
-
-8. save_cache — 把本轮从资料原文**新查到**的规则事实写入缓存，供后续查询复用
+6. save_cache — 把本轮从资料原文**新查到**的规则事实写入缓存，供后续查询复用
 	- cache_key 必填，格式为以 # 开头的标签集合，多个标签空格分隔，用词取自【缓存使用手册】第二节词表
 	- 已有同一对象的缓存时，逐字复制它原来的标签串作为 cache_key 覆盖写回，不要另起新标签
 	- 完全靠缓存回答出来的问题不要再存一遍
 	- 可与 response 在同一轮调用，同一轮可调用多次
 
-9. response — 给出最终规则裁定,结束本次查询
+7. response — 给出最终规则裁定,结束本次查询
 	- 直接引用关键规则数值和判定条件
 	- 若原文未覆盖该问题,明确说明"规则书未明确规定"
 
@@ -172,8 +156,8 @@ var lawyerSystemPromptBase = `你是COC TRPG(克苏鲁的呼唤7版)规则专家
 - 缓存的检索、判定、保存一律按【缓存使用手册】执行，不得凭自己的习惯写标签
 - **search_cache 返回的缓存正文若已含回答本问题所需的数值或完整词条，立即引用它调用 response，禁止再调用任何检索工具去"复核一遍"**——那份正文在保存时就核实过原文出处，重查没有收益，只会浪费轮次
 - 只有本轮确实从资料原文查到了缓存里没有的通用规则事实时，才在给出裁定的同一轮用 save_cache 存下来；完全靠缓存回答出来的，不要再存（判定标准见手册第四节）
-- 只有缓存未覆盖所问内容时，才允许进行 grep/read_lines/grep_spell/read_spell_lines/grep_monster/read_monster_lines 等搜索；缓存只答了一部分时，只搜缺失的那部分
-- 普通规则、典籍、系统机制优先用 grep/read_lines；具体法术词条、法术细节优先用 grep_spell/read_spell_lines；具体怪物、神格、生物属性优先用 grep_monster/read_monster_lines
+- 只有缓存未覆盖所问内容时，才允许检索资料；缓存只答了一部分时，只搜缺失的那部分
+- 来源明确时直接用 grep，来源不确定时用 grep_all 定位，再用 read_lines 读对应路径的原文
 - 禁止在没有调用 search_cache 或资料检索工具的情况下就调用response
 - 谨慎判断意图，不要乱搜索，关键词不要乱给, 仔细检查每一个grep结果，确保你能拿到足够多的信息来回答问题, 不要乱猜
 - **调用 response 前的强制自检**（每次必须逐项确认，全部为"是"才可调用 response）：
@@ -182,7 +166,7 @@ var lawyerSystemPromptBase = `你是COC TRPG(克苏鲁的呼唤7版)规则专家
   3. 若问题**明确涉及**使用道具、学习典籍、施法等另有专门章节的场景：我是否已查过该章节的规则，或已从缓存正文中拿到该章节的结论？——问题不涉及这类场景时，本条直接算"是"，不要为了排除可能性而额外搜索。
   4. 若有任何一项为"否"，必须继续搜索，**绝对禁止**在数值缺失的情况下调用 response。
 - 若情境无规则疑问,直接调用 response，ruling 填"无需特殊规则裁定。"
-- 同一轮可以并列调用多个检索工具（search_cache/grep/read_lines/grep_spell/read_spell_lines/grep_monster/read_monster_lines）；response 只能与 save_cache 同轮调用，不得与任何检索工具同轮调用`
+- 同一轮可以并列调用多个检索工具（search_cache/list_files/grep_all/grep/read_lines）；response 只能与 save_cache 同轮调用，不得与任何检索工具同轮调用`
 
 // lawyerSystemPromptTail 是 Lawyer 系统提示的强约束尾部（工具调用强约束），
 // 永远作为最后一段追加，确保其优先级高于任何可配置内容。
@@ -215,26 +199,28 @@ func BuildLawyerPrompt(balanceRules string) string {
 // ---------------------------------------------------------------------------
 
 const (
-	toolNameSearchCache      = "search_cache"
-	toolNameGrep             = "grep"
-	toolNameReadLines        = "read_lines"
-	toolNameGrepSpell        = "grep_spell"
-	toolNameReadSpellLines   = "read_spell_lines"
-	toolNameGrepMonster      = "grep_monster"
-	toolNameReadMonsterLines = "read_monster_lines"
-	toolNameSaveCache        = "save_cache"
-	toolNameLawyerResponse   = "response"
+	toolNameSearchCache    = "search_cache"
+	toolNameListFiles      = "list_files"
+	toolNameGrepAll        = "grep_all"
+	toolNameGrep           = "grep"
+	toolNameReadLines      = "read_lines"
+	toolNameSaveCache      = "save_cache"
+	toolNameLawyerResponse = "response"
 )
 
-// lawyerKeywordArgs 是 search_cache/grep/grep_spell/grep_monster 共用的参数。
 type lawyerKeywordArgs struct {
 	Keyword string `json:"keyword"`
 }
 
-// lawyerLineRangeArgs 是 read_lines/read_spell_lines/read_monster_lines 共用的参数。
+type lawyerGrepArgs struct {
+	Path    string `json:"path"`
+	Keyword string `json:"keyword"`
+}
+
 type lawyerLineRangeArgs struct {
-	Start int `json:"start"`
-	End   int `json:"end"`
+	Path  string `json:"path"`
+	Start int    `json:"start"`
+	End   int    `json:"end"`
 }
 
 // lawyerSaveCacheArgs 是 save_cache 的参数。
@@ -252,7 +238,6 @@ type lawyerResponseArgs struct {
 // 全量工具集共用同一份文案。
 const lawyerSearchCacheDescription = "在缓存中检索已有裁定(最多返回10条,含完整裁定正文)。优先按语义相似度匹配标签串和裁定正文，返回\"相似度0.xx\"；嵌入服务不可用或条目尚无向量时退回标签子串匹配，keyword 按空格拆成标签，每个标签只要是某条缓存标签串的子串就得1分，返回\"匹配n/m标签\"。因此标签必须短而原子(写\"#手枪\"，不要写\"#手枪的伤害是多少\")，且查询要用短词根(\"#SAN\"能命中\"#SAN损失\"，反过来不行)，用词逐字一致(\"#手枪\"命中不了\"#枪械\")。给3~6个标签：1个类别+对象+所问属性，例如\"#武器 #手枪 #伤害\"。涉及多个对象时每个对象各调用一次。返回的相似度或匹配比值低都不代表不相关，只要对象对得上就要逐字读正文；正文里已有回答所需的数值或完整词条，就直接引用它调用response结束查询，不得再用grep复核；只答了一部分时只补搜缺失部分。"
 
-// lawyerKeywordSchema 是 grep/grep_spell/grep_monster 的 keyword 参数 schema。
 const lawyerKeywordSchema = `{
 	"type": "object",
 	"properties": {
@@ -271,35 +256,12 @@ const lawyerCacheKeywordSchema = `{
 	"required": ["keyword"]
 }`
 
-// lawyerKeywordTool 构造 search_cache/grep/grep_spell/grep_monster 这类
-// "仅需一个 keyword 参数" 的工具定义。
-func lawyerKeywordTool(name, description, paramsSchema string) scripterTool {
+func lawyerTool(name, description, paramsSchema string) scripterTool {
 	return scripterTool{
-		solo: false,
 		def: llm.ToolDefinition{
 			Name:        name,
 			Description: description,
 			Parameters:  jsonSchemaObject(paramsSchema),
-		},
-	}
-}
-
-// lawyerLineRangeTool 构造 read_lines/read_spell_lines/read_monster_lines 这类
-// "读取指定行号范围" 的工具定义。
-func lawyerLineRangeTool(name, description string) scripterTool {
-	return scripterTool{
-		solo: false,
-		def: llm.ToolDefinition{
-			Name:        name,
-			Description: description,
-			Parameters: jsonSchemaObject(`{
-				"type": "object",
-				"properties": {
-					"start": {"type": "integer", "minimum": 1, "description": "起始行号"},
-					"end": {"type": "integer", "minimum": 1, "description": "结束行号"}
-				},
-				"required": ["start", "end"]
-			}`),
 		},
 	}
 }
@@ -342,19 +304,31 @@ func lawyerResponseTool() scripterTool {
 // lawyerFirstRoundTools 是第1轮唯一接受的工具调用集合：强制模型第一轮只能
 // search_cache，取代纯 prompt 约定。发给模型的工具定义仍是全集，见 lawyerAllTools。
 func lawyerFirstRoundTools() []scripterTool {
-	return []scripterTool{lawyerKeywordTool(toolNameSearchCache, lawyerSearchCacheDescription, lawyerCacheKeywordSchema)}
+	return []scripterTool{lawyerTool(toolNameSearchCache, lawyerSearchCacheDescription, lawyerCacheKeywordSchema)}
 }
 
-// lawyerAllTools 是每轮都发给模型的全部9个工具，第2轮起全部可调用。
 func lawyerAllTools() []scripterTool {
 	return []scripterTool{
-		lawyerKeywordTool(toolNameSearchCache, lawyerSearchCacheDescription, lawyerCacheKeywordSchema),
-		lawyerKeywordTool(toolNameGrep, "在规则书 COC_kp.md 中搜索关键词或Go正则表达式,返回匹配行及其上下文原文。普通规则、典籍、系统机制优先使用此工具、但内容可能在别的文件中出现。如需搜索多个备选词,请使用正则 | 写法,不要用空格分隔；若提供的正则表达式无效,会按字面量关键词回退搜索；搜索结果仅用于本轮分析，不会被缓存。", lawyerKeywordSchema),
-		lawyerKeywordTool(toolNameGrepSpell, "在法术图鉴 COC_spell.md 中搜索关键词或Go正则表达式。具体法术词条、法术细节、法术MP/SAN消耗优先使用此工具、但内容可能在别的文件中出现。如需搜索多个备选词,请使用正则 | 写法；正则无效时按字面量关键词回退搜索；搜索结果仅用于本轮分析。", lawyerKeywordSchema),
-		lawyerKeywordTool(toolNameGrepMonster, "在怪物图鉴 COC_monster.md 中搜索关键词或Go正则表达式。具体怪物、神格、生物属性优先使用此工具、但内容可能在别的文件中出现。如需搜索多个备选词,请使用正则 | 写法；正则无效时按字面量关键词回退搜索；搜索结果仅用于本轮分析。", lawyerKeywordSchema),
-		lawyerLineRangeTool(toolNameReadLines, "直接读取规则书 COC_kp.md 的特定行号范围；仅当 grep 已定位相关内容但需要完整上下文时使用；结果仅用于本轮分析。"),
-		lawyerLineRangeTool(toolNameReadSpellLines, "直接读取法术图鉴 COC_spell.md 的特定行号范围；仅当 grep_spell 已定位相关内容但需要完整法术词条时使用；结果仅用于本轮分析。"),
-		lawyerLineRangeTool(toolNameReadMonsterLines, "直接读取怪物图鉴 COC_monster.md 的特定行号范围；仅当 grep_monster 已定位相关内容但需要完整怪物/神格/生物词条时使用；结果仅用于本轮分析。"),
+		lawyerTool(toolNameSearchCache, lawyerSearchCacheDescription, lawyerCacheKeywordSchema),
+		lawyerTool(toolNameListFiles, "列出当前可用规则资料的虚拟路径和行数。", `{"type":"object","properties":{},"additionalProperties":false}`),
+		lawyerTool(toolNameGrepAll, "在所有可用规则资料中搜索关键词或Go正则表达式，返回每个文件的命中总数和首批带行号的预览。来源明确时改用 grep。", lawyerKeywordSchema),
+		lawyerTool(toolNameGrep, "在一个指定资料中搜索关键词或Go正则表达式，返回带行号的匹配行预览。无效正则按字面量搜索。", `{
+			"type": "object",
+			"properties": {
+				"path": {"type": "string", "description": "资料的虚拟路径，如 `+rulebook.RulebookPath+`，可用 list_files 查看"},
+				"keyword": {"type": "string", "description": "搜索关键词或Go正则表达式"}
+			},
+			"required": ["path", "keyword"]
+		}`),
+		lawyerTool(toolNameReadLines, "读取指定资料的行号范围，获取完整词条或上下文。行号从 1 开始，包含两端。", `{
+			"type": "object",
+			"properties": {
+				"path": {"type": "string", "description": "资料的虚拟路径，与搜索回执中的路径一致"},
+				"start": {"type": "integer", "minimum": 1, "description": "起始行号"},
+				"end": {"type": "integer", "minimum": 1, "description": "结束行号"}
+			},
+			"required": ["path", "start", "end"]
+		}`),
 		lawyerSaveCacheTool(),
 		lawyerResponseTool(),
 	}
@@ -367,8 +341,6 @@ var lawyerOutputToolNames = map[string]bool{
 	toolNameSaveCache:      true,
 }
 
-// lawyerBatchPolicy 实现"response/save_cache 为一组、7个检索工具为另一组，
-// 组内可任意组合、组间不可混批"的分组互斥策略。
 func lawyerBatchPolicy(calls []llm.ToolCall) string {
 	hasOutput := false
 	hasRetrieval := false
@@ -380,19 +352,12 @@ func lawyerBatchPolicy(calls []llm.ToolCall) string {
 		}
 	}
 	if hasOutput && hasRetrieval {
-		return "SYSTEM REJECT: response/save_cache 不能与检索类工具（search_cache/grep/read_lines/grep_spell/read_spell_lines/grep_monster/read_monster_lines）在同一轮混用。请本轮只调用检索工具收集信息，或只调用 response（可附带一个 save_cache）给出最终裁定。"
+		return "SYSTEM REJECT: response/save_cache 不能与检索类工具（search_cache/list_files/grep_all/grep/read_lines）在同一轮混用。请本轮只调用检索工具收集信息，或只调用 response（可附带一个 save_cache）给出最终裁定。"
 	}
 	return ""
 }
 
-// runLawyer is an autonomous rule consultant driven by native tool calling
-// (via runToolLoop): the model calls search_cache/grep/read_lines/grep_spell/
-// read_spell_lines/grep_monster/read_monster_lines to gather evidence, then
-// calls response (optionally alongside save_cache) to give the final ruling.
-//
-// 每轮发给模型的工具定义都是全部9个工具（lawyerAllTools），保证 Anthropic 的
-// prompt cache 前缀跨轮不变；第1轮只接受 search_cache（lawyerFirstRoundTools），
-// 其余调用被拒绝；response 与检索工具的分组互斥由 lawyerBatchPolicy 强制。
+// NOTE: 首轮只接受 search_cache，但每轮都发送相同的工具定义，以保持提示词缓存前缀稳定。
 func runLawyer(ctx context.Context, h agentHandle, situation string) []LawyerResult {
 	if situation == "" {
 		return nil
@@ -403,7 +368,7 @@ func runLawyer(ctx context.Context, h agentHandle, situation string) []LawyerRes
 	lawyerIdx := atomic.AddUint64(&lawyerGlobalIdx, 1)
 	cacheKey := h.cacheKey(sessionIDFromContextValue(ctx)) + fmt.Sprintf(":q%d", lawyerIdx)
 
-	// Track whether the LLM had to search the rulebook (grep/read_lines).
+	books := rulebook.DefaultFS
 	searchedRulebook := false
 	// Track whether search_cache returned at least one result.
 	cacheSearchHadResults := false
@@ -463,47 +428,62 @@ func runLawyer(ctx context.Context, h agentHandle, situation string) []LawyerRes
 			}
 			return toolOutcome{result: sb.String()}
 
-		case toolNameGrep, toolNameGrepSpell, toolNameGrepMonster:
+		case toolNameListFiles:
+			if raw := strings.TrimSpace(call.Arguments); raw != "" {
+				var args map[string]json.RawMessage
+				if err := json.Unmarshal([]byte(raw), &args); err != nil || len(args) != 0 {
+					return toolOutcome{reject: "SYSTEM REJECT: list_files 不接受参数，请传入 {}。"}
+				}
+			}
+			return toolOutcome{result: listLawyerBooks(books)}
+
+		case toolNameGrepAll:
 			var args lawyerKeywordArgs
 			if err := json.Unmarshal([]byte(call.Arguments), &args); err != nil {
-				return toolOutcome{reject: fmt.Sprintf("SYSTEM REJECT: %s 参数不是合法JSON：%v", call.Name, err)}
+				return toolOutcome{reject: fmt.Sprintf("SYSTEM REJECT: grep_all 需要 JSON 参数 keyword：%v", err)}
 			}
-			var sb strings.Builder
-			var ok bool
-			switch call.Name {
-			case toolNameGrep:
-				ok = appendGrepResults(&sb, "grep", args.Keyword, "规则书", rulebook.GrepRuleBook)
-			case toolNameGrepSpell:
-				ok = appendGrepResults(&sb, "grep_spell", args.Keyword, "法术图鉴", rulebook.GrepSpellBook)
-			case toolNameGrepMonster:
-				ok = appendGrepResults(&sb, "grep_monster", args.Keyword, "怪物图鉴", rulebook.GrepMonsterBook)
+			keyword := strings.TrimSpace(args.Keyword)
+			if keyword == "" {
+				return toolOutcome{reject: "SYSTEM REJECT: grep_all 的 keyword 不能为空。"}
 			}
-			if !ok {
-				return toolOutcome{reject: fmt.Sprintf("SYSTEM REJECT: %s 的 keyword 不能为空。", call.Name)}
+			outcome := grepAllLawyerBooks(books, keyword)
+			if outcome.reject == "" {
+				searchedRulebook = true
+			}
+			return outcome
+
+		case toolNameGrep:
+			var args lawyerGrepArgs
+			if err := json.Unmarshal([]byte(call.Arguments), &args); err != nil {
+				return toolOutcome{reject: fmt.Sprintf("SYSTEM REJECT: grep 需要 JSON 参数 path 和 keyword：%v", err)}
+			}
+			keyword := strings.TrimSpace(args.Keyword)
+			if keyword == "" {
+				return toolOutcome{reject: "SYSTEM REJECT: grep 的 keyword 不能为空。"}
+			}
+			hits, err := books.Grep(args.Path, keyword)
+			if err != nil {
+				return toolOutcome{reject: fmt.Sprintf("SYSTEM REJECT: grep 的 %v，请用 list_files 查看可用路径。", err)}
 			}
 			searchedRulebook = true
-			return toolOutcome{result: sb.String()}
+			alog.Debug("lawyer grep", "path", args.Path, "keyword", keyword, "hits", len(hits))
+			result := fmt.Sprintf("【grep %s：%d 条命中】", args.Path, len(hits))
+			if len(hits) > 0 {
+				result += "\n" + formatGrepResults(hits)
+			}
+			return toolOutcome{result: result}
 
-		case toolNameReadLines, toolNameReadSpellLines, toolNameReadMonsterLines:
+		case toolNameReadLines:
 			var args lawyerLineRangeArgs
 			if err := json.Unmarshal([]byte(call.Arguments), &args); err != nil {
-				return toolOutcome{reject: fmt.Sprintf("SYSTEM REJECT: %s 参数不是合法JSON：%v", call.Name, err)}
+				return toolOutcome{reject: fmt.Sprintf("SYSTEM REJECT: read_lines 需要 JSON 参数 path、start 和 end：%v", err)}
 			}
-			var sb strings.Builder
-			var ok bool
-			switch call.Name {
-			case toolNameReadLines:
-				ok = appendLineResults(&sb, "read_lines", args.Start, args.End, rulebook.GetContentByLineNum)
-			case toolNameReadSpellLines:
-				ok = appendLineResults(&sb, "read_spell_lines", args.Start, args.End, rulebook.GetSpellContentByLineNum)
-			case toolNameReadMonsterLines:
-				ok = appendLineResults(&sb, "read_monster_lines", args.Start, args.End, rulebook.GetMonsterContentByLineNum)
-			}
-			if !ok {
-				return toolOutcome{reject: fmt.Sprintf("SYSTEM REJECT: %s 的 start/end 必须为正整数。", call.Name)}
+			text, lastLine, err := books.ReadLines(args.Path, args.Start, args.End)
+			if err != nil {
+				return toolOutcome{reject: fmt.Sprintf("SYSTEM REJECT: read_lines 失败：%v。请用 list_files 查看可用路径和行数。", err)}
 			}
 			searchedRulebook = true
-			return toolOutcome{result: sb.String()}
+			return toolOutcome{result: fmt.Sprintf("【read_lines %s:%d-%d】\n%s", args.Path, args.Start, lastLine, text)}
 
 		case toolNameSaveCache:
 			var args lawyerSaveCacheArgs
@@ -567,19 +547,40 @@ func runLawyer(ctx context.Context, h agentHandle, situation string) []LawyerRes
 	return []LawyerResult{{Query: situation, RuleText: rulingText}}
 }
 
-func appendGrepResults(resultSB *strings.Builder, action, keyword, sourceName string, grep func(string) []rulebook.GrepResult) bool {
-	keyword = strings.TrimSpace(keyword)
-	if keyword == "" {
-		return false
+func listLawyerBooks(books rulebook.FS) string {
+	files := books.ListFiles()
+	if len(files) == 0 {
+		return "【list_files】没有已加载的规则资料。"
 	}
-	alog.Debug("lawyer grep", "action", action, "keyword", keyword)
-	text := formatGrepResults(grep(keyword))
-	if text == "" {
-		text = fmt.Sprintf("(%s中未找到相关内容)", sourceName)
+	var sb strings.Builder
+	sb.WriteString("【list_files】")
+	for _, file := range files {
+		fmt.Fprintf(&sb, "\n%s：%d 行", file.Path, file.LineCount)
 	}
-	resultSB.WriteString(fmt.Sprintf("【%s:%s】\n%s\n\n", action, keyword, text))
-	debugf("Grep", "action=%s keyword=%v result=%v", action, keyword, text)
-	return true
+	return sb.String()
+}
+
+func grepAllLawyerBooks(books rulebook.FS, keyword string) toolOutcome {
+	files := books.ListFiles()
+	if len(files) == 0 {
+		return toolOutcome{reject: "SYSTEM REJECT: grep_all 没有可搜索的规则资料。"}
+	}
+	const previewsPerFile = 3
+	var sb strings.Builder
+	sb.WriteString("【grep_all】")
+	for _, file := range files {
+		hits, _ := books.Grep(file.Path, keyword)
+		fmt.Fprintf(&sb, "\n%s：%d 条命中", file.Path, len(hits))
+		if len(hits) == 0 {
+			continue
+		}
+		sb.WriteByte('\n')
+		sb.WriteString(formatGrepResults(hits[:min(len(hits), previewsPerFile)]))
+		if omitted := len(hits) - previewsPerFile; omitted > 0 {
+			fmt.Fprintf(&sb, "\n另有 %d 条未显示，请对该路径调用 grep 查看。", omitted)
+		}
+	}
+	return toolOutcome{result: sb.String()}
 }
 
 func formatGrepResults(hits []rulebook.GrepResult) string {
@@ -590,29 +591,12 @@ func formatGrepResults(hits []rulebook.GrepResult) string {
 	var sb strings.Builder
 	for i, h := range hits {
 		s := h.Text
-		if len([]rune(s)) > maxLen {
-			s = string([]rune(s)[:maxLen]) + "..."
+		if runes := []rune(s); len(runes) > maxLen {
+			s = string(runes[:maxLen]) + "..."
 		}
-		sb.WriteString(fmt.Sprintf("[%v] Hit Line: %v Content: %v\n", i+1, h.LineNum, s))
+		fmt.Fprintf(&sb, "[%d] Hit Line: %d Content: %s\n", i+1, h.LineNum, s)
 	}
 	return strings.TrimSpace(sb.String())
-}
-
-func appendLineResults(resultSB *strings.Builder, action string, start, end int, read func(int, int) string) bool {
-	if start == 0 || end == 0 {
-		return false
-	}
-	text := read(start, end)
-	resultSB.WriteString(fmt.Sprintf("【%s:%d-%d】\n%s\n\n", action, start, end, text))
-	s := text
-	if len(s) > 20 {
-		runes := []rune(s)
-		if len(runes) > 20 {
-			s = string(runes[:20]) + "..."
-		}
-	}
-	debugf("lawyer", "%s: start=%d end=%d result=%s", action, start, end, s)
-	return true
 }
 
 // formatLawyerResults converts lawyer results into a compact string for the Director.
