@@ -20,7 +20,7 @@
 
 ## 技术栈
 
-- Go 1.27.4
+- Go 1.27.5
 - Gin
 - GORM + PostgreSQL 17
 - JWT（`github.com/golang-jwt/jwt/v5`）
@@ -32,7 +32,7 @@
 
 ### 1. 准备环境
 
-- Go 1.27.4+
+- Go 1.27.5+
 - Node.js 20.19+ 或 22.12+（构建前端用；只跑 `go test` 或用 `--no-web` 复用已有产物时不需要）
 - PostgreSQL 17。使用 Docker Compose 时自带数据库，不必另装。只有运行 SQLite 导入工具和离线测试需要 CGO 和 C 编译器。
 

@@ -163,6 +163,6 @@ Painter 默认走 OpenAI 兼容图片接口；开启 `diffusion_mode` 时先由 
 
 ## 已知陷阱
 
-- `go.mod` 里 `replace charm.land/fantasy => github.com/NaturalSelect/fantasy <伪版本>` 指向 fork，固定在某个提交上；升级 fork 要改这一行并 `go mod tidy`。fork 的 OpenAI SDK 是 `github.com/charmbracelet/openai-go`，不是 `github.com/openai/openai-go/v3`：传给 `fantasyopenai.WithSDKOptions` 的 `option` 必须来自前者（`fantasy_provider.go`、`fantasy_media.go`），项目里已经没有 `openai/openai-go/v3` 依赖。fork 要求 Go 1.27.4，`go.mod` 的 `go` 行随之升到 1.27.4；CI 用 `go-version-file: go.mod`，runner 上要有这个版本，我没有验证。
-- `Dockerfile` 的构建阶段用 `golang:1.27-alpine3.24`，必须不低于 `go.mod` 的 `go` 行（现为 1.27.4，fork 的 fantasy 带来的）：镜像里的 Go 更低时 `go mod download` 直接失败，`GOTOOLCHAIN=local` 不会自动下载工具链；升级 `go.mod` 的 Go 版本时要同步改这一行。同一镜像内 `/app/llmcoc` 以 `CGO_ENABLED=0` 构建，只有 `/app/migrate` 需要 `CGO_ENABLED=1` 读取 SQLite。
+- `go.mod` 里 `replace charm.land/fantasy => github.com/NaturalSelect/fantasy <伪版本>` 指向 fork，固定在某个提交上；升级 fork 要改这一行并 `go mod tidy`。fork 的 OpenAI SDK 是 `github.com/charmbracelet/openai-go`，不是 `github.com/openai/openai-go/v3`：传给 `fantasyopenai.WithSDKOptions` 的 `option` 必须来自前者（`fantasy_provider.go`、`fantasy_media.go`），项目里已经没有 `openai/openai-go/v3` 依赖。fork 要求 Go 1.27.5，CI 通过 `go-version-file: go.mod` 选择工具链。
+- `Dockerfile` 的构建阶段用 `golang:1.27.5-alpine3.24`，必须不低于 `go.mod` 的 `go` 行：镜像里的 Go 更低时 `go mod download` 直接失败，`GOTOOLCHAIN=local` 不会自动下载工具链；升级 `go.mod` 的 Go 版本时要同步改这一行。同一镜像内 `/app/llmcoc` 以 `CGO_ENABLED=0` 构建，只有 `/app/migrate` 需要 `CGO_ENABLED=1` 读取 SQLite。
 - 修复问题要从根因处理；不确定产品语义时先确认；遇到未预期的改动或他人改动先看差异，无法判断时问用户。
