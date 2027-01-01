@@ -13,6 +13,7 @@ package llm
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1058,6 +1059,103 @@ func TestFantasyProvider_OpenAICompatEndToEnd_Success(t *testing.T) {
 	}
 	if len(body.Messages) != 1 || body.Messages[0].Role != "user" || body.Messages[0].Content != "hi" {
 		t.Errorf("request messages = %+v, want single user message %q", body.Messages, "hi")
+	}
+}
+
+func TestFantasyProviderSendsImageAfterToolResults(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		kind  providerKind
+		model string
+	}{
+		{"openai chat completions", kindOpenAICompat, "gpt-4o"},
+		{"openai responses", kindResponses, "gpt-4o"},
+		{"anthropic", kindAnthropic, "claude-sonnet-4-6"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			srv, captured := newFakeChatCompletionsServer(t, func(w http.ResponseWriter, _ *http.Request, _ int) {
+				switch test.kind {
+				case kindOpenAICompat:
+					writeSSEChatCompletion(w, []string{"ok"}, "stop", map[string]any{"prompt_tokens": 1, "completion_tokens": 1})
+				case kindResponses:
+					writeResponsesText(w, []string{"ok"}, 1, 1, 0)
+				case kindAnthropic:
+					w.Header().Set("Content-Type", "text/event-stream")
+					fmt.Fprint(w, responsesSSE("message_start", `{"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","content":[],"model":"claude-sonnet-4-6","usage":{"input_tokens":1,"output_tokens":0}}}`))
+					fmt.Fprint(w, responsesSSE("content_block_start", `{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`))
+					fmt.Fprint(w, responsesSSE("content_block_delta", `{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}}`))
+					fmt.Fprint(w, responsesSSE("content_block_stop", `{"type":"content_block_stop","index":0}`))
+					fmt.Fprint(w, responsesSSE("message_delta", `{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1}}`))
+					fmt.Fprint(w, responsesSSE("message_stop", `{"type":"message_stop"}`))
+				}
+			})
+			provider, err := newFantasyProvider(test.kind, "test-key", srv.URL, test.model, 0, 0, false, "", 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			imageBytes := []byte("image fixture")
+			messages := []ChatMessage{
+				{Role: "user", Content: "question"},
+				{Role: "assistant", ToolCalls: []ToolCall{{ID: "call_1", Name: "read_image", Arguments: `{}`}, {ID: "call_2", Name: "read_lines", Arguments: `{}`}}},
+				{Role: "tool", ToolCallID: "call_1", Content: "first tool result"},
+				{Role: "tool", ToolCallID: "call_2", Content: "second tool result"},
+				{Role: "user", Content: "figure citation", Images: []ImageInput{{MediaType: "image/png", Data: imageBytes}}},
+			}
+			result, err := provider.ChatWithTools(context.Background(), "", messages, nil)
+			if err != nil || result.Content != "ok" || captured.count != 1 {
+				t.Fatalf("ChatWithTools = %q, %v after %d requests", result.Content, err, captured.count)
+			}
+			type wireMessage struct {
+				Role    string          `json:"role"`
+				Content json.RawMessage `json:"content"`
+			}
+			var request struct {
+				Messages []wireMessage `json:"messages"`
+				Input    []wireMessage `json:"input"`
+			}
+			if err := json.Unmarshal(captured.body, &request); err != nil {
+				t.Fatal(err)
+			}
+			wireMessages := request.Messages
+			if test.kind == kindResponses {
+				wireMessages = request.Input
+			}
+			if len(wireMessages) == 0 || wireMessages[len(wireMessages)-1].Role != "user" {
+				t.Fatalf("no final user message: %s", captured.body)
+			}
+			var parts []map[string]any
+			if err := json.Unmarshal(wireMessages[len(wireMessages)-1].Content, &parts); err != nil || len(parts) < 2 {
+				t.Fatalf("missing image parts: %v; %s", err, captured.body)
+			}
+			if parts[len(parts)-2]["text"] != "figure citation" {
+				t.Fatalf("missing image citation: %v", parts[len(parts)-2])
+			}
+			part := parts[len(parts)-1]
+			encoded := base64.StdEncoding.EncodeToString(imageBytes)
+			dataURL := "data:image/png;base64," + encoded
+			var wantType string
+			var media, wantMedia any
+			switch test.kind {
+			case kindOpenAICompat:
+				wantType, media, wantMedia = "image_url", jsonPath(part, "image_url.url"), dataURL
+			case kindResponses:
+				wantType, media, wantMedia = "input_image", part["image_url"], dataURL
+			case kindAnthropic:
+				wantType, media, wantMedia = "image", jsonPath(part, "source.data"), encoded
+				if jsonPath(part, "source.media_type") != "image/png" || jsonPath(part, "source.type") != "base64" {
+					t.Fatalf("incorrect image source: %v", part["source"])
+				}
+			}
+			if part["type"] != wantType || media != wantMedia {
+				t.Fatalf("incorrect image part: %v", part)
+			}
+			body := string(captured.body)
+			first := strings.Index(body, "first tool result")
+			second := strings.Index(body, "second tool result")
+			if first < 0 || second <= first || strings.Index(body, "figure citation") <= second {
+				t.Fatalf("image did not follow both tool results: %s", body)
+			}
+		})
 	}
 }
 

@@ -18,6 +18,8 @@ var ErrEmptyLLMResponse = errors.New("LLM returned empty response")
 type ChatMessage struct {
 	Role    string `json:"role"`
 	Content string `json:"content"`
+	// NOTE: 附图只随本次会话请求发送，不写入转录或日志。
+	Images []ImageInput `json:"-"`
 	// ToolCalls 在 Role=="assistant" 时携带模型请求的原生工具调用（function calling）。
 	ToolCalls []ToolCall `json:"tool_calls,omitempty"`
 	// ToolCallID 在 Role=="tool" 时标识该消息是对哪一次工具调用的响应结果。
@@ -35,6 +37,11 @@ type ChatMessage struct {
 	// (system 尾部、已提交历史轮的末尾)显式打上标记，取代按"末尾几条消息"猜测断点位置的
 	// 启发式——只要标记的那条消息内容跨调用保持字节不变，就能持续命中缓存。不持久化。
 	CacheBreakpoint bool `json:"-"`
+}
+
+type ImageInput struct {
+	MediaType string
+	Data      []byte
 }
 
 // ReasoningBlock 是 Anthropic 扩展思考返回的单个 content block，用于原样回放给 API。

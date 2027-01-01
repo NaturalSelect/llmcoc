@@ -91,13 +91,17 @@ var lawyerSystemPromptBase = `你是COC TRPG(克苏鲁的呼唤7版)规则专家
 5. read_lines — 读取 path 的 start 到 end 行，从 1 开始且包含两端
 	- 搜索定位后用同一虚拟路径读取完整词条或上下文
 
-6. save_cache — 把本轮从资料原文**新查到**的规则事实写入缓存，供后续查询复用
+6. read_image — 用资料虚拟路径和图片链接所在行号查看本地图版
+	- 先查文字。仅当地图方位、平面图或图内关系无法由文字确认时才读取相关图片；不读外部链接。
+	- 引用看清的内容并注明资料路径和图片所在行；图上内容不清时不要猜。本次查询一旦读取图版，不调用 save_cache。
+
+7. save_cache — 把本轮从资料原文**新查到**的规则事实写入缓存，供后续查询复用
 	- cache_key 必填，格式为以 # 开头的标签集合，多个标签空格分隔，用词取自【缓存使用手册】第二节词表
 	- 已有同一对象的缓存时，逐字复制它原来的标签串作为 cache_key 覆盖写回，不要另起新标签
 	- 完全靠缓存回答出来的问题不要再存一遍
 	- 可与 response 在同一轮调用，同一轮可调用多次
 
-7. response — 给出最终规则裁定,结束本次查询
+8. response — 给出最终规则裁定,结束本次查询
 	- 直接引用关键规则数值和判定条件
 	- 若原文未覆盖该问题,明确说明"规则书未明确规定"
 
@@ -164,7 +168,7 @@ var lawyerSystemPromptBase = `你是COC TRPG(克苏鲁的呼唤7版)规则专家
   3. 若问题**明确涉及**使用道具、学习典籍、施法等另有专门章节的场景：我是否已查过该章节的规则，或已从缓存正文中拿到该章节的结论？——问题不涉及这类场景时，本条直接算"是"，不要为了排除可能性而额外搜索。
   4. 若有任何一项为"否"，必须继续搜索，**绝对禁止**在数值缺失的情况下调用 response。
 - 若情境无规则疑问,直接调用 response，ruling 填"无需特殊规则裁定。"
-- 同一轮可以并列调用多个检索工具（search_cache/list_files/grep_all/grep/read_lines）；response 只能与 save_cache 同轮调用，不得与任何检索工具同轮调用`
+- 同一轮可以并列调用多个检索工具（search_cache/list_files/grep_all/grep/read_lines/read_image）；response 只能与 save_cache 同轮调用，不得与任何检索工具同轮调用`
 
 func lawyerSourceGuide() string {
 	var guide strings.Builder
@@ -210,6 +214,7 @@ const (
 	toolNameGrepAll        = "grep_all"
 	toolNameGrep           = "grep"
 	toolNameReadLines      = "read_lines"
+	toolNameReadImage      = "read_image"
 	toolNameSaveCache      = "save_cache"
 	toolNameLawyerResponse = "response"
 )
@@ -227,6 +232,11 @@ type lawyerLineRangeArgs struct {
 	Path  string `json:"path"`
 	Start int    `json:"start"`
 	End   int    `json:"end"`
+}
+
+type lawyerImageArgs struct {
+	Path string `json:"path"`
+	Line int    `json:"line"`
 }
 
 // lawyerSaveCacheArgs 是 save_cache 的参数。
@@ -335,6 +345,15 @@ func lawyerAllTools() []scripterTool {
 			},
 			"required": ["path", "start", "end"]
 		}`),
+		lawyerTool(toolNameReadImage, "查看规则资料中指定图片链接所在行的本地图版。在工具回执齐全后以附图发送；只在文字不足时调用，不接受文件路径或外部链接。", `{
+			"type": "object",
+			"properties": {
+				"path": {"type": "string", "description": "资料的虚拟路径，与搜索回执中的路径一致"},
+				"line": {"type": "integer", "minimum": 1, "description": "Markdown 图片链接所在行号，从 1 开始，不是原书页码"}
+			},
+			"required": ["path", "line"],
+			"additionalProperties": false
+		}`),
 		lawyerSaveCacheTool(),
 		lawyerResponseTool(),
 	}
@@ -358,7 +377,7 @@ func lawyerBatchPolicy(calls []llm.ToolCall) string {
 		}
 	}
 	if hasOutput && hasRetrieval {
-		return "SYSTEM REJECT: response/save_cache 不能与检索类工具（search_cache/list_files/grep_all/grep/read_lines）在同一轮混用。请本轮只调用检索工具收集信息，或只调用 response（可附带一个 save_cache）给出最终裁定。"
+		return "SYSTEM REJECT: response/save_cache 不能与检索类工具（search_cache/list_files/grep_all/grep/read_lines/read_image）在同一轮混用。请本轮只调用检索工具收集信息，或只调用 response（可附带一个 save_cache）给出最终裁定。"
 	}
 	return ""
 }
@@ -376,6 +395,9 @@ func runLawyer(ctx context.Context, h agentHandle, situation string) []LawyerRes
 
 	books := rulebook.DefaultFS
 	searchedRulebook := false
+	const maxLawyerImages = 3
+	loadedImages := make(map[lawyerImageArgs]bool)
+	var pendingImages []llm.ChatMessage
 	// Track whether search_cache returned at least one result.
 	cacheSearchHadResults := false
 	// 由 response 工具的 dispatch 分支写入，循环成功结束后作为最终裁定返回。
@@ -491,7 +513,33 @@ func runLawyer(ctx context.Context, h agentHandle, situation string) []LawyerRes
 			searchedRulebook = true
 			return toolOutcome{result: fmt.Sprintf("【read_lines %s:%d-%d】\n%s", args.Path, args.Start, lastLine, text)}
 
+		case toolNameReadImage:
+			var args lawyerImageArgs
+			if err := decodeStrict(call.Arguments, &args); err != nil {
+				return toolOutcome{reject: "SYSTEM REJECT: read_image 需要 JSON 参数 path 和 line。"}
+			}
+			if loadedImages[args] {
+				return toolOutcome{reject: "SYSTEM REJECT: 该图版已经在本次查询中附上，请使用已有附图。"}
+			}
+			if len(loadedImages) >= maxLawyerImages {
+				return toolOutcome{reject: fmt.Sprintf("SYSTEM REJECT: 本次查询最多读取 %d 张图版，请使用已有附图和文字资料。", maxLawyerImages)}
+			}
+			figure, err := books.ReadFigure(args.Path, args.Line)
+			if err != nil {
+				return toolOutcome{reject: fmt.Sprintf("SYSTEM REJECT: read_image 失败：%v。请核对虚拟路径与图片链接行号。", err)}
+			}
+			loadedImages[args] = true
+			searchedRulebook = true
+			caption := fmt.Sprintf("【图版 %s:%d】%s", args.Path, args.Line, figure.Caption)
+			pendingImages = append(pendingImages, llm.ChatMessage{
+				Role: "user", Content: caption, Images: []llm.ImageInput{{MediaType: figure.MediaType, Data: figure.Data}},
+			})
+			return toolOutcome{result: caption + "\n图片随本轮工具回执之后的附图消息提供。"}
+
 		case toolNameSaveCache:
+			if len(loadedImages) > 0 {
+				return toolOutcome{reject: "SYSTEM REJECT: 本次查询使用了图版，不写入文字裁定缓存；请直接给出裁定。"}
+			}
 			var args lawyerSaveCacheArgs
 			if err := json.Unmarshal([]byte(call.Arguments), &args); err != nil {
 				return toolOutcome{reject: fmt.Sprintf("SYSTEM REJECT: save_cache 参数不是合法JSON：%v", err)}
@@ -545,6 +593,15 @@ func runLawyer(ctx context.Context, h agentHandle, situation string) []LawyerRes
 		batchPolicy:      lawyerBatchPolicy,
 		cacheKeyOverride: cacheKey,
 		afterRound:       afterRound,
+		afterDispatch: func(_ int, _ []llm.ToolCall, msgs []llm.ChatMessage, _ bool) ([]llm.ChatMessage, error) {
+			if len(pendingImages) == 0 {
+				return nil, nil
+			}
+			// NOTE: 先给整批调用配齐 tool 回执，再发送各家模型都能接收的 user 附图。
+			msgs = append(msgs, pendingImages...)
+			pendingImages = nil
+			return msgs, nil
+		},
 	})
 	if err != nil {
 		alog.Error("lawyer failed", "err", err)

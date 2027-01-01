@@ -18,6 +18,7 @@ const (
 	RulebookPath    = "COC_kp.md"
 	SpellbookPath   = "COC_spell.md"
 	MonsterbookPath = "COC_monster.md"
+	agesPath        = "Cthulhu Through the Ages 1.0 (1).md"
 	sourceDir       = "rulebooks"
 )
 
@@ -33,7 +34,7 @@ func Catalog() []Source {
 		{RulebookPath, "COC7th Keeper Rulebook 2002c.md", "守秘人规则书：基础规则、典籍、系统机制"},
 		{SpellbookPath, "The Grand Grimoire of Cthulhu Mythos Magic 1.1 (1).md", "法术大全：法术词条、施法细节、MP/SAN 消耗"},
 		{MonsterbookPath, "COC_monster.md", "怪物图鉴：怪物、神格、生物属性"},
-		{"Cthulhu Through the Ages 1.0 (1).md", "Cthulhu Through the Ages 1.0 (1).md", "跨时代补充：不同年代的背景和规则"},
+		{agesPath, agesPath, "跨时代补充：不同年代的背景和规则"},
 		{"Call of Cthulhu Keeper Deck - Curious Characters Cards.md", "Call of Cthulhu Keeper Deck - Curious Characters Cards.md", "守秘人卡牌：奇异人物"},
 		{"Call of Cthulhu Keeper Deck - Phobia Cards.md", "Call of Cthulhu Keeper Deck - Phobia Cards.md", "守秘人卡牌：恐惧症"},
 		{"Call of Cthulhu Keeper Deck - Unfortunate Events Cards.md", "Call of Cthulhu Keeper Deck - Unfortunate Events Cards.md", "守秘人卡牌：不幸事件"},

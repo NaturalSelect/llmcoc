@@ -250,14 +250,17 @@ func (p *fantasyProvider) toPrompt(messages []ChatMessage) (fantasy.Prompt, []in
 			markIfBreakpoint(m)
 
 		case "user":
-			text := strings.TrimSpace(m.Content)
-			if text == "" {
+			parts := make([]fantasy.MessagePart, 0, 1+len(m.Images))
+			if text := strings.TrimSpace(m.Content); text != "" {
+				parts = append(parts, fantasy.TextPart{Text: text})
+			}
+			for _, image := range m.Images {
+				parts = append(parts, fantasy.FilePart{MediaType: image.MediaType, Data: image.Data})
+			}
+			if len(parts) == 0 {
 				continue
 			}
-			prompt = append(prompt, fantasy.Message{
-				Role:    fantasy.MessageRoleUser,
-				Content: []fantasy.MessagePart{fantasy.TextPart{Text: text}},
-			})
+			prompt = append(prompt, fantasy.Message{Role: fantasy.MessageRoleUser, Content: parts})
 			markIfBreakpoint(m)
 
 		case "assistant":

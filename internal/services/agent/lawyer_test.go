@@ -1,8 +1,12 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"image"
+	"image/png"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -111,6 +115,81 @@ func mountLawyerTestBooks(t *testing.T, documents map[string]string) rulebook.So
 	return paths
 }
 
+func TestLawyerAttachesFiguresAfterToolResults(t *testing.T) {
+	initSiteSettingTestDB(t)
+	mountLawyerTestBooks(t, map[string]string{rulebook.RulebookPath: strings.Join([]string{
+		"![入口](keeper-art/entry.png)", "![走廊](keeper-art/hall.png)",
+		"![出口](keeper-art/exit.png)", "![地图](keeper-art/map.png)", "地图说明",
+	}, "\n")})
+	directory := filepath.Join("rulebooks", "keeper-art")
+	if err := os.Mkdir(directory, 0755); err != nil {
+		t.Fatal(err)
+	}
+	var encoded bytes.Buffer
+	if err := png.Encode(&encoded, image.NewGray(image.Rect(0, 0, 2, 2))); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"entry.png", "hall.png", "exit.png", "map.png"} {
+		if err := os.WriteFile(filepath.Join(directory, name), encoded.Bytes(), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	imageCall := func(id string, line int) llm.ToolCall {
+		return fakeToolCall(id, toolNameReadImage, fmt.Sprintf(`{"path":%q,"line":%d}`, rulebook.RulebookPath, line))
+	}
+	const cacheKey = "#测试图版专用键"
+	prov := &sequentialFakeProvider{toolResponses: []llm.ToolChatResult{
+		{ToolCalls: []llm.ToolCall{imageCall("early", 1)}},
+		{ToolCalls: []llm.ToolCall{fakeToolCall("cache", toolNameSearchCache, `{"keyword":"#测试图版专用键"}`)}},
+		{ToolCalls: []llm.ToolCall{imageCall("mixed", 1), fakeToolCall("early-answer", toolNameLawyerResponse, responseArgsJSON(t, "不要发布"))}},
+		{ToolCalls: []llm.ToolCall{
+			imageCall("entry", 1),
+			fakeToolCall("text", toolNameReadLines, `{"path":"COC_kp.md","start":5,"end":5}`),
+			imageCall("hall", 2), imageCall("exit", 3), imageCall("duplicate", 1), imageCall("limit", 4),
+		}},
+		{ToolCalls: []llm.ToolCall{fakeToolCall("save", toolNameSaveCache, `{"cache_key":"#测试图版专用键","ruling":"图版结果"}`)}},
+		{ToolCalls: []llm.ToolCall{fakeToolCall("answer", toolNameLawyerResponse, responseArgsJSON(t, "见图版"))}},
+	}}
+	results := runLawyer(context.Background(), newLawyerTestHandle(prov), "核对图版布局")
+	if len(results) != 1 || results[0].RuleText != "见图版" || len(prov.recordedMessages) != 6 {
+		t.Fatalf("got %v from %d requests", results, len(prov.recordedMessages))
+	}
+	for _, earlier := range prov.recordedMessages[:4] {
+		for _, msg := range earlier {
+			if len(msg.Images) != 0 {
+				t.Fatal("rejected image call attached input")
+			}
+		}
+	}
+	for id, want := range map[string]string{
+		"early": "未知工具", "mixed": "不能与检索类工具", "text": "地图说明",
+		"entry": "COC_kp.md:1", "hall": "COC_kp.md:2", "exit": "COC_kp.md:3",
+		"duplicate": "已经", "limit": "最多", "save": "不写入文字裁定缓存",
+	} {
+		if reply := lawyerToolReply(t, prov, id); !strings.Contains(reply, want) {
+			t.Errorf("%s reply = %q, want %q", id, reply, want)
+		}
+	}
+	if _, saved := lawyerCache.Get(cacheKey); saved {
+		t.Error("image-assisted ruling was saved to the text cache")
+	}
+	request := prov.recordedMessages[4]
+	attachments := request[len(request)-3:]
+	if lastTool := request[len(request)-4]; lastTool.Role != "tool" || lastTool.ToolCallID != "limit" {
+		t.Error("first image did not follow all tool results")
+	}
+	for i, msg := range attachments {
+		citation := fmt.Sprintf("%s:%d", rulebook.RulebookPath, i+1)
+		if msg.Role != "user" || !strings.Contains(msg.Content, citation) || len(msg.Images) != 1 {
+			t.Fatalf("unexpected attachment for %s", citation)
+		}
+		if img := msg.Images[0]; img.MediaType != "image/png" || !bytes.Equal(img.Data, encoded.Bytes()) {
+			t.Errorf("wrong image media for %s", citation)
+		}
+	}
+}
+
 func lawyerToolReply(t *testing.T, prov *sequentialFakeProvider, callID string) string {
 	t.Helper()
 	for _, msg := range prov.recordedMessages[len(prov.recordedMessages)-1] {
@@ -132,6 +211,7 @@ func TestLawyerFileToolSchemas(t *testing.T) {
 		{"grep_all", []string{"keyword"}},
 		{"grep", []string{"path", "keyword"}},
 		{"read_lines", []string{"path", "start", "end"}},
+		{"read_image", []string{"path", "line"}},
 		{"save_cache", []string{"cache_key", "ruling"}},
 		{"response", []string{"ruling"}},
 	}
