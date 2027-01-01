@@ -25,6 +25,7 @@ func scenarioRouter(userID uint, isAdmin bool) *gin.Engine {
 	auth := withAuth(userID, "tester", role)
 	r.GET("/scenarios", auth, ListScenarios)
 	r.GET("/scenarios/:id", auth, GetScenario)
+	r.GET("/scenarios/:id/module", auth, GetScenarioModule)
 	r.POST("/scenarios", auth, middleware.AdminRequired(), CreateScenario)
 	r.POST("/scenarios/upload", auth, middleware.AdminRequired(), UploadScenario)
 	r.POST("/admin/scenarios/:id/revisions", auth, middleware.AdminRequired(), AdminCreateScenarioRevision)
@@ -134,6 +135,28 @@ func TestGetScenario_Found(t *testing.T) {
 	}
 }
 
+func TestGetScenario_HidesLegacyTags(t *testing.T) {
+	initTestDB(t)
+	sid := seedScenario(t, "Legacy Scenario")
+	stored := `{"tags":"悬疑","content":{"setting":"旧港","tone_tags":["noir"]},"legacy_field":true}`
+	if err := models.DB.Model(&models.Scenario{}).Where("id = ?", sid).Update("content", stored).Error; err != nil {
+		t.Fatal(err)
+	}
+	uid := seedUser(t, "admin", "admin", 0, 3)
+	r := scenarioRouter(uid, true)
+	for _, suffix := range []string{"", "/module"} {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, jsonReq("GET", fmt.Sprintf("/scenarios/%d%s", sid, suffix), nil))
+		if w.Code != http.StatusOK {
+			t.Fatalf("want 200, got %d: %s", w.Code, w.Body.String())
+		}
+		body := w.Body.String()
+		if strings.Contains(body, `"tags"`) || !strings.Contains(body, `"tone_tags":["noir"]`) || !strings.Contains(body, `"legacy_field":true`) {
+			t.Errorf("response should only omit legacy tags: %s", body)
+		}
+	}
+}
+
 func TestGetScenario_NotFound(t *testing.T) {
 	initTestDB(t)
 	uid := seedUser(t, "u", "user", 0, 3)
@@ -155,6 +178,7 @@ func TestCreateScenario_Success(t *testing.T) {
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, jsonReq("POST", "/scenarios", map[string]any{
 		"name":    "Dark Shadows",
+		"tags":    "悬疑",
 		"content": map[string]any{},
 	}))
 
@@ -165,6 +189,9 @@ func TestCreateScenario_Success(t *testing.T) {
 	json.NewDecoder(w.Body).Decode(&resp)
 	if resp["name"] != "Dark Shadows" {
 		t.Errorf("name = %v, want 'Dark Shadows'", resp["name"])
+	}
+	if _, exists := resp["tags"]; exists || strings.Contains(w.Body.String(), `"tags"`) {
+		t.Errorf("response should not contain tags: %v", resp)
 	}
 	// Defaults should be applied.
 	if resp["difficulty"] != "normal" {

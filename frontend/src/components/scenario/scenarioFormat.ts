@@ -15,13 +15,6 @@ export function scenarioContent(s: Scenario | null | undefined): ScenarioContent
   return c && typeof c === 'object' ? (c as ScenarioContentView) : {}
 }
 
-export function splitTags(tags: string | null | undefined): string[] {
-  return (tags || '')
-    .split(',')
-    .map((t) => t.trim())
-    .filter(Boolean)
-}
-
 export function playersLabel(min?: number | null, max?: number | null): string {
   return `${min || 1}-${max || 4}人`
 }

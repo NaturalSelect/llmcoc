@@ -9,7 +9,7 @@ import BaseInput from '@/components/base/BaseInput.vue'
 import BaseModal from '@/components/base/BaseModal.vue'
 import BaseSelect from '@/components/base/BaseSelect.vue'
 import StampBadge from '@/components/base/StampBadge.vue'
-import { playersLabel, scenarioContent, splitTags } from '@/components/scenario/scenarioFormat'
+import { playersLabel, scenarioContent } from '@/components/scenario/scenarioFormat'
 import { useCharactersStore } from '@/stores/characters'
 import { useUiStore } from '@/stores/ui'
 import { difficultyLabel } from '@/utils/format'
@@ -44,7 +44,6 @@ const handoutCode = ref('')
 const joining = ref(false)
 const candidates = computed(() => joinableCharacters(chars.characters))
 const scenario = computed(() => props.session?.scenario ?? null)
-const scenarioTags = computed(() => splitTags(scenario.value?.tags))
 const recommendedSkills = computed(() =>
   Array.isArray(scenario.value?.recommended_skills) ? scenario.value.recommended_skills.filter((s): s is string => typeof s === 'string' && s.length > 0) : [],
 )
@@ -98,14 +97,11 @@ async function submit() {
   <BaseModal :open="open" title="加入房间" max-width="max-w-md" @close="emit('close')">
     <p class="mb-3 text-sm font-medium text-fg">{{ session?.name }}</p>
 
-    <div v-if="scenario && (scenario.name || recommendedSkills.length || scenarioTags.length)" class="mb-4 space-y-2 rounded-lg border border-line bg-surface-2/70 p-3">
+    <div v-if="scenario && (scenario.name || recommendedSkills.length)" class="mb-4 space-y-2 rounded-lg border border-line bg-surface-2/70 p-3">
       <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-fg-muted">
         <span v-if="scenario.name" class="font-medium text-accent">{{ scenario.name }}</span>
         <span v-if="scenario.difficulty">难度：{{ difficultyLabel(scenario.difficulty) }}</span>
         <span v-if="scenario.min_players || scenario.max_players">{{ playersLabel(scenario.min_players, scenario.max_players) }}</span>
-      </div>
-      <div v-if="scenarioTags.length" class="flex flex-wrap gap-1">
-        <span v-for="t in scenarioTags" :key="t" class="rounded-full bg-surface-3 px-2 py-0.5 text-xs text-fg-subtle">{{ t }}</span>
       </div>
       <div v-if="recommendedSkills.length" class="flex flex-wrap items-center gap-1.5">
         <span class="text-xs text-fg-subtle">推荐技能：</span>

@@ -34,7 +34,6 @@ func compilerSystemPrompt() string {
 
 【字段映射规则】括号里是写入该字段用的工具
 - name（set_overview）：照抄故事文档的标题；文档未给出明确标题时，取文档中出现的一个地名或器物名填入，不要写成一句话（后续有专门环节负责定稿标题）
-- tags（set_overview）：2-3个逗号分隔标签，指向本剧本独有的核心叙事装置或桥段，不用抽象风格词；须避开<recent_scenario_tags_blacklist>
 - setting（set_overview）：取自故事文档的表层情境原文或忠实改写，必须保留其中嵌入的具体年月日（如"1923年10月15日"）；该字段同时作为模组对外展示的简介
 - intro（set_overview）：以完整的叙事散文呈现调查员到场的具体情境——取自故事文档的调查员到场情境与基本理由，不能只交代抽象事实、要让人读出画面，让这段文字读起来像小说开篇，而不是照抄原句压缩出的说明性短句。写作顺序须先交代背景与任务、再展开画面：开篇先用自然的叙事句子交代调查员此刻所在的具体场所（精确到建筑/门牌/房间，不能只写城市）、具体年月日+时刻（年月日须与setting一致，时刻须与game_start_time里的时刻一致）、以及调查员被委托或卷入要达成的那件事（只写要达成的事本身，不写达成它的手段与步骤，不写"先去问谁""应该搜查哪里""建议从X入手"），随后再在不新增事实的前提下扩写出至少两处能让读者看见、听见、感受到的具体场景细节（环境陈设、光线声响、旁人动作、只言片语的对话等，不能只写"一切安静而寻常"这类空泛概括）。以上四项信息须自然融入句子，不得另起一行、不得使用【】或"地点：/时间：/目标："这类状态栏式标签罗列；场景细节允许在故事文档基础上做感官化的扩写呈现，其余三项须取自故事文档已写明的内容、不得新增事实；全部不得剧透真相或渲染恐怖氛围；除此之外仍不列出、不推荐、不暗示任何具体行动或下一步
 - tone_tags（set_overview）：用户消息里有<fixed_tone_tags>时，系统已预填，不要改动；没有时，用2-4个短语概括故事文档已确立的文风与氛围，忠实提炼
@@ -114,7 +113,7 @@ func startCompile(ctx context.Context, room *scripterRoom, story StoryOutput, co
 	}
 	s.conv = newScripterConversation(
 		llm.ChatMessage{Role: "system", Content: handle.systemPrompt(compilerSystemPrompt())},
-		llm.ChatMessage{Role: "user", Content: compileUserMessage(story, s.draft, room.tagsBlacklist)},
+		llm.ChatMessage{Role: "user", Content: compileUserMessage(story, s.draft)},
 	)
 	if err := s.run(ctx, "compile", compileMaxRounds); err != nil {
 		return nil, err
@@ -125,14 +124,13 @@ func startCompile(ctx context.Context, room *scripterRoom, story StoryOutput, co
 	return s, nil
 }
 
-func compileUserMessage(story StoryOutput, d *compileDraft, tagsBlacklist []string) string {
+func compileUserMessage(story StoryOutput, d *compileDraft) string {
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "<story_document>%s</story_document>\n<mythos_anchor>%s</mythos_anchor>\n", story.Document, story.MythosAnchor)
 	if len(d.fixedToneTags) > 0 {
 		fmt.Fprintf(&sb, "<fixed_tone_tags>%s</fixed_tone_tags>\n", strings.Join(d.fixedToneTags, ", "))
 	}
-	fmt.Fprintf(&sb, "<recent_scenario_tags_blacklist>\n%s\n</recent_scenario_tags_blacklist>\n", formatScenarioTagsBlacklist(tagsBlacklist))
-	sb.WriteString("请通读以上故事文档，用工具把它逐块编译进草稿，最后单独一轮调用 submit_draft 提交；tags 须避开 recent_scenario_tags_blacklist 中的标签。")
+	sb.WriteString("请通读以上故事文档，用工具把它逐块编译进草稿，最后单独一轮调用 submit_draft 提交。")
 	return sb.String()
 }
 
@@ -183,7 +181,7 @@ func (s *compileSession) dispatch(ctx context.Context, call llm.ToolCall) toolOu
 
 // submit 是提交关卡：问题清单为空即通过；否则最多拒绝 compileMaxRejects 次，之后带着剩余问题放行。
 func (s *compileSession) submit(ctx context.Context) toolOutcome {
-	issues := s.draft.gateIssues(s.room.tagsBlacklist)
+	issues := s.draft.gateIssues()
 	if len(issues) == 0 {
 		return toolOutcome{result: "草稿已通过校验并提交。", done: true}
 	}

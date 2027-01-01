@@ -118,7 +118,6 @@ func compileDraftTools() []scripterTool {
 				"type": "object",
 				"properties": {
 					"name": {"type": "string", "description": "模组标题：照抄故事文档标题；无明确标题时取文档中一个地名或器物名，不写成句子"},
-					"tags": {"type": "string", "description": "2-3个逗号分隔标签，指向本剧本独有的核心叙事装置或桥段，不用抽象风格词；须避开 recent_scenario_tags_blacklist"},
 					"reward_concept": {"type": "string", "description": "通关奖励的一句话叙事概念：一件调查员能带走的实体载体（典籍/手稿/器物），说明它是什么、原属谁或存于何处、与核心真相的关系；不新增人物地点、不改动结局、不写规则数值"},
 					"invest_focus": {"type": "string", "description": "调查入口的简短概括，忠实提炼，不得自创"},
 					"tone_tags": {"type": "array", "items": {"type": "string"}, "description": "文风标签；系统已预填时不得改动"},
@@ -362,7 +361,7 @@ func (d *compileDraft) dispatch(ctx context.Context, room *scripterRoom, call ll
 	case toolNameRemoveEntries:
 		return d.removeEntries(call.Arguments)
 	case toolNameViewDraft:
-		return d.viewTool(call.Arguments, room.tagsBlacklist)
+		return d.viewTool(call.Arguments)
 	case toolNameAskLawyer:
 		var args askLawyerArgs
 		if err := decodeStrict(call.Arguments, &args); err != nil {
@@ -441,7 +440,6 @@ func duplicateKeyProblems(section string, keys []string) []string {
 
 type overviewArgs struct {
 	Name               *string   `json:"name"`
-	Tags               *string   `json:"tags"`
 	RewardConcept      *string   `json:"reward_concept"`
 	InvestFocus        *string   `json:"invest_focus"`
 	ToneTags           *[]string `json:"tone_tags"`
@@ -513,7 +511,6 @@ func (d *compileDraft) setOverview(raw string) toolOutcome {
 	c := &d.draft.Content
 	changed := applyFieldWrites([]fieldWrite{
 		{"name", a.Name, &d.draft.Name},
-		{"tags", a.Tags, &d.draft.Tags},
 		{"reward_concept", a.RewardConcept, &d.rewardConcept},
 		{"invest_focus", a.InvestFocus, &c.InvestFocus},
 		{"setting", a.Setting, &c.Setting},
@@ -926,7 +923,7 @@ func joinOrNone(keys []string) string {
 // 查看
 // ---------------------------------------------------------------------------
 
-func (d *compileDraft) viewTool(raw string, tagsBlacklist []string) toolOutcome {
+func (d *compileDraft) viewTool(raw string) toolOutcome {
 	var a struct {
 		Section string `json:"section"`
 	}
@@ -934,7 +931,7 @@ func (d *compileDraft) viewTool(raw string, tagsBlacklist []string) toolOutcome 
 		return compileRejectArgs(toolNameViewDraft, err)
 	}
 	if a.Section == "" {
-		return toolOutcome{result: d.overview(tagsBlacklist)}
+		return toolOutcome{result: d.overview()}
 	}
 	if !slices.Contains(compileViewSections, a.Section) {
 		return compileReject("section 必须是 %s 之一。", strings.Join(compileViewSections, "/"))
@@ -949,12 +946,12 @@ func fieldState(s string) string {
 	return "未填写"
 }
 
-func (d *compileDraft) overview(tagsBlacklist []string) string {
+func (d *compileDraft) overview() string {
 	c := d.draft.Content
 	var sb strings.Builder
 	sb.WriteString("<draft_overview>\n")
 	for _, f := range [][2]string{
-		{"name", d.draft.Name}, {"tags", d.draft.Tags}, {"reward_concept", d.rewardConcept},
+		{"name", d.draft.Name}, {"reward_concept", d.rewardConcept},
 		{"invest_focus", c.InvestFocus}, {"setting", c.Setting}, {"intro", c.Intro},
 		{"game_start_time", c.GameStartTime}, {"map_description", c.MapDescription},
 		{"playthrough_outline", c.PlaythroughOutline}, {"mythos_core", c.MythosCore},
@@ -977,7 +974,7 @@ func (d *compileDraft) overview(tagsBlacklist []string) string {
 	}
 	fmt.Fprintf(&sb, "timeline（%d）\n", len(c.Timeline))
 	sb.WriteString("</draft_overview>\n")
-	issues := d.gateIssues(tagsBlacklist)
+	issues := d.gateIssues()
 	if len(issues) == 0 {
 		sb.WriteString("<gate_issues count=\"0\">此刻提交可以通过校验。</gate_issues>")
 		return sb.String()
@@ -996,7 +993,7 @@ func (d *compileDraft) sectionJSON(section string) string {
 	switch section {
 	case "overview":
 		v = map[string]any{
-			"name": d.draft.Name, "tags": d.draft.Tags, "reward_concept": d.rewardConcept,
+			"name": d.draft.Name, "reward_concept": d.rewardConcept,
 			"invest_focus": c.InvestFocus, "tone_tags": c.ToneTags, "setting": c.Setting, "intro": c.Intro,
 			"game_start_time": c.GameStartTime, "map_description": c.MapDescription,
 			"playthrough_outline": c.PlaythroughOutline,
@@ -1043,12 +1040,11 @@ func (d *compileDraft) sectionJSON(section string) string {
 // ---------------------------------------------------------------------------
 
 // gateIssues 汇总此刻提交会遇到的全部问题；为空表示可以通过。
-func (d *compileDraft) gateIssues(tagsBlacklist []string) []string {
+func (d *compileDraft) gateIssues() []string {
 	issues := validateDraftCompatibility(d.draft)
 	if err := d.draft.Content.ValidateProgression(); err != nil {
 		issues = append(issues, "模组进度规则无效："+err.Error()+"。对照原文修正，无法准确表达时只保留文字，不补造条件。")
 	}
-	issues = append(issues, checkScenarioTagsOverlap(d.draft.Tags, tagsBlacklist)...)
 	if strings.TrimSpace(d.rewardConcept) == "" {
 		issues = append(issues, "reward_concept 为空：请从故事文档已有的施动者、地点、人物与 mythos_anchor 中指认或合成一件调查员通关后能带走的实体载体（典籍/手稿/器物），写成一句话叙事概念（它是什么、原属谁或存于何处、与核心真相的关系），用 set_overview 填写；不得新增人物或地点、不得改动结局、不写规则数值")
 	}
@@ -1058,9 +1054,9 @@ func (d *compileDraft) gateIssues(tagsBlacklist []string) []string {
 	return issues
 }
 
-// NOTE: 只检查 name/tags/reward_concept 三个由 compiler 自主设计的字段；正文其余字段忠实转录自已通过校验的故事文档。
+// NOTE: 只检查 name 和 reward_concept；模组正文忠实转录自已通过校验的故事文档。
 func (d *compileDraft) bannedKeywordHits() []string {
-	fields := [][2]string{{"name", d.draft.Name}, {"tags", d.draft.Tags}, {"reward_concept", d.rewardConcept}}
+	fields := [][2]string{{"name", d.draft.Name}, {"reward_concept", d.rewardConcept}}
 	var hits []string
 	for _, f := range fields {
 		kws := findKeywords(f[1], bannedStoryCliches)

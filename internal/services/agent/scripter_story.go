@@ -447,10 +447,6 @@ func generateStoryDocument(ctx context.Context, room *scripterRoom, constraints 
 %s
 </recently_used_mythos_anchors>
 <scenario_title_blacklist>%s</scenario_title_blacklist>
-<recent_scenario_tags_blacklist>
-%s
-</recent_scenario_tags_blacklist>
-以上为近期模组已用过的核心叙事标签：本次剧本标题与核心叙事装置应避开这些标签所指向的桥段。
 <length_spec>
 %s
 </length_spec>
@@ -462,7 +458,6 @@ func generateStoryDocument(ctx context.Context, room *scripterRoom, constraints 
 		diversityConstraintsBlock(constraints),
 		formatMythosBlacklist(room.mythosBlacklist),
 		formatScenarioTitleBlacklist(room.titleSamples),
-		formatScenarioTagsBlacklist(room.tagsBlacklist),
 		lengthSpec(room.req.TargetLength)+"\n会把人带偏的那条线索，在玩家眼里必须和真线索长得一模一样：它本身是调查员可以亲自验证的真实观察，之所以误导，是因为有人给了它一个听上去合理却错误的解释——不能靠编造、怪异或语焉不详来蒙混。",
 		difficultySpec(room.req.Difficulty),
 	)

@@ -277,9 +277,6 @@ func normalizeOneshotDraft(draft *ScenarioDraft, req ScenarioCreationRequest, au
 	if draft.Author != author {
 		draft.Author = author
 	}
-	if strings.TrimSpace(draft.Tags) == "" {
-		draft.Tags = strings.Join(nonEmptyStrings("sandbox", "coc", constraints.Theme), ",")
-	}
 	if draft.MinPlayers <= 0 {
 		draft.MinPlayers = req.MinPlayers
 	}

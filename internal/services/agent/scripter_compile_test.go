@@ -202,20 +202,20 @@ func TestCompileSessionSubmittedAfterRejectLimit(t *testing.T) {
 	}
 }
 
-// TestCompileSessionRejectsBannedKeywords 验证 name/tags/reward_concept 命中禁用关键词时提交被拒。
+// TestCompileSessionRejectsBannedKeywords 验证 reward_concept 命中禁用关键词时提交被拒。
 func TestCompileSessionRejectsBannedKeywords(t *testing.T) {
 	d := newCompileDraft(compileTestStory(), ScripterConstraints{})
 	d.draft = compileFixtureDraft
 	d.clueKeys = compileFixtureClueKeys
 	d.rewardConcept = "一本记满账目的旧账簿"
 	var found bool
-	for _, issue := range d.gateIssues(nil) {
+	for _, issue := range d.gateIssues() {
 		if strings.Contains(issue, "禁用关键词") && strings.Contains(issue, "reward_concept(账目)") {
 			found = true
 		}
 	}
 	if !found {
-		t.Errorf("reward_concept 含禁用词应被关卡拦下, issues=%v", d.gateIssues(nil))
+		t.Errorf("reward_concept 含禁用词应被关卡拦下, issues=%v", d.gateIssues())
 	}
 }
 

@@ -157,7 +157,6 @@ func AdminCreateScenarioRevision(c *gin.Context) {
 			AdminOnly:   source.AdminOnly,
 			Description: source.Description,
 			Author:      source.Author,
-			Tags:        source.Tags,
 			MinPlayers:  source.MinPlayers,
 			MaxPlayers:  source.MaxPlayers,
 			Difficulty:  source.Difficulty,

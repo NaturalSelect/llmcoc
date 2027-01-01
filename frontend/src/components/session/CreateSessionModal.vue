@@ -10,7 +10,7 @@ import BaseModal from '@/components/base/BaseModal.vue'
 import BaseSelect from '@/components/base/BaseSelect.vue'
 import FormField from '@/components/base/FormField.vue'
 import PaginationBar from '@/components/base/PaginationBar.vue'
-import { playersLabel, scenarioContent, splitTags } from '@/components/scenario/scenarioFormat'
+import { playersLabel, scenarioContent } from '@/components/scenario/scenarioFormat'
 import { useAuthStore } from '@/stores/auth'
 import { useUiStore } from '@/stores/ui'
 import { difficultyLabel } from '@/utils/format'
@@ -148,15 +148,6 @@ async function submit() {
           <span>难度：<span class="text-fg">{{ difficultyLabel(selected.difficulty) }}</span></span>
           <span>推荐人数：<span class="text-fg">{{ playersLabel(selected.min_players, selected.max_players) }}</span></span>
           <span v-if="selected.author">作者：<span class="text-fg">{{ selected.author }}</span></span>
-        </div>
-        <div v-if="splitTags(selected.tags).length" class="flex flex-wrap gap-1.5">
-          <span
-            v-for="tag in splitTags(selected.tags)"
-            :key="tag"
-            class="rounded-full bg-surface-3 px-2 py-0.5 text-xs text-fg-subtle"
-          >
-            {{ tag }}
-          </span>
         </div>
         <div v-if="selected.recommended_skills?.length" class="flex flex-wrap items-center gap-1.5">
           <span class="text-xs text-fg-subtle">推荐技能：</span>

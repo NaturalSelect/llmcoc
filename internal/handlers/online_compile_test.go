@@ -46,7 +46,7 @@ func stubCompilePipeline(t *testing.T, fn compileStub) {
 
 func compileOutput(name string) agent.ScenarioCreationOutput {
 	return agent.ScenarioCreationOutput{
-		Draft:         agent.ScenarioDraft{Name: name, Description: "简介", Tags: "悬疑"},
+		Draft:         agent.ScenarioDraft{Name: name, Description: "简介"},
 		GenerationLog: "LLM 记录",
 		StoryDocument: "故事全文",
 	}

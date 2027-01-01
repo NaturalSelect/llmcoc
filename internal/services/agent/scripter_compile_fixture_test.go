@@ -18,7 +18,6 @@ var compileFixtureDraft = ScenarioDraft{
 	Name:        "示例模组",
 	Description: "一座宁静小镇的老图书馆正在整理一批新到的捐赠藏书，馆方邀请你们前来协助编目。一次寻常的委托，一段关于旧书与小镇的日子就此开始。",
 	Author:      "agent-team",
-	Tags:        "食尸鬼,身后遗物,墓地图书馆",
 	MinPlayers:  1,
 	MaxPlayers:  4,
 	Difficulty:  "normal",
@@ -129,7 +128,7 @@ var compileFixtureClueKeys = []string{"donor_books", "window_soil", "ghoul_truth
 func compileWriteCalls(draft ScenarioDraft, concept string) []llm.ToolCall {
 	c := draft.Content
 	overview := map[string]any{
-		"name": draft.Name, "tags": draft.Tags, "invest_focus": c.InvestFocus, "tone_tags": c.ToneTags,
+		"name": draft.Name, "invest_focus": c.InvestFocus, "tone_tags": c.ToneTags,
 		"setting": c.Setting, "intro": c.Intro, "game_start_time": c.GameStartTime,
 		"map_description": c.MapDescription, "playthrough_outline": c.PlaythroughOutline,
 	}

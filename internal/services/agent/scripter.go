@@ -47,7 +47,6 @@ type ScenarioDraft struct {
 	Name        string                 `json:"name"`
 	Description string                 `json:"description"`
 	Author      string                 `json:"author"`
-	Tags        string                 `json:"tags"`
 	MinPlayers  int                    `json:"min_players"`
 	MaxPlayers  int                    `json:"max_players"`
 	Difficulty  string                 `json:"difficulty"`
@@ -147,7 +146,6 @@ type scripterRoom struct {
 	req             ScenarioCreationRequest
 	titleSamples    []string
 	mythosBlacklist []string
-	tagsBlacklist   []string
 	// usedNPCNames 记录本次生成任务中已通过 generate_npc_name 工具发放的姓名（小写归一化后的 key），
 	// 用于避免同一份剧本内 NPC 重名；仅在内存中存在，不落库，不跨生成任务共享。
 	usedNPCNames  map[string]bool
@@ -271,9 +269,8 @@ func normalizeScenarioCreationRequest(req ScenarioCreationRequest) ScenarioCreat
 func (r *scripterRoom) prepareContext() {
 	r.titleSamples = loadScenarioTitleSamples(80, r.sessionID)
 	r.mythosBlacklist = loadRecentMythosAnchors(100, r.sessionID)
-	r.tagsBlacklist = loadRecentScenarioTags(60, r.sessionID)
 	r.usedNPCNames = make(map[string]bool)
-	alog.Debug("scripter context prepared", "session", r.sessionID, "title_samples", len(r.titleSamples), "mythos_blacklist", len(r.mythosBlacklist), "tags_blacklist", len(r.tagsBlacklist))
+	alog.Debug("scripter context prepared", "session", r.sessionID, "title_samples", len(r.titleSamples), "mythos_blacklist", len(r.mythosBlacklist))
 }
 
 // ---------------------------------------------------------------------------
@@ -756,24 +753,6 @@ func validateDraftCompatibility(draft ScenarioDraft) []string {
 	return issues
 }
 
-// checkScenarioTagsOverlap 检查草稿标签是否与近期模组标签重复；命中视为结构问题，走既有修复循环。
-func checkScenarioTagsOverlap(draftTags string, blacklist []string) []string {
-	if len(blacklist) == 0 {
-		return nil
-	}
-	seen := make(map[string]bool, len(blacklist))
-	for _, tag := range blacklist {
-		seen[tag] = true
-	}
-	var issues []string
-	for _, tag := range splitScenarioTags(draftTags) {
-		if seen[tag] {
-			issues = append(issues, fmt.Sprintf("tags 中的「%s」与近期模组标签重复，请更换为更能体现本剧本独特叙事装置的具体标签", tag))
-		}
-	}
-	return issues
-}
-
 func anyNPCHasSecretDescription(npcs []models.NPCData) bool {
 	for _, npc := range npcs {
 		if strings.Contains(npc.Description, "秘密") || strings.Contains(npc.Description, "保留") {
@@ -1093,55 +1072,6 @@ func loadRecentMythosAnchors(limit int, sessionIDs ...string) []string {
 	return anchors
 }
 
-// loadRecentScenarioTags 收集近期模组的 Scenario.Tags 中的独立标签，用于叙事桥段级去重。
-func loadRecentScenarioTags(limit int, sessionIDs ...string) []string {
-	sessionID := ""
-	if len(sessionIDs) > 0 {
-		sessionID = sessionIDs[0]
-	}
-	if limit <= 0 || models.DB == nil {
-		return nil
-	}
-	var scenarios []models.Scenario
-	if err := models.DB.Where("is_active = ?", true).Order("created_at DESC").Limit(limit * 2).Find(&scenarios).Error; err != nil {
-		alog.Warn("scripter load recent scenario tags failed", "session", sessionID, "err", err)
-		return nil
-	}
-	seen := map[string]bool{}
-	tags := make([]string, 0, limit)
-	for i := range scenarios {
-		if err := scenarios[i].DecodeData(); err != nil {
-			continue
-		}
-		for _, tag := range splitScenarioTags(scenarios[i].Tags) {
-			if seen[tag] {
-				continue
-			}
-			seen[tag] = true
-			tags = append(tags, tag)
-			if len(tags) >= limit {
-				return tags
-			}
-		}
-	}
-	return tags
-}
-
-// splitScenarioTags 将逗号（含中文顿号/分号变体）分隔的标签字符串拆成独立标签。
-func splitScenarioTags(raw string) []string {
-	raw = strings.NewReplacer("，", ",", "、", ",", ";", ",", "；", ",").Replace(raw)
-	parts := strings.Split(raw, ",")
-	out := make([]string, 0, len(parts))
-	for _, p := range parts {
-		p = strings.TrimSpace(p)
-		if p == "" {
-			continue
-		}
-		out = append(out, p)
-	}
-	return out
-}
-
 // ---------------------------------------------------------------------------
 // Format helpers
 // ---------------------------------------------------------------------------
@@ -1179,13 +1109,6 @@ func formatScenarioTitleBlacklist(names []string) string {
 		return "(无)"
 	}
 	return "- " + strings.Join(names, "\n- ")
-}
-
-func formatScenarioTagsBlacklist(tags []string) string {
-	if len(tags) == 0 {
-		return "(无)"
-	}
-	return "- " + strings.Join(tags, "\n- ")
 }
 
 func normalizeScenarioTitle(name string) string {
@@ -1226,16 +1149,6 @@ func firstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
-}
-
-func nonEmptyStrings(values ...string) []string {
-	out := make([]string, 0, len(values))
-	for _, value := range values {
-		if strings.TrimSpace(value) != "" {
-			out = append(out, strings.TrimSpace(value))
-		}
-	}
-	return out
 }
 
 func sameStringSlice(a []string, b []string) bool {

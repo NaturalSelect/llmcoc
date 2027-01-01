@@ -13,7 +13,6 @@ import (
 type ScenarioPayload struct {
 	Description string          `json:"description"`
 	Author      string          `json:"author"`
-	Tags        string          `json:"tags"`
 	MinPlayers  int             `json:"min_players"`
 	MaxPlayers  int             `json:"max_players"`
 	Difficulty  string          `json:"difficulty"`
@@ -157,8 +156,29 @@ func (s *Scenario) DecodeData() error {
 	var payload ScenarioPayload
 	raw := strings.TrimSpace(string(s.Data.Data))
 	if raw != "" {
-		if err := json.Unmarshal(s.Data.Data, &payload); err != nil {
+		stored := struct {
+			*ScenarioPayload
+			LegacyTags json.RawMessage `json:"tags"`
+		}{ScenarioPayload: &payload}
+		if err := json.Unmarshal(s.Data.Data, &stored); err != nil {
 			return err
+		}
+		if len(stored.LegacyTags) != 0 {
+			// NOTE: API 也返回原始 data，读取旧模组时只移除废弃字段，其余内容保持原样。
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(s.Data.Data, &fields); err != nil {
+				return err
+			}
+			for key := range fields {
+				if strings.EqualFold(key, "tags") {
+					delete(fields, key)
+				}
+			}
+			clean, err := json.Marshal(fields)
+			if err != nil {
+				return err
+			}
+			s.Data.Data = clean
 		}
 		// NOTE: 只有顶层是旧正文时才回退，不能把包装内的解码错误当成空模组。
 		if !hasScenarioContent(payload.Content) {
@@ -175,7 +195,6 @@ func (s *Scenario) DecodeData() error {
 	normalizeScenarioDefaults(&payload)
 	s.Description = payload.Description
 	s.Author = payload.Author
-	s.Tags = payload.Tags
 	s.MinPlayers = payload.MinPlayers
 	s.MaxPlayers = payload.MaxPlayers
 	s.Difficulty = payload.Difficulty
@@ -188,7 +207,6 @@ func (s *Scenario) EncodeData() error {
 	payload := ScenarioPayload{
 		Description: s.Description,
 		Author:      s.Author,
-		Tags:        s.Tags,
 		MinPlayers:  s.MinPlayers,
 		MaxPlayers:  s.MaxPlayers,
 		Difficulty:  s.Difficulty,

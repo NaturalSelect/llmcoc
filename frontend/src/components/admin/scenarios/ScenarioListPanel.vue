@@ -1,11 +1,9 @@
 <script setup lang="ts">
 import { Eye, Pencil, ScrollText, Trash2 } from '@lucide/vue'
 import type { AdminScenario } from '@/api/adminTypesContent'
-import { splitTags } from '@/components/scenario/scenarioFormat'
 import BaseButton from '@/components/base/BaseButton.vue'
 import EmptyState from '@/components/base/EmptyState.vue'
 import PaperCard from '@/components/base/PaperCard.vue'
-import StampBadge from '@/components/base/StampBadge.vue'
 import PageSizeSelect from '@/components/admin/shared/PageSizeSelect.vue'
 import PagerHeader from '@/components/admin/shared/PagerHeader.vue'
 import { scenarioMeta } from './scenarioMeta'
@@ -48,10 +46,7 @@ const emit = defineEmits<{
     <ul v-else class="space-y-2">
       <li v-for="s in items" :key="s.id" class="flex flex-col gap-3 rounded-lg bg-surface-2 px-3 py-2 md:flex-row md:items-center">
         <div class="min-w-0 flex-1">
-          <div class="flex flex-wrap items-center gap-2">
-            <p class="truncate text-sm text-fg">{{ s.name }}</p>
-            <StampBadge v-for="tag in splitTags(s.tags)" :key="tag">{{ tag }}</StampBadge>
-          </div>
+          <p class="truncate text-sm text-fg">{{ s.name }}</p>
           <p class="mt-0.5 text-xs tabular-nums text-fg-subtle">{{ scenarioMeta(s) }}</p>
         </div>
         <div class="flex shrink-0 flex-wrap items-center gap-2">

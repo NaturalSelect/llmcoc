@@ -268,7 +268,6 @@ type CreateScenarioReq struct {
 	Name        string                  `json:"name"`
 	Description string                  `json:"description"`
 	Author      string                  `json:"author"`
-	Tags        string                  `json:"tags"`
 	MinPlayers  int                     `json:"min_players"`
 	MaxPlayers  int                     `json:"max_players"`
 	Difficulty  string                  `json:"difficulty"`
@@ -358,7 +357,6 @@ func readScenarioInput(r io.Reader) (*models.Scenario, error) {
 		Name:        req.Name,
 		Description: req.Description,
 		Author:      req.Author,
-		Tags:        req.Tags,
 		MinPlayers:  req.MinPlayers,
 		MaxPlayers:  req.MaxPlayers,
 		Difficulty:  req.Difficulty,
@@ -482,7 +480,6 @@ func runScenarioGeneration(req GenerateScenarioReq, count int, emit scenarioEmit
 			Name:        gen.Draft.Name,
 			Description: gen.Draft.Description,
 			Author:      gen.Draft.Author,
-			Tags:        gen.Draft.Tags,
 			MinPlayers:  gen.Draft.MinPlayers,
 			MaxPlayers:  gen.Draft.MaxPlayers,
 			Difficulty:  gen.Draft.Difficulty,
@@ -559,7 +556,6 @@ func compileStoryToScenario(ctx context.Context, req agent.CompileStoryRequest, 
 		Name:        gen.Draft.Name,
 		Description: gen.Draft.Description,
 		Author:      gen.Draft.Author,
-		Tags:        gen.Draft.Tags,
 		MinPlayers:  gen.Draft.MinPlayers,
 		MaxPlayers:  gen.Draft.MaxPlayers,
 		Difficulty:  gen.Draft.Difficulty,
@@ -655,7 +651,6 @@ func DownloadScenarioTemplate(c *gin.Context) {
 		Name:        "新模组名称",
 		Description: "模组简介",
 		Author:      "your-name",
-		Tags:        "调查,神话,单晚",
 		MinPlayers:  1,
 		MaxPlayers:  4,
 		Difficulty:  "normal",

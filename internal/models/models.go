@@ -332,7 +332,6 @@ type Scenario struct {
 	// Derived fields are decoded from Data for API compatibility.
 	Description       string                     `gorm:"-" json:"description"`
 	Author            string                     `gorm:"-" json:"author"`
-	Tags              string                     `gorm:"-" json:"tags"`
 	MinPlayers        int                        `gorm:"-" json:"min_players"`
 	MaxPlayers        int                        `gorm:"-" json:"max_players"`
 	Difficulty        string                     `gorm:"-" json:"difficulty"`

@@ -13,7 +13,6 @@ import {
   phaseLabel,
   playersLabel,
   scenarioContent,
-  splitTags,
   startTimeLabel,
 } from './scenarioFormat'
 
@@ -43,13 +42,7 @@ describe('scenarioContent', () => {
   })
 })
 
-describe('标签与人数', () => {
-  test('splitTags 去空白、去空项', () => {
-    expect(splitTags(' 悬疑, 克苏鲁 ,,')).toEqual(['悬疑', '克苏鲁'])
-    expect(splitTags('')).toEqual([])
-    expect(splitTags(undefined)).toEqual([])
-  })
-
+describe('人数与计数', () => {
   test('playersLabel 缺省为 1-4 人', () => {
     expect(playersLabel(2, 5)).toBe('2-5人')
     expect(playersLabel(undefined, undefined)).toBe('1-4人')

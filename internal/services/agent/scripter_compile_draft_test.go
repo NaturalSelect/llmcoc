@@ -83,6 +83,11 @@ func TestCompileDraftToolsDefinitions(t *testing.T) {
 		if schema.Type != "object" {
 			t.Errorf("工具 %s 的参数 type = %q，应为 object", tool.def.Name, schema.Type)
 		}
+		if tool.def.Name == toolNameSetOverview {
+			if _, exists := schema.Properties["tags"]; exists || schema.Properties["tone_tags"].Type != "array" {
+				t.Error("set_overview 应保留 tone_tags，但不再声明 tags")
+			}
+		}
 		section := strings.TrimPrefix(tool.def.Name, "upsert_")
 		if name := map[string]string{"scenes": "on_enter", "clues": "on_reveal"}[section]; name != "" {
 			item := schema.Properties[section].Items
@@ -230,7 +235,7 @@ func progressionCompileDraft(t *testing.T) *compileDraft {
 
 func TestCompileDraftProgressionViewAndGate(t *testing.T) {
 	d := progressionCompileDraft(t)
-	if issues := d.gateIssues(nil); len(issues) != 0 {
+	if issues := d.gateIssues(); len(issues) != 0 {
 		t.Fatalf("标记来源补齐后应能提交：%v", issues)
 	}
 	if slices.Contains(d.draft.Content.Scenes[1].Triggers, "available_from_start") {
@@ -249,7 +254,7 @@ func TestCompileDraftProgressionViewAndGate(t *testing.T) {
 		}
 	}
 	mustAccept(t, callDraftTool(d, toolNameUpsertClues, `{"clues":[{"key":"other","summary":"另一条","nature":"真实","on_reveal":{"id":"识别捐赠者","kp_note":"提示"}}]}`))
-	if issues := d.gateIssues(nil); len(issues) != 1 || !strings.Contains(issues[0], "识别捐赠者") {
+	if issues := d.gateIssues(); len(issues) != 1 || !strings.Contains(issues[0], "识别捐赠者") {
 		t.Errorf("不同草稿键复用触发 ID 应被拒绝：%v", issues)
 	}
 	mustAccept(t, callDraftTool(d, toolNameUpsertClues, `{"clues":[{"key":"donor_books","summary":"仅保留文字","nature":"真实"}]}`))
@@ -430,7 +435,7 @@ func TestCompileDraftViewListsGateIssues(t *testing.T) {
 	if !strings.Contains(out.result, `<gate_issues count="0">`) {
 		t.Errorf("夹具草稿应能通过关卡: %s", out.result)
 	}
-	if issues := full.gateIssues(nil); len(issues) != 0 {
+	if issues := full.gateIssues(); len(issues) != 0 {
 		t.Errorf("夹具草稿 gateIssues = %v, want 空", issues)
 	}
 }
@@ -463,7 +468,7 @@ func TestCompileDraftBannedKeywordsGate(t *testing.T) {
 		t.Skip("没有配置禁用关键词")
 	}
 	mustAccept(t, callDraftTool(d, toolNameSetOverview, map[string]any{"name": "关于" + bannedStoryCliches[0] + "的事"}))
-	issues := d.gateIssues(nil)
+	issues := d.gateIssues()
 	if len(issues) != 1 || !strings.Contains(issues[0], "禁用关键词") {
 		t.Errorf("gateIssues = %v，应只有一条禁用关键词问题", issues)
 	}
