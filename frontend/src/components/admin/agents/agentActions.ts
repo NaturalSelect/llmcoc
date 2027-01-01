@@ -51,6 +51,7 @@ export function buildSavePayload(ag: AgentFormState, providers: readonly Provide
     temperature: ag.temperature,
     disable_temperature: ag.disable_temperature || false,
     ...responsesFlags(ag, providers),
+    supports_pdf_input: ag.supports_pdf_input,
     image_via_chat: ag.image_via_chat || false,
     diffusion_mode: ag.diffusion_mode || false,
     with_jailbreak: ag.with_jailbreak || false,

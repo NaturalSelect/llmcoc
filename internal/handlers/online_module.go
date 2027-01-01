@@ -10,7 +10,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
+	"path"
 	"strconv"
 	"strings"
 	"time"
@@ -145,7 +147,8 @@ type onlineBrowseResponse struct {
 // onlineDocRow 带上正文前缀预览，列表和详情不读整篇正文。
 type onlineDocRow struct {
 	models.OnlineModuleDocument
-	Preview string `gorm:"column:preview" json:"preview"`
+	Preview   string `gorm:"column:preview" json:"preview"`
+	DirectPDF bool   `json:"direct_pdf"`
 }
 
 type onlineModuleDetail struct {
@@ -159,8 +162,9 @@ type onlineDocFull struct {
 }
 
 type onlineCompileReq struct {
-	DocumentID uint   `json:"document_id" binding:"required"`
-	Name       string `json:"name"`
+	DocumentID       uint   `json:"document_id" binding:"required"`
+	Name             string `json:"name"`
+	ConfirmPDFReview bool   `json:"confirm_pdf_review"`
 }
 
 func onlineModuleFromParam(c *gin.Context) (models.OnlineModule, bool) {
@@ -184,7 +188,7 @@ func onlineModuleFromParam(c *gin.Context) (models.OnlineModule, bool) {
 func loadOnlineDocRows(moduleID uint) ([]onlineDocRow, error) {
 	rows := make([]onlineDocRow, 0)
 	err := models.DB.Model(&models.OnlineModuleDocument{}).
-		Select("id, online_module_id, path, kind, runes, candidate, ocr, garbled, license_hits, created_at, substr(text, 1, ?) AS preview", onlinePreviewRunes).
+		Select("id, online_module_id, path, kind, runes, candidate, ocr, garbled, license_hits, created_at, pdf IS NOT NULL AS direct_pdf, substr(text, 1, ?) AS preview", onlinePreviewRunes).
 		Where("online_module_id = ?", moduleID).
 		Order("runes DESC, id ASC").
 		Find(&rows).Error
@@ -299,13 +303,12 @@ func OnlineModuleDocument(c *gin.Context) {
 	if !ok {
 		return
 	}
-	docID, err := strconv.ParseUint(c.Param("docId"), 10, 64)
-	if err != nil || docID == 0 {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "文档ID无效"})
+	query := onlineDocumentQuery(c, m.ID)
+	if query == nil {
 		return
 	}
 	var doc models.OnlineModuleDocument
-	if err := models.DB.Where("id = ? AND online_module_id = ?", docID, m.ID).First(&doc).Error; err != nil {
+	if err := query.Omit("pdf").First(&doc).Error; err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "文档不存在"})
 		return
 	}
@@ -313,6 +316,35 @@ func OnlineModuleDocument(c *gin.Context) {
 		doc.LicenseHits.Data = []string{}
 	}
 	c.JSON(http.StatusOK, onlineDocFull{OnlineModuleDocument: doc, Text: doc.Text})
+}
+
+func onlineDocumentQuery(c *gin.Context, moduleID uint) *gorm.DB {
+	docID, err := strconv.ParseUint(c.Param("docId"), 10, 64)
+	if err != nil || docID == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "文档ID无效"})
+		return nil
+	}
+	return models.DB.Where("id = ? AND online_module_id = ?", docID, moduleID)
+}
+
+func OnlineModulePDF(c *gin.Context) {
+	m, ok := onlineModuleFromParam(c)
+	if !ok {
+		return
+	}
+	query := onlineDocumentQuery(c, m.ID)
+	if query == nil {
+		return
+	}
+	var doc models.OnlineModuleDocument
+	if err := query.Select("id", "path", "pdf").Where("pdf IS NOT NULL").First(&doc).Error; err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "PDF 原件不存在"})
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	c.Header("X-Content-Type-Options", "nosniff")
+	c.Header("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": path.Base(doc.Path)}))
+	c.Data(http.StatusOK, "application/pdf", doc.PDF)
 }
 
 // claimOnlineModule 用条件 UPDATE 抢占下载状态：已有进行中的任务（且未超时）时返回 false。
@@ -370,7 +402,9 @@ func ingestOnlineArchive(ctx context.Context, id uint, name string, data []byte)
 	if onlineOCR != nil {
 		ocr = stageOCR{inner: onlineOCR, id: id}
 	}
-	docs, err := onlinemod.ExtractWithOCR(ctx, data, name, ocr)
+	docs, err := onlinemod.ExtractDocuments(ctx, data, name, onlinemod.ExtractOptions{
+		OCR: ocr, MaxDirectPDFSize: agent.CompileStoryPDFLimit(),
+	})
 	if err != nil {
 		return err
 	}
@@ -389,6 +423,7 @@ func ingestOnlineArchive(ctx context.Context, id uint, name string, data []byte)
 			OCR:            d.OCR,
 			Garbled:        d.Garbled,
 			Text:           d.Text,
+			PDF:            d.PDF,
 			LicenseHits:    models.JSONField[[]string]{Data: hits},
 		})
 	}
@@ -673,6 +708,16 @@ func OnlineModuleCompile(c *gin.Context) {
 		c.JSON(http.StatusConflict, gin.H{"error": "所选文档命中版权声明筛查，需管理员确认放行后才能编译"})
 		return
 	}
+	if len(doc.PDF) > 0 {
+		if len(doc.PDF) > agent.CompileStoryPDFLimit() {
+			c.JSON(http.StatusConflict, gin.H{"error": "当前编译 Agent 无法接收此 PDF，请启用 PDF 输入或重新上传以提取文字"})
+			return
+		}
+		if !req.ConfirmPDFReview {
+			c.JSON(http.StatusConflict, gin.H{"error": "PDF 未做自动版权筛查，请先查阅原件并确认可以发送给模型"})
+			return
+		}
+	}
 	if len(doc.Text) > onlineCompileMaxBytes {
 		c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "正文超过 500KB，无法编译"})
 		return
@@ -714,6 +759,11 @@ func OnlineModuleCompile(c *gin.Context) {
 	}
 
 	story := agent.CompileStoryRequest{StoryDocument: doc.Text, Name: name}
+	if len(doc.PDF) > 0 {
+		story.PDF = doc.PDF
+		story.PDFName = path.Base(doc.Path)
+		onlineLog.Info("online module PDF review confirmed", "id", moduleID, "document_id", doc.ID, "user_id", c.GetUint("user_id"))
+	}
 	docPath := doc.Path
 	prepare := func(s *models.Scenario) {
 		s.Name = name

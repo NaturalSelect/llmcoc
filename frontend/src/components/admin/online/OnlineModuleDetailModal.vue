@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { ExternalLink, FileText, Hammer, RefreshCw, ShieldAlert, ShieldCheck, TriangleAlert, Upload } from '@lucide/vue'
+import { Download, ExternalLink, FileText, Hammer, RefreshCw, ShieldAlert, ShieldCheck, TriangleAlert, Upload } from '@lucide/vue'
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import type { OnlineModule, OnlineModuleDetail, OnlineModuleDocumentFull } from '@/api/adminTypesOnline'
-import { api, postForm } from '@/api/client'
+import { api, getBlob, postForm } from '@/api/client'
 import { errMsg } from '@/components/admin/shared/errMsg'
 import StreamLogBox from '@/components/admin/scenarios/StreamLogBox.vue'
 import BaseButton from '@/components/base/BaseButton.vue'
@@ -58,7 +58,8 @@ const showFull = ref(false)
 
 const overriding = ref(false)
 const uploading = ref(false)
-// NOTE: 只防「点击到 202 返回」之间的重复提交；是否正在编译看模组状态（compiling），不再由弹窗自己记
+const downloadingPdf = ref(false)
+// NOTE: 从点击（含 PDF 确认）到 POST 返回期间防重复提交；后台是否正在编译由模组状态决定。
 const compileSubmitting = ref(false)
 const compileName = ref('')
 const fileInput = ref<InstanceType<typeof BaseFileInput> | null>(null)
@@ -214,13 +215,35 @@ watch(
 
 async function toggleFull() {
   const d = selected.value
-  if (!d) return
+  if (!d || d.direct_pdf) return
   if (showFull.value) {
     showFull.value = false
     return
   }
   showFull.value = true
   await loadText(d.id)
+}
+
+async function downloadPdf() {
+  const m = mod.value
+  const d = selected.value
+  if (!m || !d?.direct_pdf || downloadingPdf.value) return
+  downloadingPdf.value = true
+  try {
+    const pdf = await getBlob(`${BASE}/${m.id}/documents/${d.id}/pdf`)
+    const url = URL.createObjectURL(pdf)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = d.path.split(/[/\\]/).pop() || `document-${d.id}.pdf`
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    setTimeout(() => URL.revokeObjectURL(url), 0)
+  } catch (e) {
+    ui.toast('PDF 下载失败：' + errMsg(e), 'error')
+  } finally {
+    downloadingPdf.value = false
+  }
 }
 
 function select(id: number) {
@@ -316,7 +339,10 @@ const offChange = tasks.onChange(({ module }) => {
   else detail.value.module = { ...module }
 })
 
-onBeforeUnmount(offChange)
+onBeforeUnmount(() => {
+  loadSeq++
+  offChange()
+})
 
 // NOTE: 编译结束（compiling 从真变假，且还是同一个模组）通知外层刷新列表。不用 onChange 的 settled 标记：
 // 那个标记只看 store 见过的上一帧，而这里要覆盖「弹窗里刚点了编译、store 还没见过中间帧」的情况；
@@ -338,7 +364,20 @@ async function compile() {
   compileSubmitting.value = true
   const name = compileName.value.trim()
   try {
-    const next = await api<OnlineModule>('POST', `${BASE}/${m.id}/compile`, name ? { document_id: d.id, name } : { document_id: d.id })
+    if (d.direct_pdf) {
+      const seq = loadSeq
+      const confirmed = await ui.confirm(
+        `原始 PDF「${d.path}」未经自动版权筛查。你确认已审阅原始文件，并有权将整份 PDF 发送给配置的模型提供商进行编译吗？`,
+        { danger: true, confirmText: '确认发送并编译' },
+      )
+      // NOTE: 确认只对打开确认框时选中的文档有效。
+      if (!confirmed || seq !== loadSeq || selected.value?.id !== d.id || compiling.value || blockReason.value) return
+    }
+    const next = await api<OnlineModule>('POST', `${BASE}/${m.id}/compile`, {
+      document_id: d.id,
+      ...(name ? { name } : {}),
+      ...(d.direct_pdf ? { confirm_pdf_review: true } : {}),
+    })
     // NOTE: 先提示「已开始」再写 store：任务很快时结束帧可能先于 202 到达，store 会在 upsertModule 里补「完成」提示，顺序才对
     ui.toast('已开始编译，进度显示在下方，也可在「任务进度」页查看')
     // NOTE: 此时 store 里已经有更新的状态，upsertModule 会拒绝套用 202 里的 downloading，
@@ -423,7 +462,7 @@ async function compile() {
       </section>
 
       <section v-if="docs.length > 0" class="space-y-3">
-        <SectionHeading :count="docs.length">提取出的文档</SectionHeading>
+        <SectionHeading :count="docs.length">{{ docs.some((d) => d.direct_pdf) ? '模组文档' : '提取出的文档' }}</SectionHeading>
         <ul class="max-h-56 space-y-1.5 overflow-y-auto" aria-label="文档列表">
           <li v-for="d in docs" :key="d.id">
             <button
@@ -435,17 +474,27 @@ async function compile() {
             >
               <FileText :size="16" :stroke-width="1.75" class="shrink-0 text-fg-subtle" />
               <span class="min-w-0 flex-1 truncate text-sm text-fg">{{ d.path }}</span>
-              <StampBadge>{{ d.kind }}</StampBadge>
-              <span class="text-xs tabular-nums text-fg-muted">{{ d.runes }} 字</span>
-              <StampBadge v-if="d.candidate" tone="seal">候选正文</StampBadge>
-              <StampBadge v-if="d.ocr" tone="ledger">OCR 识别</StampBadge>
-              <StampBadge v-if="d.garbled" tone="danger">疑似乱码</StampBadge>
-              <StampBadge v-if="d.license_hits.length > 0" tone="danger">命中版权筛查</StampBadge>
+              <StampBadge v-if="d.direct_pdf" tone="ledger">原始 PDF</StampBadge>
+              <template v-else>
+                <StampBadge>{{ d.kind }}</StampBadge>
+                <span class="text-xs tabular-nums text-fg-muted">{{ d.runes }} 字</span>
+                <StampBadge v-if="d.candidate" tone="seal">候选正文</StampBadge>
+                <StampBadge v-if="d.ocr" tone="ledger">OCR 识别</StampBadge>
+                <StampBadge v-if="d.garbled" tone="danger">疑似乱码</StampBadge>
+              </template>
+              <StampBadge v-if="d.license_hits?.length" tone="danger">命中版权筛查</StampBadge>
             </button>
           </li>
         </ul>
 
-        <div v-if="selected" class="space-y-2">
+        <div v-if="selected?.direct_pdf" class="flex flex-wrap items-center justify-between gap-2">
+          <p class="text-sm text-fg-muted">原始 PDF 不提供文字预览，也不做自动版权筛查。请先下载并审阅原件。</p>
+          <BaseButton variant="secondary" size="sm" :loading="downloadingPdf" @click="downloadPdf">
+            <Download v-if="!downloadingPdf" :size="16" :stroke-width="1.75" />
+            下载 PDF
+          </BaseButton>
+        </div>
+        <div v-else-if="selected" class="space-y-2">
           <div class="flex items-center justify-between gap-2">
             <span class="text-sm text-fg-muted">{{ display.isPreview ? '预览' : '全文' }}</span>
             <BaseButton

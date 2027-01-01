@@ -18,8 +18,8 @@ var ErrEmptyLLMResponse = errors.New("LLM returned empty response")
 type ChatMessage struct {
 	Role    string `json:"role"`
 	Content string `json:"content"`
-	// NOTE: 附图只随本次会话请求发送，不写入转录或日志。
-	Images []ImageInput `json:"-"`
+	// NOTE: 附件只随本次会话请求发送，不写入转录或日志。
+	Files []FileInput `json:"-"`
 	// ToolCalls 在 Role=="assistant" 时携带模型请求的原生工具调用（function calling）。
 	ToolCalls []ToolCall `json:"tool_calls,omitempty"`
 	// ToolCallID 在 Role=="tool" 时标识该消息是对哪一次工具调用的响应结果。
@@ -39,8 +39,9 @@ type ChatMessage struct {
 	CacheBreakpoint bool `json:"-"`
 }
 
-type ImageInput struct {
+type FileInput struct {
 	MediaType string
+	Filename  string
 	Data      []byte
 }
 

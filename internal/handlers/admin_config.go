@@ -219,6 +219,11 @@ func AdminUpdateAgent(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "快速模式和 WebSocket 续接必须使用布尔值"})
 		return
 	}
+	supportsPDFInput, validPDFInput := agentSettingBool(raw, "supports_pdf_input")
+	if !validPDFInput {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "PDF 输入必须使用布尔值"})
+		return
+	}
 	if responsesFast || responsesContinuation {
 		var provider models.LLMProviderConfig
 		if providerConfigID != nil {
@@ -296,6 +301,7 @@ func AdminUpdateAgent(c *gin.Context) {
 		"disable_temperature":    disableTemperature,
 		"responses_fast":         responsesFast,
 		"responses_continuation": responsesContinuation,
+		"supports_pdf_input":     supportsPDFInput,
 		"image_via_chat":         imageViaChat,
 		"diffusion_mode":         diffusionMode,
 		"with_jailbreak":         withJailbreak,
@@ -324,6 +330,7 @@ func AdminUpdateAgent(c *gin.Context) {
 			DisableTemperature:    disableTemperature,
 			ResponsesFast:         responsesFast,
 			ResponsesContinuation: responsesContinuation,
+			SupportsPDFInput:      supportsPDFInput,
 			ImageViaChat:          imageViaChat,
 			DiffusionMode:         diffusionMode,
 			WithJailbreak:         withJailbreak,

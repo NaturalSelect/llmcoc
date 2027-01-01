@@ -91,10 +91,11 @@ export function statusTone(status: OnlineStatus | null | undefined, scenarioId?:
   }
 }
 
-// 取字数最多的候选文档；没有候选就取字数最多的文档；字数相同取排在前面的
-export function defaultDocument<T extends Pick<OnlineModuleDocument, 'runes' | 'candidate'>>(docs: readonly T[]): T | null {
+// NOTE: 优先候选正文，其次原始 PDF，最后是其他正文；正文按字数选，原始 PDF 取首份。
+export function defaultDocument<T extends Pick<OnlineModuleDocument, 'runes' | 'candidate' | 'direct_pdf'>>(docs: readonly T[]): T | null {
+  const textDocs = docs.filter((d) => !d.direct_pdf)
   const longest = (list: readonly T[]) => list.reduce<T | null>((best, d) => (best === null || d.runes > best.runes ? d : best), null)
-  return longest(docs.filter((d) => d.candidate)) ?? longest(docs)
+  return longest(textDocs.filter((d) => d.candidate)) ?? docs.find((d) => d.direct_pdf) ?? longest(textDocs)
 }
 
 export function utf8Bytes(text: string): number {
@@ -105,8 +106,8 @@ export function utf8Bytes(text: string): number {
 // 17.4 万字以上正文误禁用，而后端按实际字节数（len(text) > 512KB）才返回 413。
 // 详情接口只有预览，所以字节数 >= 字数这条下界可以先挡掉明显超限的；只有 runes * 3 > 上限 且 runes <= 上限
 // 的区间无法确定，此时界面自动加载全文，算出 textBytes 再传给 compileBlockReason，加载完成前禁用编译
-export function bytesAmbiguous(doc: Pick<OnlineModuleDocument, 'runes'>): boolean {
-  return doc.runes * 3 > MAX_COMPILE_BYTES && doc.runes <= MAX_COMPILE_BYTES
+export function bytesAmbiguous(doc: Pick<OnlineModuleDocument, 'runes' | 'direct_pdf'>): boolean {
+  return !doc.direct_pdf && doc.runes * 3 > MAX_COMPILE_BYTES && doc.runes <= MAX_COMPILE_BYTES
 }
 
 export interface CompileBlockModule {
@@ -118,12 +119,13 @@ export interface CompileBlockModule {
 // 未加载（undefined）时只用「字节数 >= 字数」的下界判断，不做 runes * 3 估算
 export function compileBlockReason(
   module: CompileBlockModule | null | undefined,
-  doc: Pick<OnlineModuleDocument, 'runes' | 'license_hits' | 'garbled'> | null | undefined,
+  doc: Pick<OnlineModuleDocument, 'runes' | 'license_hits' | 'garbled' | 'direct_pdf'> | null | undefined,
   textBytes?: number | null,
 ): string | null {
   if (!module || module.status !== 'extracted' || !doc) return '未提取'
-  if (doc.garbled) return '所选文档的文字提取结果是乱码'
+  if (!doc.direct_pdf && doc.garbled) return '所选文档的文字提取结果是乱码'
   if ((doc.license_hits?.length ?? 0) > 0 && module.license_override_at == null) return '所选文档命中版权筛查，需先放行'
+  if (doc.direct_pdf) return null
   const tooLarge = textBytes != null ? textBytes > MAX_COMPILE_BYTES : doc.runes > MAX_COMPILE_BYTES
   if (tooLarge) return '正文超过 500KB'
   return null

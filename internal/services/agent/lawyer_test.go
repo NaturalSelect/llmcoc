@@ -157,7 +157,7 @@ func TestLawyerAttachesFiguresAfterToolResults(t *testing.T) {
 	}
 	for _, earlier := range prov.recordedMessages[:4] {
 		for _, msg := range earlier {
-			if len(msg.Images) != 0 {
+			if len(msg.Files) != 0 {
 				t.Fatal("rejected image call attached input")
 			}
 		}
@@ -181,10 +181,10 @@ func TestLawyerAttachesFiguresAfterToolResults(t *testing.T) {
 	}
 	for i, msg := range attachments {
 		citation := fmt.Sprintf("%s:%d", rulebook.RulebookPath, i+1)
-		if msg.Role != "user" || !strings.Contains(msg.Content, citation) || len(msg.Images) != 1 {
+		if msg.Role != "user" || !strings.Contains(msg.Content, citation) || len(msg.Files) != 1 {
 			t.Fatalf("unexpected attachment for %s", citation)
 		}
-		if img := msg.Images[0]; img.MediaType != "image/png" || !bytes.Equal(img.Data, encoded.Bytes()) {
+		if img := msg.Files[0]; img.MediaType != "image/png" || !bytes.Equal(img.Data, encoded.Bytes()) {
 			t.Errorf("wrong image media for %s", citation)
 		}
 	}

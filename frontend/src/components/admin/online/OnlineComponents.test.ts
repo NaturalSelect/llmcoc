@@ -70,6 +70,10 @@ const doc = (over: Partial<OnlineModuleDocument> = {}): OnlineModuleDocument => 
   ...over,
 })
 
+const rawPdf = () => doc({
+  path: '模组/雨夜档案.pdf', kind: 'pdf', direct_pdf: true, runes: 0, candidate: false,
+})
+
 const detail = (m: Partial<OnlineModule> = {}, docs: OnlineModuleDocument[] = [doc()]): OnlineModuleDetail => ({
   module: module_(m),
   documents: docs,
@@ -120,6 +124,7 @@ beforeEach(() => {
 
 afterEach(() => {
   useOnlineTasksStore().release()
+  vi.restoreAllMocks()
   vi.unstubAllGlobals()
   localStorage.clear()
 })
@@ -177,6 +182,43 @@ describe('OnlineModuleDetailModal', () => {
     await flushPromises()
     expect(buttonByText('编译')!.disabled).toBe(true)
     expect(document.body.querySelector('[data-testid="compile-block-reason"]')?.textContent).toBe('所选文档的文字提取结果是乱码')
+    w.unmount()
+  })
+
+  test('原始 PDF 优先于非候选文本，不显示字数或预览；下载用 Authorization 头并保存原文件名', async () => {
+    const pdfPath = '/api/admin/online-modules/7/documents/11/pdf'
+    routes['GET /api/admin/online-modules/7'] = detail({}, [doc({ id: 12, candidate: false }), rawPdf()])
+    const pdf = new Blob(['%PDF-1.7'], { type: 'application/pdf' })
+    const baseFetch = globalThis.fetch
+    const fetchPdf = vi.fn(async (_path: string, _init?: RequestInit) => ({ ok: true, blob: async () => pdf }))
+    vi.stubGlobal('fetch', (path: string, init?: RequestInit) => path === pdfPath ? fetchPdf(path, init) : baseFetch(path, init))
+    const createObjectURL = vi.fn(() => 'blob:original-pdf')
+    const revokeObjectURL = vi.fn()
+    vi.stubGlobal('URL', class extends URL {
+      static createObjectURL = createObjectURL
+      static revokeObjectURL = revokeObjectURL
+    })
+    const saved: Array<{ name: string; href: string }> = []
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      saved.push({ name: this.download, href: this.href })
+    })
+    const w = mountModal()
+    await flushPromises()
+
+    const selected = document.body.querySelector('button[aria-pressed="true"]')!
+    expect(selected.textContent).toContain('原始 PDF')
+    expect(selected.textContent).not.toContain('0 字')
+    expect(document.body.querySelector('[data-testid="doc-text"]')).toBeNull()
+    expect(buttonByText('查看全文')).toBeUndefined()
+    expect(calls.some((c) => c.path.includes('/documents/'))).toBe(false)
+    expect(fetchPdf).not.toHaveBeenCalled()
+    buttonByText('下载 PDF')!.click()
+    await flushPromises()
+
+    expect(fetchPdf).toHaveBeenCalledExactlyOnceWith(pdfPath, { method: 'GET', headers: { Authorization: 'Bearer t' } })
+    expect(createObjectURL).toHaveBeenCalledWith(pdf)
+    expect(saved).toEqual([{ name: '雨夜档案.pdf', href: 'blob:original-pdf' }])
+    await vi.waitFor(() => expect(revokeObjectURL).toHaveBeenCalledWith('blob:original-pdf'))
     w.unmount()
   })
 
@@ -254,6 +296,49 @@ describe('OnlineModuleDetailModal', () => {
   const logTexts = () => Array.from(logBox()?.querySelectorAll('div') ?? []).map((d) => d.textContent)
   const toastPairs = () => useUiStore().toasts.map((t) => [t.message, t.type])
   const STARTED = '已开始编译，进度显示在下方，也可在「任务进度」页查看'
+
+  test('原始 PDF 编译必须单独确认已审阅并获准发送；取消不发请求，确认才发送 review 标记', async () => {
+    routes['GET /api/admin/online-modules/7'] = detail({ license_override_at: '2026-11-14T09:00:00Z' }, [rawPdf()])
+    stubCompilePost(() => accepted202(compiling()))
+    const w = mountModal()
+    await flushPromises()
+    const ui = useUiStore()
+    const compilePosts = () => calls.filter((c) => c.path.endsWith('/compile'))
+
+    buttonByText('编译')!.click()
+    await flushPromises()
+    expect(ui.confirmState).toMatchObject({ danger: true, confirmText: '确认发送并编译' })
+    expect(ui.confirmState?.message).toContain('未经自动版权筛查')
+    expect(ui.confirmState?.message).toContain('已审阅原始文件，并有权将整份 PDF 发送给配置的模型提供商')
+    expect(compilePosts()).toHaveLength(0)
+    ui.resolveConfirm(false)
+    await flushPromises()
+    expect(compilePosts()).toHaveLength(0)
+
+    buttonByText('编译')!.click()
+    expect(compilePosts()).toHaveLength(0)
+    ui.resolveConfirm(true)
+    await flushPromises()
+    expect(compilePosts()).toStrictEqual([
+      { method: 'POST', path: '/api/admin/online-modules/7/compile', body: { document_id: 11, confirm_pdf_review: true } },
+    ])
+    w.unmount()
+  })
+
+  test('原始 PDF 确认在切换文档后失效，不误提交任一文档', async () => {
+    routes['GET /api/admin/online-modules/7'] = detail({}, [rawPdf(), doc({ id: 12, candidate: false })])
+    const w = mountModal()
+    await flushPromises()
+    buttonByText('编译')!.click()
+    const ui = useUiStore()
+    expect(ui.confirmState).not.toBeNull()
+    document.body.querySelector<HTMLButtonElement>('button[aria-pressed="false"]')!.click()
+    await flushPromises()
+    ui.resolveConfirm(true)
+    await flushPromises()
+    expect(calls.some((c) => c.path.endsWith('/compile'))).toBe(false)
+    w.unmount()
+  })
 
   test('编译：POST 202 后把返回的模组写进 store，只提示已开始；弹窗改显示编译进度，按钮和上传都禁用，不再发详情请求', async () => {
     routes['GET /api/admin/online-modules/7'] = () => detail()

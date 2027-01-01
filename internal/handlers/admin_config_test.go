@@ -740,6 +740,35 @@ func TestAdminUpdateAgent_ResponsesSettings(t *testing.T) {
 	assertFlags("lawyer", false, false)
 }
 
+func TestAdminUpdateAgent_SupportsPDFInput(t *testing.T) {
+	initTestDB(t)
+	r := adminConfigRouter()
+	for _, tc := range []struct {
+		flag any
+		want bool
+		code int
+	}{
+		{true, true, http.StatusOK},
+		{"true", true, http.StatusBadRequest},
+		{false, false, http.StatusOK},
+	} {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, jsonReq("PUT", "/admin/config/agents/compiler", map[string]any{
+			"model_name": "pdf-model", "supports_pdf_input": tc.flag,
+		}))
+		if w.Code != tc.code {
+			t.Fatalf("flag %v: status %d: %s", tc.flag, w.Code, w.Body.String())
+		}
+		var cfg models.AgentConfig
+		if err := models.DB.Where("role = ?", models.AgentRoleCompiler).First(&cfg).Error; err != nil {
+			t.Fatal(err)
+		}
+		if cfg.SupportsPDFInput != tc.want {
+			t.Fatalf("stored PDF capability = %t, want %t", cfg.SupportsPDFInput, tc.want)
+		}
+	}
+}
+
 func TestAdminPingProvider_DiffusionImagePassesOptions(t *testing.T) {
 	initTestDB(t)
 	pid := seedProvider(t, "Painter")

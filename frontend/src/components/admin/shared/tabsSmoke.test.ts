@@ -287,6 +287,34 @@ describe('AgentsTab', () => {
     w.unmount()
   })
 
+  test('只有 Architect 和 Compiler 显示 PDF 输入开关，回填已保存的值并能开启或关闭', async () => {
+    routes['GET /api/admin/config/providers'] = [provider(2, 'openai')]
+    routes['GET /api/admin/config/agents'] = [agentRow('architect', { supports_pdf_input: true }), agentRow('compiler', { id: 3 })]
+    routes['PUT /api/admin/config/agents/architect'] = {}
+    routes['PUT /api/admin/config/agents/compiler'] = {}
+    const w = mount(AgentsTab)
+    await flushPromises()
+
+    const field = 'input[name="supports_pdf_input"]'
+    const cardFor = (role: string) => w.findAll('article').find((card) => card.attributes('aria-label') === agentLabel(role))!
+    expect(w.findAll(field)).toHaveLength(2)
+    const architect = cardFor('architect')
+    const compiler = cardFor('compiler')
+    expect(architect.get<HTMLInputElement>(field).element.checked).toBe(true)
+    expect(compiler.get<HTMLInputElement>(field).element.checked).toBe(false)
+    await architect.get(field).setValue(false)
+    await compiler.get(field).setValue(true)
+    await btn(architect, '保存配置').trigger('click')
+    await btn(compiler, '保存配置').trigger('click')
+    await flushPromises()
+
+    expect(calls.filter((c) => c.method === 'PUT')).toMatchObject([
+      { path: '/api/admin/config/agents/architect', body: { supports_pdf_input: false } },
+      { path: '/api/admin/config/agents/compiler', body: { supports_pdf_input: true } },
+    ])
+    w.unmount()
+  })
+
   test('画图角色才显示 Chat 接口 / 扩散模式开关，两者互斥禁用', async () => {
     routes['GET /api/admin/config/providers'] = []
     routes['GET /api/admin/config/agents'] = []

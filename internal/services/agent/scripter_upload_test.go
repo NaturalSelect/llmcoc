@@ -6,6 +6,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -62,7 +63,7 @@ func TestExtractAnchorFromDocument_Success(t *testing.T) {
 		},
 	}
 
-	result, err := extractAnchorFromDocument(context.Background(), room, document)
+	result, err := extractAnchorFromDocument(context.Background(), room, StoryOutput{Document: document})
 	if err != nil {
 		t.Fatalf("extractAnchorFromDocument failed: %v", err)
 	}
@@ -71,6 +72,58 @@ func TestExtractAnchorFromDocument_Success(t *testing.T) {
 	}
 	if len(lawyerFake.recordedKeys) == 0 {
 		t.Error("ask_lawyer 应触发 lawyer provider 调用")
+	}
+}
+
+func TestPDFStoryIsAttachedOnceInBothToolLoops(t *testing.T) {
+	initSiteSettingTestDB(t)
+	architect := &sequentialFakeProvider{toolResponses: []llm.ToolChatResult{
+		{ToolCalls: []llm.ToolCall{fakeToolCall("ask", toolNameAskLawyer, `{"question":"食尸鬼在规则书中是否收录？"}`)}},
+		{ToolCalls: []llm.ToolCall{fakeToolCall("confirm", toolNameConfirmAnchor, `{"anchor":"食尸鬼（Ghoul）"}`)}},
+		{ToolCalls: []llm.ToolCall{fakeToolCall("submit", toolNameSubmitExtraction, `{"mythos_anchor":"食尸鬼（Ghoul）"}`)}},
+	}}
+	lawyer := &sequentialFakeProvider{toolResponses: lawyerDirectResponseToolResponses("食尸鬼（Ghoul）：COC7规则书已收录。")}
+	compiler := &sequentialFakeProvider{toolResponses: compileToolResponses(compileFixtureDraft, compileFixtureConcept)}
+	room := compilerRoom(compiler)
+	room.architect = agentHandle{provider: architect, config: &models.AgentConfig{Role: models.AgentRoleArchitect, IsActive: true, SupportsPDFInput: true}, enabled: true}
+	room.lawyer = agentHandle{provider: lawyer, config: &models.AgentConfig{Role: models.AgentRoleLawyer, IsActive: true}, enabled: true}
+	room.compiler.config.SupportsPDFInput = true
+	pdf := llm.FileInput{MediaType: "application/pdf", Filename: "module.pdf", Data: []byte("%PDF-1.7 fixture")}
+	story := StoryOutput{pdf: pdf}
+	extracted, err := extractAnchorFromDocument(context.Background(), room, story)
+	if err != nil {
+		t.Fatal(err)
+	}
+	story.MythosAnchor = extracted.MythosAnchor
+	if _, err := startCompile(context.Background(), room, story, ScripterConstraints{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, provider := range []*sequentialFakeProvider{architect, compiler} {
+		if len(provider.recordedMessages) < 2 {
+			t.Fatal("expected multiple tool rounds")
+		}
+		for _, request := range provider.recordedMessages {
+			count := 0
+			for _, msg := range request {
+				for _, file := range msg.Files {
+					count++
+					if msg.Role != "user" || !strings.Contains(msg.Content, "PDF 附件") ||
+						file.MediaType != pdf.MediaType || file.Filename != pdf.Filename || !bytes.Equal(file.Data, pdf.Data) {
+						t.Fatalf("incorrect PDF attachment: %v", file)
+					}
+				}
+			}
+			if count != 1 {
+				t.Fatalf("PDF attachments per request = %d, want 1", count)
+			}
+		}
+	}
+	for _, request := range lawyer.recordedMessages {
+		for _, msg := range request {
+			if len(msg.Files) != 0 {
+				t.Fatal("PDF must not be sent to Lawyer")
+			}
+		}
 	}
 }
 
@@ -108,7 +161,7 @@ func TestExtractAnchorFromDocument_RejectsUnverifiedSubmit(t *testing.T) {
 		},
 	}
 
-	result, err := extractAnchorFromDocument(context.Background(), room, "故事文档正文")
+	result, err := extractAnchorFromDocument(context.Background(), room, StoryOutput{Document: "故事文档正文"})
 	if err != nil {
 		t.Fatalf("extractAnchorFromDocument failed: %v", err)
 	}
@@ -141,7 +194,7 @@ func TestExtractAnchorFromDocument_Failure(t *testing.T) {
 		},
 	}
 
-	if _, err := extractAnchorFromDocument(context.Background(), room, "故事文档正文"); err == nil {
+	if _, err := extractAnchorFromDocument(context.Background(), room, StoryOutput{Document: "故事文档正文"}); err == nil {
 		t.Fatal("architect 始终未提交 submit_extraction 时应返回错误")
 	}
 }

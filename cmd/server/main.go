@@ -304,6 +304,7 @@ func main() {
 		admin.POST("/online-modules/download", handlers.OnlineModuleDownload)
 		admin.GET("/online-modules/:id", handlers.OnlineModuleGet)
 		admin.GET("/online-modules/:id/documents/:docId", handlers.OnlineModuleDocument)
+		admin.GET("/online-modules/:id/documents/:docId/pdf", handlers.OnlineModulePDF)
 		admin.GET("/online-modules/:id/compile-log", handlers.OnlineModuleCompileLog)
 		admin.POST("/online-modules/:id/archive", handlers.OnlineModuleUploadArchive)
 		admin.POST("/online-modules/:id/license-override", handlers.OnlineModuleLicenseOverride)

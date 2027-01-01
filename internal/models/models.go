@@ -939,6 +939,7 @@ type AgentConfig struct {
 	DisableTemperature    bool `gorm:"default:false" json:"disable_temperature"`
 	ResponsesFast         bool `gorm:"default:false" json:"responses_fast"`
 	ResponsesContinuation bool `gorm:"default:false" json:"responses_continuation"`
+	SupportsPDFInput      bool `gorm:"default:false" json:"supports_pdf_input"`
 	// ImageViaChat 为 true 时画图请求改走 /chat/completions 接口而非专用图片生成接口；
 	// 部分画图模型/中转网关只能通过 Chat 接口调用，图片数据在响应的 delta.images[].image_url.url
 	// 字段中以 data URL 形式返回（仅 Painter 角色使用）。

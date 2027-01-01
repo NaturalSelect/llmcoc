@@ -38,10 +38,11 @@ func extractAnchorSystemPrompt() string {
 // extractAnchorFromDocument 让LLM阅读管理员上传的已完成故事文档，识别并通过规则书校验
 // mythos_anchor。返回值中的 Document 字段恒为空，调用方必须继续使用原始上传文本，防止模型
 // 改写故事正文。
-func extractAnchorFromDocument(ctx context.Context, room *scripterRoom, document string) (StoryOutput, error) {
+func extractAnchorFromDocument(ctx context.Context, room *scripterRoom, story StoryOutput) (StoryOutput, error) {
+	content := fmt.Sprintf("<story_document>\n%s\n</story_document>\n\n请阅读以上故事文档，识别核心神话元素，用ask_lawyer核验并用confirm_anchor登记，然后提交submit_extraction。", story.documentPrompt())
 	msgs := []llm.ChatMessage{
 		{Role: "system", Content: room.architect.systemPrompt(extractAnchorSystemPrompt())},
-		{Role: "user", Content: fmt.Sprintf("<story_document>\n%s\n</story_document>\n\n请阅读以上故事文档，识别核心神话元素，用ask_lawyer核验并用confirm_anchor登记，然后提交submit_extraction。", document)},
+		story.documentMessage(content),
 	}
 
 	tools := []scripterTool{

@@ -111,6 +111,7 @@ export interface OnlineModuleDocument {
   kind: string
   runes: number
   candidate: boolean
+  direct_pdf?: boolean
   // 正文来自 OCR（PDF 本地抽取为空或乱码时的兜底识别）
   ocr: boolean
   // 正文疑似乱码且没能修复，不可编译

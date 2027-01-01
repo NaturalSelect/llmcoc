@@ -1062,7 +1062,7 @@ func TestFantasyProvider_OpenAICompatEndToEnd_Success(t *testing.T) {
 	}
 }
 
-func TestFantasyProviderSendsImageAfterToolResults(t *testing.T) {
+func TestFantasyProviderSendsAttachmentsAfterToolResults(t *testing.T) {
 	for _, test := range []struct {
 		name  string
 		kind  providerKind
@@ -1094,12 +1094,16 @@ func TestFantasyProviderSendsImageAfterToolResults(t *testing.T) {
 				t.Fatal(err)
 			}
 			imageBytes := []byte("image fixture")
+			pdfBytes := []byte("%PDF-1.7 fixture")
 			messages := []ChatMessage{
 				{Role: "user", Content: "question"},
 				{Role: "assistant", ToolCalls: []ToolCall{{ID: "call_1", Name: "read_image", Arguments: `{}`}, {ID: "call_2", Name: "read_lines", Arguments: `{}`}}},
 				{Role: "tool", ToolCallID: "call_1", Content: "first tool result"},
 				{Role: "tool", ToolCallID: "call_2", Content: "second tool result"},
-				{Role: "user", Content: "figure citation", Images: []ImageInput{{MediaType: "image/png", Data: imageBytes}}},
+				{Role: "user", Content: "figure citation", Files: []FileInput{
+					{MediaType: "image/png", Data: imageBytes},
+					{MediaType: "application/pdf", Filename: "scenario.pdf", Data: pdfBytes},
+				}},
 			}
 			result, err := provider.ChatWithTools(context.Background(), "", messages, nil)
 			if err != nil || result.Content != "ok" || captured.count != 1 {
@@ -1124,13 +1128,13 @@ func TestFantasyProviderSendsImageAfterToolResults(t *testing.T) {
 				t.Fatalf("no final user message: %s", captured.body)
 			}
 			var parts []map[string]any
-			if err := json.Unmarshal(wireMessages[len(wireMessages)-1].Content, &parts); err != nil || len(parts) < 2 {
-				t.Fatalf("missing image parts: %v; %s", err, captured.body)
+			if err := json.Unmarshal(wireMessages[len(wireMessages)-1].Content, &parts); err != nil || len(parts) < 3 {
+				t.Fatalf("missing attachment parts: %v; %s", err, captured.body)
 			}
-			if parts[len(parts)-2]["text"] != "figure citation" {
-				t.Fatalf("missing image citation: %v", parts[len(parts)-2])
+			if parts[len(parts)-3]["text"] != "figure citation" {
+				t.Fatalf("missing image citation: %v", parts[len(parts)-3])
 			}
-			part := parts[len(parts)-1]
+			part := parts[len(parts)-2]
 			encoded := base64.StdEncoding.EncodeToString(imageBytes)
 			dataURL := "data:image/png;base64," + encoded
 			var wantType string
@@ -1148,6 +1152,23 @@ func TestFantasyProviderSendsImageAfterToolResults(t *testing.T) {
 			}
 			if part["type"] != wantType || media != wantMedia {
 				t.Fatalf("incorrect image part: %v", part)
+			}
+			pdf := parts[len(parts)-1]
+			encodedPDF := base64.StdEncoding.EncodeToString(pdfBytes)
+			pdfDataURL := "data:application/pdf;base64," + encodedPDF
+			switch test.kind {
+			case kindOpenAICompat:
+				if pdf["type"] != "file" || jsonPath(pdf, "file.file_data") != pdfDataURL || jsonPath(pdf, "file.filename") != "scenario.pdf" {
+					t.Fatalf("incorrect Chat Completions PDF part: %v", pdf)
+				}
+			case kindResponses:
+				if pdf["type"] != "input_file" || pdf["file_data"] != pdfDataURL || pdf["filename"] != "scenario.pdf" {
+					t.Fatalf("incorrect Responses PDF part: %v", pdf)
+				}
+			case kindAnthropic:
+				if pdf["type"] != "document" || jsonPath(pdf, "source.type") != "base64" || jsonPath(pdf, "source.media_type") != "application/pdf" || jsonPath(pdf, "source.data") != encodedPDF {
+					t.Fatalf("incorrect Anthropic PDF part: %v", pdf)
+				}
 			}
 			body := string(captured.body)
 			first := strings.Index(body, "first tool result")

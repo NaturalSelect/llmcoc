@@ -72,6 +72,7 @@ type OnlineModuleDocument struct {
 	OCR         bool                `json:"ocr"`
 	Garbled     bool                `json:"garbled"`
 	Text        string              `gorm:"type:text" json:"-"`
+	PDF         []byte              `json:"-"`
 	LicenseHits JSONField[[]string] `gorm:"type:text" json:"license_hits"`
 	CreatedAt   time.Time           `json:"created_at"`
 }

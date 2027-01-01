@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
-import { ApiError, api, postForm, setUnauthorizedHandler } from './client'
+import { ApiError, api, getBlob, postForm, setUnauthorizedHandler } from './client'
 import { fetchAllPages } from './pagination'
 
 function respond(status: number, body: unknown, ok = status >= 200 && status < 300) {
@@ -75,6 +75,18 @@ describe('api', () => {
     const err = await api('GET', '/api/sessions').catch((e) => e)
     expect(handler).toHaveBeenCalledTimes(1)
     expect(err.status).toBe(401)
+  })
+})
+
+describe('getBlob', () => {
+  test('已登录的下载请求遇到 401 时沿用统一处理，并保留接口错误消息', async () => {
+    localStorage.setItem('coc_token', 'abc')
+    const handler = vi.fn()
+    setUnauthorizedHandler(handler)
+    vi.stubGlobal('fetch', vi.fn(async () => respond(401, { error: '登录已失效' })))
+
+    await expect(getBlob('/api/admin/document.pdf')).rejects.toMatchObject({ status: 401, message: '登录已失效' })
+    expect(handler).toHaveBeenCalledTimes(1)
   })
 })
 

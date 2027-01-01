@@ -63,6 +63,7 @@ type Document struct {
 	// Runes 是正文的 rune 数（不含截断说明）。
 	Runes int
 	Text  string
+	PDF   []byte
 	// Candidate 表示它像一篇完整的模组正文：原文件字节数 > 2000 且 Runes > 3000。
 	Candidate bool
 	// OCR 表示正文来自 OCR 服务：PDF 本地抽取为空或乱码，且 OCR 成功。
@@ -85,13 +86,16 @@ var (
 
 // Extract 按文件内容的魔数（而不是扩展名）判断类型并抽取正文，结果按 Runes 从多到少排序。不使用 OCR。
 func Extract(data []byte, filename string) ([]Document, error) {
-	return ExtractWithOCR(context.Background(), data, filename, nil)
+	return ExtractDocuments(context.Background(), data, filename, ExtractOptions{})
 }
 
-// ExtractWithOCR 在 Extract 的基础上，对本地抽取为空或乱码的 PDF 调用 ocr 重新识别；ocr 为 nil 时不识别。
-// OCR 失败不会让提取失败：保留本地结果，乱码的标记 Garbled，没有文字的照旧丢弃。
-func ExtractWithOCR(ctx context.Context, data []byte, filename string, ocr OCR) ([]Document, error) {
-	ex := &extractor{ctx: ctx, ocr: ocr}
+type ExtractOptions struct {
+	OCR              OCR
+	MaxDirectPDFSize int
+}
+
+func ExtractDocuments(ctx context.Context, data []byte, filename string, options ExtractOptions) ([]Document, error) {
+	ex := &extractor{ctx: ctx, ocr: options.OCR, maxDirectPDFSize: options.MaxDirectPDFSize}
 	switch {
 	case bytes.HasPrefix(data, magicZip):
 		zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
@@ -137,8 +141,9 @@ func kindByEntry(name string) string {
 }
 
 type extractor struct {
-	ctx context.Context
-	ocr OCR
+	ctx              context.Context
+	ocr              OCR
+	maxDirectPDFSize int
 	// total 是已经从压缩包里解出的字节数，包含 docx 内部的 document.xml。
 	total int64
 	// ocrCalls 是已经送去 OCR 的次数（含失败）。
@@ -272,6 +277,9 @@ func (ex *extractor) document(raw []byte, kind, name string) (Document, error) {
 	case "docx":
 		text, err = ex.docxText(raw)
 	case "pdf":
+		if len(raw) <= ex.maxDirectPDFSize && bytes.HasPrefix(raw, magicPDF) {
+			return Document{Path: name, Kind: kind, PDF: raw}, nil
+		}
 		text, err = pdfText(raw)
 		if err == nil && needsOCR(text) {
 			if better, ok := ex.ocrText(raw, name); ok {

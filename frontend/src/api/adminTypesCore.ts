@@ -73,6 +73,7 @@ export interface AgentConfigRow {
   disable_temperature: boolean
   responses_fast?: boolean
   responses_continuation?: boolean
+  supports_pdf_input?: boolean
   image_via_chat: boolean
   diffusion_mode: boolean
   context_window: number
@@ -95,6 +96,7 @@ export interface AgentFormState {
   disable_temperature: boolean
   responses_fast: boolean
   responses_continuation: boolean
+  supports_pdf_input: boolean
   image_via_chat: boolean
   diffusion_mode: boolean
   with_jailbreak: boolean

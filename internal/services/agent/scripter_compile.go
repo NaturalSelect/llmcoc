@@ -97,12 +97,16 @@ type compileSession struct {
 	rejects int
 }
 
+func selectCompiler(compiler, architect agentHandle) agentHandle {
+	if compiler.provider == nil {
+		return architect
+	}
+	return compiler
+}
+
 // startCompile 建立对话并跑到提交被接受。compiler 未配置或被禁用时回落到 architect。
 func startCompile(ctx context.Context, room *scripterRoom, story StoryOutput, constraints ScripterConstraints) (*compileSession, error) {
-	handle := room.compiler
-	if handle.provider == nil {
-		handle = room.architect
-	}
+	handle := selectCompiler(room.compiler, room.architect)
 	if handle.provider == nil {
 		return nil, fmt.Errorf("compiler/architect provider unavailable")
 	}
@@ -113,7 +117,7 @@ func startCompile(ctx context.Context, room *scripterRoom, story StoryOutput, co
 	}
 	s.conv = newScripterConversation(
 		llm.ChatMessage{Role: "system", Content: handle.systemPrompt(compilerSystemPrompt())},
-		llm.ChatMessage{Role: "user", Content: compileUserMessage(story, s.draft)},
+		compileUserMessage(story, s.draft),
 	)
 	if err := s.run(ctx, "compile", compileMaxRounds); err != nil {
 		return nil, err
@@ -124,14 +128,14 @@ func startCompile(ctx context.Context, room *scripterRoom, story StoryOutput, co
 	return s, nil
 }
 
-func compileUserMessage(story StoryOutput, d *compileDraft) string {
+func compileUserMessage(story StoryOutput, d *compileDraft) llm.ChatMessage {
 	var sb strings.Builder
-	fmt.Fprintf(&sb, "<story_document>%s</story_document>\n<mythos_anchor>%s</mythos_anchor>\n", story.Document, story.MythosAnchor)
+	fmt.Fprintf(&sb, "<story_document>%s</story_document>\n<mythos_anchor>%s</mythos_anchor>\n", story.documentPrompt(), story.MythosAnchor)
 	if len(d.fixedToneTags) > 0 {
 		fmt.Fprintf(&sb, "<fixed_tone_tags>%s</fixed_tone_tags>\n", strings.Join(d.fixedToneTags, ", "))
 	}
 	sb.WriteString("请通读以上故事文档，用工具把它逐块编译进草稿，最后单独一轮调用 submit_draft 提交。")
-	return sb.String()
+	return story.documentMessage(sb.String())
 }
 
 // fix 把逻辑审查发现的问题追加到同一条对话，让 compiler 用同一套工具改草稿并重新提交。

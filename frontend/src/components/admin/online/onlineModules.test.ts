@@ -118,6 +118,15 @@ describe('defaultDocument', () => {
     expect(defaultDocument(docs)?.id).toBe(2)
   })
 
+  test('原始 PDF 排在候选正文之后、非候选正文之前，不看 PDF 的候选标记和字数', () => {
+    const other = doc({ id: 1, runes: 9000, candidate: false })
+    const pdf = doc({ id: 2, runes: 0, direct_pdf: true, candidate: false })
+    const secondPdf = doc({ id: 3, runes: 1000, direct_pdf: true, candidate: true })
+    const candidate = doc({ id: 4, runes: 100 })
+    expect(defaultDocument([other, pdf, secondPdf, candidate])).toBe(candidate)
+    expect(defaultDocument([other, pdf, secondPdf])).toBe(pdf)
+  })
+
   test('字数相同取靠前的；空数组返回 null', () => {
     expect(defaultDocument([doc({ id: 1, runes: 5 }), doc({ id: 2, runes: 5 })])?.id).toBe(1)
     expect(defaultDocument([])).toBeNull()
@@ -155,6 +164,12 @@ describe('compileBlockReason', () => {
     )
   })
 
+  test('原始 PDF 不受文字提取结果和正文大小限制，但仍遵守已有的版权命中门槛', () => {
+    const pdf = doc({ direct_pdf: true, garbled: true, runes: MAX_COMPILE_BYTES + 1 })
+    expect(compileBlockReason(ok, pdf, MAX_COMPILE_BYTES + 1)).toBeNull()
+    expect(compileBlockReason(ok, { ...pdf, license_hits: ['禁止投喂AI'] })).toBe('所选文档命中版权筛查，需先放行')
+  })
+
   test('OCR 识别出的文档不受影响', () => {
     expect(compileBlockReason(ok, doc({ ocr: true }))).toBeNull()
   })
@@ -183,6 +198,7 @@ describe('bytesAmbiguous', () => {
     expect(bytesAmbiguous({ runes: 1000 })).toBe(false)
     expect(bytesAmbiguous({ runes: Math.floor(MAX_COMPILE_BYTES / 3) })).toBe(false)
     expect(bytesAmbiguous({ runes: Math.floor(MAX_COMPILE_BYTES / 3) + 1 })).toBe(true)
+    expect(bytesAmbiguous({ runes: Math.floor(MAX_COMPILE_BYTES / 3) + 1, direct_pdf: true })).toBe(false)
     expect(bytesAmbiguous({ runes: MAX_COMPILE_BYTES })).toBe(true)
     expect(bytesAmbiguous({ runes: MAX_COMPILE_BYTES + 1 })).toBe(false)
   })

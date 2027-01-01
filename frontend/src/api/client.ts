@@ -35,16 +35,25 @@ export async function api<T = any>(method: HttpMethod, path: string, body?: unkn
   }
   if (body !== undefined && method !== 'GET') init.body = JSON.stringify(body)
   const resp = await fetch(path, init)
+  if (!resp.ok) await throwApiError(resp, path, hadToken)
+  return (await resp.json().catch(() => ({}))) as T
+}
+
+async function throwApiError(resp: Response, path: string, hadToken: boolean): Promise<never> {
   const data = await resp.json().catch(() => ({}))
-  if (!resp.ok) {
-    if (resp.status === 401 && hadToken && !path.startsWith('/api/auth/login') && !path.startsWith('/api/auth/register')) {
-      unauthorizedHandler?.()
-    }
-    const details = Array.isArray(data?.details) ? (data.details as string[]) : undefined
-    const suffix = details ? '：' + details.join('；') : ''
-    throw new ApiError((data?.error || `HTTP ${resp.status}`) + suffix, resp.status, details)
+  if (resp.status === 401 && hadToken && !path.startsWith('/api/auth/login') && !path.startsWith('/api/auth/register')) {
+    unauthorizedHandler?.()
   }
-  return data as T
+  const details = Array.isArray(data?.details) ? (data.details as string[]) : undefined
+  const suffix = details ? '：' + details.join('；') : ''
+  throw new ApiError((data?.error || `HTTP ${resp.status}`) + suffix, resp.status, details)
+}
+
+export async function getBlob(path: string): Promise<Blob> {
+  const headers = authHeader()
+  const resp = await fetch(path, { method: 'GET', headers })
+  if (!resp.ok) await throwApiError(resp, path, !!headers.Authorization)
+  return resp.blob()
 }
 
 // NOTE: /chat 只读表单字段 content，不收 JSON，所以不能用 api()；这里不因 HTTP 状态码抛错，由调用方按状态码分支，只有网络层失败才会抛出

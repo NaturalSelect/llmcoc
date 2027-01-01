@@ -16,6 +16,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/llmcoc/server/internal/models"
+	"github.com/llmcoc/server/internal/services/agent"
 	"github.com/llmcoc/server/internal/services/onlinemod"
 )
 
@@ -94,6 +95,7 @@ func initOnlineTest(t *testing.T, src *fakeOnlineSource) *gin.Engine {
 	g.POST("/online-modules/download", OnlineModuleDownload)
 	g.GET("/online-modules/:id", OnlineModuleGet)
 	g.GET("/online-modules/:id/documents/:docId", OnlineModuleDocument)
+	g.GET("/online-modules/:id/documents/:docId/pdf", OnlineModulePDF)
 	g.GET("/online-modules/:id/compile-log", OnlineModuleCompileLog)
 	g.POST("/online-modules/:id/archive", OnlineModuleUploadArchive)
 	g.POST("/online-modules/:id/license-override", OnlineModuleLicenseOverride)
@@ -772,6 +774,82 @@ func TestOnlineModuleUploadArchive_OCRFillsScannedPDF(t *testing.T) {
 	}
 	if len(ocr.calls) != 1 || ocr.calls[0] != "scan.pdf" {
 		t.Fatalf("OCR calls = %v", ocr.calls)
+	}
+}
+
+func TestOnlineModulePDF_SkipsOCRAndRequiresReview(t *testing.T) {
+	r := initOnlineTest(t, &fakeOnlineSource{})
+	ocr := &fakeOnlineOCR{text: onlineStory("")}
+	useOnlineOCR(t, ocr)
+	provider := models.LLMProviderConfig{Name: "PDF provider", Provider: "openai-responses", APIKey: "test-key"}
+	if err := models.DB.Create(&provider).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, role := range []models.AgentRole{models.AgentRoleArchitect, models.AgentRoleCompiler, models.AgentRoleLawyer} {
+		cfg := models.AgentConfig{Role: role, ProviderConfigID: &provider.ID, ModelName: "test-model", SupportsPDFInput: true}
+		if err := models.DB.Create(&cfg).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	m := seedOnlineModule(t, models.OnlineModuleStatusFailed, nil)
+	pdf := emptyTextPDF()
+	moduleURL := fmt.Sprintf("/admin/online-modules/%d", m.ID)
+	if w := serveOnline(r, onlineUpload(t, moduleURL+"/archive", "scan.pdf", pdf)); w.Code != http.StatusAccepted {
+		t.Fatalf("upload status = %d: %s", w.Code, w.Body.String())
+	}
+	waitOnlineTasks(t)
+	if len(ocr.calls) != 0 {
+		t.Fatalf("direct PDF must not invoke OCR: %v", ocr.calls)
+	}
+	detail := serveOnline(r, jsonReq("GET", moduleURL, nil))
+	var result onlineModuleDetail
+	if err := json.Unmarshal(detail.Body.Bytes(), &result); err != nil || len(result.Documents) != 1 || !result.Documents[0].DirectPDF {
+		t.Fatalf("document detail = %s (decode err = %v)", detail.Body.String(), err)
+	}
+	doc := result.Documents[0]
+	if doc.Preview != "" || doc.Runes != 0 || len(doc.PDF) != 0 {
+		t.Fatalf("detail contains extracted text or raw bytes: %+v", doc)
+	}
+	docURL := fmt.Sprintf("%s/documents/%d/pdf", moduleURL, doc.ID)
+	download := serveOnline(r, jsonReq("GET", docURL, nil))
+	if download.Code != http.StatusOK || download.Header().Get("Content-Type") != "application/pdf" || !bytes.Equal(download.Body.Bytes(), pdf) {
+		t.Fatalf("original not returned: status=%d type=%s", download.Code, download.Header().Get("Content-Type"))
+	}
+	other := seedOnlineModule(t, models.OnlineModuleStatusExtracted, func(m *models.OnlineModule) { m.SourceKey = "other-source" })
+	otherURL := fmt.Sprintf("/admin/online-modules/%d/documents/%d/pdf", other.ID, doc.ID)
+	if w := serveOnline(r, jsonReq("GET", otherURL, nil)); w.Code != http.StatusNotFound {
+		t.Fatalf("unrelated module PDF status = %d, want 404", w.Code)
+	}
+	if w := startCompile(r, m.ID, doc.ID, ""); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "版权") {
+		t.Fatalf("unreviewed PDF status = %d: %s", w.Code, w.Body.String())
+	}
+
+	requests := make(chan agent.CompileStoryRequest, 1)
+	stubCompilePipeline(t, func(_ context.Context, req agent.CompileStoryRequest, _ agent.ScripterProgressFunc) (agent.ScenarioCreationOutput, error) {
+		requests <- req
+		return compileOutput(req.Name), nil
+	})
+	w := serveOnline(r, jsonReq("POST", moduleURL+"/compile", map[string]any{"document_id": doc.ID, "confirm_pdf_review": true}))
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("reviewed PDF status = %d: %s", w.Code, w.Body.String())
+	}
+	waitOnlineTasks(t)
+	select {
+	case req := <-requests:
+		if req.StoryDocument != "" || !bytes.Equal(req.PDF, pdf) || req.PDFName != "scan.pdf" {
+			t.Fatalf("unexpected compile input: text=%q filename=%q", req.StoryDocument, req.PDFName)
+		}
+	default:
+		t.Fatal("compile did not reach the pipeline")
+	}
+	if err := models.DB.Model(&models.AgentConfig{}).Where("role IN ?", []models.AgentRole{models.AgentRoleArchitect, models.AgentRoleCompiler}).Update("supports_pdf_input", false).Error; err != nil {
+		t.Fatal(err)
+	}
+	w = serveOnline(r, jsonReq("POST", moduleURL+"/compile", map[string]any{
+		"document_id": doc.ID, "name": "重试", "confirm_pdf_review": true,
+	}))
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "无法接收此 PDF") {
+		t.Fatalf("unsupported PDF status = %d: %s", w.Code, w.Body.String())
 	}
 }
 

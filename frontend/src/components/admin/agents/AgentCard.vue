@@ -154,6 +154,16 @@ const pinging = () => pingingKey.value === pingLoadingKey(form)
         <input v-model="form.with_jailbreak" type="checkbox" class="mt-1 accent-accent" />
         <span>启用越狱提示词（在该 Agent 提示词外包裹破限内容，降低模型因审查拒绝创作黑暗/成人向剧情的概率）</span>
       </label>
+      <label v-if="form.role === 'compiler' || form.role === 'architect'" class="flex cursor-pointer items-start gap-2">
+        <input v-model="form.supports_pdf_input" name="supports_pdf_input" type="checkbox" class="mt-1 accent-accent" />
+        <span>
+          <span class="block text-fg">支持直接读取 PDF</span>
+          <span class="block text-xs text-fg-subtle">
+            仅在所选模型及网关确实支持 PDF 输入时勾选。编译线上模组时，管理员明确确认后，整份原始 PDF 会发送给配置的提供商。
+            所有读取 PDF 的 Agent 都必须支持 PDF 输入；Architect 负责上传分析，也在 Compiler 不可用时接手编译。
+          </span>
+        </span>
+      </label>
       <label v-if="responses.fast" class="flex cursor-pointer items-start gap-2">
         <input v-model="form.responses_fast" name="responses_fast" type="checkbox" class="mt-1 accent-accent" />
         <span>

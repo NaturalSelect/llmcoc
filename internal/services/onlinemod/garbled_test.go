@@ -1,6 +1,7 @@
 package onlinemod
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"strings"
@@ -91,7 +92,7 @@ func healthyPDF() []byte {
 
 func TestExtractWithOCRReplacesGarbledPDF(t *testing.T) {
 	ocr := &fakeOCR{text: "# 模组\n\n" + strings.Repeat("调查员抵达庄园。", 40)}
-	docs, err := ExtractWithOCR(context.Background(), garbledPDF(), "dir/鬼屋.pdf", ocr)
+	docs, err := ExtractDocuments(context.Background(), garbledPDF(), "dir/鬼屋.pdf", ExtractOptions{OCR: ocr})
 	if err != nil || len(docs) != 1 {
 		t.Fatalf("docs=%d err=%v", len(docs), err)
 	}
@@ -107,9 +108,45 @@ func TestExtractWithOCRReplacesGarbledPDF(t *testing.T) {
 	}
 }
 
+func TestExtractDocumentsKeepsPDFWithoutExtraction(t *testing.T) {
+	pdf := garbledPDF()
+	archive := buildZip(t, zipEnt{name: "scan.pdf", body: pdf}, zipEnt{name: "notes.md", body: []byte("# Notes")})
+	for _, source := range []struct {
+		name string
+		data []byte
+	}{
+		{"scan.pdf", pdf},
+		{"module.zip", archive},
+	} {
+		t.Run(source.name, func(t *testing.T) {
+			ocr := &fakeOCR{text: strings.Repeat("调查员抵达庄园。", 40)}
+			docs, err := ExtractDocuments(context.Background(), source.data, source.name, ExtractOptions{OCR: ocr, MaxDirectPDFSize: len(pdf)})
+			if err != nil || len(docs) == 0 {
+				t.Fatalf("docs=%d err=%v", len(docs), err)
+			}
+			doc := docs[len(docs)-1]
+			if !bytes.Equal(doc.PDF, pdf) || doc.Text != "" || doc.OCR || len(ocr.calls) != 0 {
+				t.Fatalf("PDF not preserved unextracted: path=%s text=%q ocr=%v", doc.Path, doc.Text, ocr.calls)
+			}
+			if source.name == "module.zip" && (len(docs) != 2 || docs[0].Text != "# Notes") {
+				t.Fatalf("archive text changed: %v", docs[0].Text)
+			}
+		})
+	}
+}
+
+func TestExtractDocumentsExtractsPDFAboveDirectLimit(t *testing.T) {
+	pdf := garbledPDF()
+	ocr := &fakeOCR{text: strings.Repeat("调查员抵达庄园。", 40)}
+	docs, err := ExtractDocuments(context.Background(), pdf, "scan.pdf", ExtractOptions{OCR: ocr, MaxDirectPDFSize: len(pdf) - 1})
+	if err != nil || len(docs) != 1 || len(docs[0].PDF) != 0 || !docs[0].OCR || len(ocr.calls) != 1 {
+		t.Fatalf("oversized direct input did not use text extraction: docs=%d OCR calls=%v err=%v", len(docs), ocr.calls, err)
+	}
+}
+
 func TestExtractWithOCRKeepsHealthyPDF(t *testing.T) {
 	ocr := &fakeOCR{text: "不该被用到"}
-	docs, err := ExtractWithOCR(context.Background(), healthyPDF(), "m.pdf", ocr)
+	docs, err := ExtractDocuments(context.Background(), healthyPDF(), "m.pdf", ExtractOptions{OCR: ocr})
 	if err != nil || len(docs) != 1 {
 		t.Fatalf("docs=%d err=%v", len(docs), err)
 	}
@@ -126,7 +163,7 @@ func TestExtractWithOCRFailureKeepsLocalTextAndMarksGarbled(t *testing.T) {
 	}
 	for name, ocr := range cases {
 		t.Run(name, func(t *testing.T) {
-			docs, err := ExtractWithOCR(context.Background(), garbledPDF(), "m.pdf", ocr)
+			docs, err := ExtractDocuments(context.Background(), garbledPDF(), "m.pdf", ExtractOptions{OCR: ocr})
 			if err != nil || len(docs) != 1 {
 				t.Fatalf("docs=%d err=%v", len(docs), err)
 			}
@@ -172,7 +209,7 @@ func TestExtractWithOCRLimitsCallsPerArchive(t *testing.T) {
 		ents = append(ents, zipEnt{name: strings.Repeat("a", i+1) + ".pdf", body: garbledPDF()})
 	}
 	ocr := &fakeOCR{err: errors.New("boom")}
-	docs, err := ExtractWithOCR(context.Background(), buildZip(t, ents...), "x.zip", ocr)
+	docs, err := ExtractDocuments(context.Background(), buildZip(t, ents...), "x.zip", ExtractOptions{OCR: ocr})
 	if err != nil || len(docs) != len(ents) {
 		t.Fatalf("docs=%d err=%v", len(docs), err)
 	}
@@ -190,7 +227,7 @@ func TestExtractWithOCRSkipsWhenContextCanceled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	ocr := &fakeOCR{text: strings.Repeat("调查员抵达庄园。", 40)}
-	docs, err := ExtractWithOCR(ctx, garbledPDF(), "m.pdf", ocr)
+	docs, err := ExtractDocuments(ctx, garbledPDF(), "m.pdf", ExtractOptions{OCR: ocr})
 	if err != nil || len(docs) != 1 {
 		t.Fatalf("docs=%d err=%v", len(docs), err)
 	}
@@ -201,7 +238,7 @@ func TestExtractWithOCRSkipsWhenContextCanceled(t *testing.T) {
 
 func TestExtractWithOCRDoesNotTouchNonPDF(t *testing.T) {
 	ocr := &fakeOCR{text: "不该被用到"}
-	docs, err := ExtractWithOCR(context.Background(), []byte(strings.Repeat("\ufffd", 300)), "a.txt", ocr)
+	docs, err := ExtractDocuments(context.Background(), []byte(strings.Repeat("\ufffd", 300)), "a.txt", ExtractOptions{OCR: ocr})
 	if err != nil || len(docs) != 1 {
 		t.Fatalf("docs=%d err=%v", len(docs), err)
 	}

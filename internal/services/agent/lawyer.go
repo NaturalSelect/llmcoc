@@ -532,7 +532,7 @@ func runLawyer(ctx context.Context, h agentHandle, situation string) []LawyerRes
 			searchedRulebook = true
 			caption := fmt.Sprintf("【图版 %s:%d】%s", args.Path, args.Line, figure.Caption)
 			pendingImages = append(pendingImages, llm.ChatMessage{
-				Role: "user", Content: caption, Images: []llm.ImageInput{{MediaType: figure.MediaType, Data: figure.Data}},
+				Role: "user", Content: caption, Files: []llm.FileInput{{MediaType: figure.MediaType, Data: figure.Data}},
 			})
 			return toolOutcome{result: caption + "\n图片随本轮工具回执之后的附图消息提供。"}
 
