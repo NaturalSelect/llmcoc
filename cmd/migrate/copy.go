@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -16,33 +17,52 @@ import (
 
 func quote(name string) string { return pgx.Identifier{name}.Sanitize() }
 
+func scanPointers(values []any) []any {
+	ptrs := make([]any, len(values))
+	for i := range values {
+		ptrs[i] = &values[i]
+	}
+	return ptrs
+}
+
 func (t sourceTable) copyTo(src, dst *gorm.DB) error {
-	pk := t.PrioritizedPrimaryField
 	columns := t.DBNames
-	keyIndex := slices.Index(columns, pk.DBName)
-	var read, write []string
-	for _, name := range columns {
+	var read, write, keyColumns []string
+	var keyIndexes []int
+	for i, name := range columns {
+		field := t.FieldsByDBName[name]
+		if field.PrimaryKey {
+			keyColumns = append(keyColumns, quote(name))
+			keyIndexes = append(keyIndexes, i)
+		}
 		col := "s." + quote(name)
 		// NOTE: SQLite 驱动会把非法时间静默转为零时间，布尔值也可能丢失原值。
-		switch t.FieldsByDBName[name].GORMDataType {
+		switch field.GORMDataType {
 		case schema.Time, schema.Bool:
 			col = "CAST(" + col + " AS TEXT)"
 		}
 		read = append(read, col)
 		write = append(write, quote(name))
 	}
-	rows, err := src.Raw("SELECT " + strings.Join(read, ",") + " FROM " + quote(t.Table) + " s ORDER BY s." + quote(pk.DBName)).Rows()
+	if len(keyColumns) == 0 {
+		return errors.New("缺少主键，无法核验导入结果")
+	}
+	order := "s." + strings.Join(keyColumns, ",s.")
+	rows, err := src.Raw("SELECT " + strings.Join(read, ",") + " FROM " + quote(t.Table) + " s ORDER BY " + order).Rows()
 	if err != nil {
 		return errors.New("读取源列失败")
 	}
 	defer rows.Close()
 	insert := "INSERT INTO " + quote(t.Table) + " (" + strings.Join(write, ",") + ") VALUES "
 	values := "(" + strings.Repeat("?,", len(columns)-1) + "?)"
+	returning := " RETURNING " + strings.Join(keyColumns, ",")
 	var count int64
 	var params []any
 	var batchBytes int
 	flush := func() error {
-		if err := t.insertBatch(dst, insert, values, params, keyIndex); err != nil {
+		rowCount := len(params) / len(columns)
+		query := insert + strings.Repeat(values+",", rowCount-1) + values + returning
+		if err := t.insertBatch(dst, query, params, keyIndexes); err != nil {
 			return fmt.Errorf("截至第 %d 行的批次: %w", count, err)
 		}
 		params = nil
@@ -50,10 +70,7 @@ func (t sourceTable) copyTo(src, dst *gorm.DB) error {
 		return nil
 	}
 	row := make([]any, len(columns))
-	ptrs := make([]any, len(columns))
-	for i := range row {
-		ptrs[i] = &row[i]
-	}
+	ptrs := scanPointers(row)
 	for rows.Next() {
 		if err := rows.Scan(ptrs...); err != nil {
 			return fmt.Errorf("第 %d 行读取失败", count+1)
@@ -63,13 +80,16 @@ func (t sourceTable) copyTo(src, dst *gorm.DB) error {
 			if err != nil {
 				return fmt.Errorf("第 %d 行 %s: %w", count+1, name, err)
 			}
-			if text, ok := v.(string); ok {
-				batchBytes += len(text)
+			switch data := v.(type) {
+			case string:
+				batchBytes += len(data)
+			case []byte:
+				batchBytes += len(data)
 			}
 			params = append(params, v)
 		}
 		count++
-		// NOTE: 单条转录或模组可能有数 MB，按行数和文本体积共同限制每批内存。
+		// NOTE: 单条转录或模组原件可能有数 MB，按行数和数据体积共同限制每批内存。
 		if len(params) >= 100*len(columns) || batchBytes >= 4<<20 {
 			if err := flush(); err != nil {
 				return err
@@ -91,30 +111,46 @@ func (t sourceTable) copyTo(src, dst *gorm.DB) error {
 	if count != t.count || copied != t.count {
 		return fmt.Errorf("行数不符，原库 %d，副本 %d，目标 %d", t.count, count, copied)
 	}
-	if pk.AutoIncrement {
-		return t.restartSequence(dst, pk.DBName)
+	for _, pk := range t.PrimaryFields {
+		if !pk.AutoIncrement {
+			continue
+		}
+		if err := t.restartSequence(dst, pk.DBName); err != nil {
+			return err
+		}
 	}
 	return nil
 }
 
-// NOTE: 不走结构体的默认值、关联或钩子，逐批用 RETURNING 核对实际写入的主键集合。
-func (t sourceTable) insertBatch(db *gorm.DB, insert, values string, params []any, keyIndex int) error {
-	keys := make(map[any]bool)
-	for i := keyIndex; i < len(params); i += len(t.DBNames) {
-		keys[params[i]] = true
+// NOTE: RETURNING 不保证行序，按完整主键核对。用 JSON 数组保留路径等文本里的分隔符。
+func (t sourceTable) insertBatch(db *gorm.DB, query string, params []any, keyIndexes []int) error {
+	keys := make(map[string]bool)
+	key := make([]any, len(keyIndexes))
+	for row := range slices.Chunk(params, len(t.DBNames)) {
+		for i, index := range keyIndexes {
+			key[i] = row[index]
+		}
+		encoded, err := json.Marshal(key)
+		if err != nil {
+			return errors.New("源主键编码失败")
+		}
+		keys[string(encoded)] = true
 	}
-	query := insert + strings.Repeat(values+",", len(keys)-1) + values + " RETURNING " + quote(t.PrioritizedPrimaryField.DBName)
 	rows, err := db.Raw(query, params...).Rows()
 	if err != nil {
 		return writeError(err)
 	}
 	defer rows.Close()
+	ptrs := scanPointers(key)
 	for rows.Next() {
-		var key any
-		if err := rows.Scan(&key); err != nil || !keys[key] {
+		if err := rows.Scan(ptrs...); err != nil {
+			return errors.New("读取目标主键失败")
+		}
+		encoded, err := json.Marshal(key)
+		if err != nil || !keys[string(encoded)] {
 			return errors.New("目标主键不匹配")
 		}
-		delete(keys, key)
+		delete(keys, string(encoded))
 	}
 	if err := rows.Err(); err != nil {
 		return writeError(err)
@@ -148,7 +184,7 @@ func convertValue(value any, kind schema.DataType) (any, error) {
 	if value == nil {
 		return nil, nil
 	}
-	if b, ok := value.([]byte); ok {
+	if b, ok := value.([]byte); ok && kind != schema.Bytes {
 		value = string(b)
 	}
 	switch kind {

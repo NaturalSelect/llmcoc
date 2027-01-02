@@ -1,7 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"crypto/sha256"
+	"image"
+	"image/png"
 	"os"
 	"path/filepath"
 	"strings"
@@ -138,6 +141,47 @@ func TestPostgresImport(t *testing.T) {
 	rec, _, err = models.LoadTranscript(10, "director")
 	if err != nil || len(rec.Data.Data.Turns) != 2 {
 		t.Fatalf("new turns overwritten: %v", err)
+	}
+}
+
+func TestPostgresImportScenarioSourceFiles(t *testing.T) {
+	target := pgtest.Open(t)
+	path, old := legacyDB(t)
+	var picture bytes.Buffer
+	if err := png.Encode(&picture, image.NewRGBA(image.Rect(0, 0, 2, 2))); err != nil {
+		t.Fatal(err)
+	}
+	const primary = "正文.md"
+	const illustration = "插图/地图,一层.png"
+	editions := []models.Scenario{{Name: "旧港", SourceBacked: true}, {Name: "新港", SourceBacked: true}}
+	for i := range editions {
+		scenario := &editions[i]
+		if err := old.Create(scenario).Error; err != nil {
+			t.Fatal(err)
+		}
+		header := models.ScenarioSource{ScenarioID: scenario.ID, PrimaryPath: primary}
+		files := []models.ScenarioSourceFile{
+			{Path: primary, Kind: "md", OriginalBytes: []byte(scenario.Name), Text: scenario.Name},
+			{Path: illustration, Kind: "png", Origin: primary, OriginalBytes: picture.Bytes()},
+		}
+		if err := old.Transaction(func(tx *gorm.DB) error { return models.StoreScenarioSource(tx, header, files) }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := migrate(path, target); err != nil {
+		t.Fatal(err)
+	}
+	for _, scenario := range editions {
+		source, err := models.OpenScenarioSource(target, scenario.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if text, err := source.Text(primary); err != nil || text != scenario.Name {
+			t.Fatalf("模组 %d 的同名正文丢失或串版：%v", scenario.ID, err)
+		}
+		if data, err := source.Image(illustration); err != nil || !bytes.Equal(data, picture.Bytes()) {
+			t.Fatalf("模组 %d 的图片原件丢失或被改写：%v", scenario.ID, err)
+		}
 	}
 }
 
