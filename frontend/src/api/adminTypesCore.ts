@@ -184,6 +184,7 @@ export interface SessionContext {
 export interface KpDebugSnapshot {
   kp_hint: string
   kp_continuity: {
+    day_plan?: { date: string; text: string }
     plan?: string
     adventure?: string
     shift?: string

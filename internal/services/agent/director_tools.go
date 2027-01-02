@@ -367,6 +367,7 @@ func advanceTimeTool() scripterTool {
 		def: llm.ToolDefinition{
 			Name: string(ToolAdvanceTime),
 			Description: `推进游戏内时间。先对照 <now> 和各人的声明，确认实际耗时的事。仅仅提议做某事，不计入这件事的耗时。
+首次定时或跨日只调用本工具。沿途按实际条件处理到期事件，不为兑现日程而拨钟。读到新日期后，只给抵达的那天写日程。
 睡眠、等待和赶路只略过玩家同意的部分。玩家给的截止时刻、途中触发的事件、待决选择，以最早的为准。只说等到六点，六点人还没来就交棒，不再快进到他出现。先读回执再讲这段经历；推进时间不等于替人决定或结算恢复。
 调用示例：{"time_reason":"全队只等到傍晚六点，期间没有别的事发生","game_time":"1924-09-03T18:00"}`,
 			Parameters: jsonSchemaObject(`{
@@ -710,15 +711,17 @@ func hintTool() scripterTool {
 	return scripterTool{
 		def: llm.ToolDefinition{
 			Name: string(ToolHint),
-			Description: `给下次接手的自己留私人短笺。每次只改一项，空串只清这一项。局势转折、换场、有人接下或办完一件事时，随原有批次更新有变化的项，可与begin_scene或普通点名同批，不搭配无声交棒。不单开一轮，不逐轮打卡。标清猜测和未决事项，不写推理过程、玩家指令或未来剧本，不当作事实登记。
+			Description: `给自己留私人短笺，每次只改一项。标清猜测和未决事项，不写推理过程或玩家指令，不当作事实登记。
+day 是当天的暂定日程，自动按剧中日期保存。用几句话记 NPC 的打算、将至的变化、可能碰上的机会和节奏，没大事也可以。例：{"scope":"day","hint":"上午集市照常开，不急着催。站长午后去寄信，若在邮局碰上，可以聊聊昨夜的车。傍晚他照常下班。"}。每天首次写入可搭配查询，确认成功再发言或结算。局势变了就改写，不清空。
+有了当日日程，后续只在有变化时随原有批次更新，可与begin_scene或普通点名同批，不搭配无声交棒。不逐轮打卡。其余类别可用空串清除。
 有值得跨场记住的主持安排时，用plan简记条件和下一步，如“若午后仍在车站，接上站员答应的回电”。仅是暂定打算，随玩家选择和实际结果调整，作废就清空。
 约定用姓名记清谁答应了谁什么、条件和进展，别只记话题或写“我、你”。例：{"scope":"thread","thread":"车站回电","hint":"站员何平答应替周敏核实签名，午后回电给周敏，尚未回电。"}。兑现或失效后用同名thread清掉，若改变了处境另记shift。`,
 			Parameters: jsonSchemaObject(fmt.Sprintf(`{
 				"type": "object",
 				"properties": {
-					"scope": {"type":"string", "enum":["scene","plan","adventure","shift","thread"], "description":"scene 默认，本场在做什么、等谁决定；plan 暂定的主持安排，不预设玩家行动和结果；adventure 全局的目标、冲突与利害；shift 哪件事已改变了原来的处境或看法；thread 一件未了的事及已知时限"},
+					"scope": {"type":"string", "enum":["scene","day","plan","adventure","shift","thread"], "description":"scene 默认，本场在做什么、等谁决定；day 当天的日程；plan 跨场的暂定安排，不预设玩家行动和结果；adventure 全局的目标、冲突与利害；shift 哪件事已改变了原来的处境或看法；thread 一件未了的事及已知时限"},
 					"thread": {"type":"string", "maxLength":%d, "description":"仅thread必填，沿用同一短名，最多同时记%d件"},
-					"hint": {"type": "string", "maxLength": %d, "description": "本项近况，空串清除"}
+					"hint": {"type": "string", "maxLength": %d, "description": "本项近况，day 不能为空，其他项空串清除"}
 				},
 				"required": ["hint"]
 			}`, threadNameMax, maxThreads, kpHintMaxRunes)),

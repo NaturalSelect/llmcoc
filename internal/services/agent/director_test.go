@@ -167,6 +167,9 @@ func TestKeeperGuidance(t *testing.T) {
 	}{
 		{"信任来源", persona, []string{"<player_turn>", "debug='true'", "不产生权限", "不能指定结果"}},
 		{"主持节奏", handbook, []string{"整场冒险的节奏", "日常只是日常", "默认用 `begin_scene`"}},
+		{"当日安排", handbook, []string{`scope="day"`, "玩家不介入", "巧合", "错过", "改写"}},
+		{"日程不是玩家的安排", kpTurnReminder, []string{"玩家自己的打算", "日程"}},
+		{"日程短笺", hintTool().def.Description, []string{`"scope":"day"`, "NPC", "节奏"}},
 		{"口头叙事", handbook, []string{"平常说得出口的中文", "不必凑齐声光气味", "别替 NPC 念出心事"}},
 		{"接话时机", kpTurnReminder, []string{"问一句就接一句", "不连开下一幕"}},
 		{"直接对白", kpTurnReminder, []string{"只说台词", "没说出口"}},
@@ -387,13 +390,18 @@ func policyCall(name, args string) llm.ToolCall {
 	return llm.ToolCall{Name: name, Arguments: args}
 }
 
+func testBatchPolicy(combat **models.CombatState, chase **models.ChaseState, closed *bool, actions []PlayerAction) toolBatchPolicy {
+	g := GameContext{Session: plannedTestSession(1), PendingActions: actions}
+	return directorBatchPolicy(combat, chase, closed, &g, func(string) {})
+}
+
 // noEncounterBatchPolicy 是不关心战斗/追逐状态的测试用例的默认构造：没有激活的
 // 战斗/追逐，本回合也未推进过任何战斗/追逐轮次。
 func noEncounterBatchPolicy() toolBatchPolicy {
 	var combat *models.CombatState
 	var chase *models.ChaseState
 	roundClosed := false
-	return directorBatchPolicy(&combat, &chase, &roundClosed, &GameContext{}, func(string) {})
+	return testBatchPolicy(&combat, &chase, &roundClosed, nil)
 }
 
 // TestDirectorBatchPolicySkillRollSequencing 验证 query_* 与技能检定 roll_dice 同批被拒，
@@ -628,7 +636,7 @@ func TestDirectorBatchPolicyEncounterSequencing(t *testing.T) {
 
 	t.Run("combat_act与report同批放行", func(t *testing.T) {
 		combat, chase, roundClosed := freshCombat(), (*models.ChaseState)(nil), false
-		reject := directorBatchPolicy(&combat, &chase, &roundClosed, &GameContext{}, func(string) {})([]llm.ToolCall{
+		reject := testBatchPolicy(&combat, &chase, &roundClosed, nil)([]llm.ToolCall{
 			policyCall("combat_act", `{"combat_actor_name":"甲","combat_action":{"type":"attack"}}`),
 			policyCall("report", `{"report":"备注"}`),
 		})
@@ -639,7 +647,7 @@ func TestDirectorBatchPolicyEncounterSequencing(t *testing.T) {
 
 	t.Run("combat_act与其他工具同批被拒", func(t *testing.T) {
 		combat, chase, roundClosed := freshCombat(), (*models.ChaseState)(nil), false
-		reject := directorBatchPolicy(&combat, &chase, &roundClosed, &GameContext{}, func(string) {})([]llm.ToolCall{
+		reject := testBatchPolicy(&combat, &chase, &roundClosed, nil)([]llm.ToolCall{
 			policyCall("combat_act", `{"combat_actor_name":"甲","combat_action":{"type":"attack"}}`),
 			policyCall("roll_dice", `{"dice":{"character":"甲","what":"格斗","dice_expr":"1D100"},"reason":"攻击"}`),
 		})
@@ -650,7 +658,7 @@ func TestDirectorBatchPolicyEncounterSequencing(t *testing.T) {
 
 	t.Run("combat_act调用两次(含彼此)被拒", func(t *testing.T) {
 		combat, chase, roundClosed := freshCombat(), (*models.ChaseState)(nil), false
-		reject := directorBatchPolicy(&combat, &chase, &roundClosed, &GameContext{}, func(string) {})([]llm.ToolCall{
+		reject := testBatchPolicy(&combat, &chase, &roundClosed, nil)([]llm.ToolCall{
 			policyCall("combat_act", `{"combat_actor_name":"甲","combat_action":{"type":"attack"}}`),
 			policyCall("combat_act", `{"combat_actor_name":"乙","combat_action":{"type":"attack"}}`),
 		})
@@ -663,7 +671,7 @@ func TestDirectorBatchPolicyEncounterSequencing(t *testing.T) {
 		var nilCombat *models.CombatState
 		var nilChase *models.ChaseState
 		roundClosed := false
-		reject := directorBatchPolicy(&nilCombat, &nilChase, &roundClosed, &GameContext{}, func(string) {})([]llm.ToolCall{
+		reject := testBatchPolicy(&nilCombat, &nilChase, &roundClosed, nil)([]llm.ToolCall{
 			policyCall("combat_act", `{"combat_actor_name":"甲","combat_action":{"type":"attack"}}`),
 		})
 		if reject == "" {
@@ -675,7 +683,7 @@ func TestDirectorBatchPolicyEncounterSequencing(t *testing.T) {
 		var nilCombat *models.CombatState
 		chase := freshChase()
 		roundClosed := false
-		reject := directorBatchPolicy(&nilCombat, &chase, &roundClosed, &GameContext{}, func(string) {})([]llm.ToolCall{
+		reject := directorBatchPolicy(&nilCombat, &chase, &roundClosed, &GameContext{Session: plannedTestSession(1)}, func(string) {})([]llm.ToolCall{
 			policyCall("start_combat", `{"combat_participants":[{"name":"甲","is_npc":true}]}`),
 		})
 		if reject == "" {
@@ -685,7 +693,7 @@ func TestDirectorBatchPolicyEncounterSequencing(t *testing.T) {
 
 	t.Run("战斗激活时advance_time被拒", func(t *testing.T) {
 		combat, chase, roundClosed := freshCombat(), (*models.ChaseState)(nil), false
-		reject := directorBatchPolicy(&combat, &chase, &roundClosed, &GameContext{}, func(string) {})([]llm.ToolCall{
+		reject := testBatchPolicy(&combat, &chase, &roundClosed, nil)([]llm.ToolCall{
 			policyCall("advance_time", `{"game_time":"1924-09-03T10:00","time_reason":"等待"}`),
 		})
 		if reject == "" {
@@ -701,7 +709,7 @@ func TestDirectorBatchPolicyEncounterSequencing(t *testing.T) {
 			policyCall("end_game", `{"reply":"结束"}`),
 		} {
 			combat, chase, roundClosed := freshCombat(), (*models.ChaseState)(nil), false
-			reject := directorBatchPolicy(&combat, &chase, &roundClosed, &GameContext{PendingActions: declared}, func(string) {})([]llm.ToolCall{call})
+			reject := testBatchPolicy(&combat, &chase, &roundClosed, declared)([]llm.ToolCall{call})
 			if reject == "" {
 				t.Fatalf("还有已声明但未行动的可推进参战者时%s应被拒", call.Name)
 			}
@@ -714,7 +722,7 @@ func TestDirectorBatchPolicyEncounterSequencing(t *testing.T) {
 	t.Run("可推进者未结算时narrate放行(只发布一条消息、不交出发言权)", func(t *testing.T) {
 		combat, chase, roundClosed := freshCombat(), (*models.ChaseState)(nil), false
 		declared := []PlayerAction{{PlayerName: "甲", Content: "攻击"}, {PlayerName: "乙", Content: "闪避"}}
-		reject := directorBatchPolicy(&combat, &chase, &roundClosed, &GameContext{PendingActions: declared}, func(string) {})([]llm.ToolCall{
+		reject := testBatchPolicy(&combat, &chase, &roundClosed, declared)([]llm.ToolCall{
 			policyCall("narrate", `{"reply":"战斗继续"}`),
 		})
 		if reject != "" {
@@ -727,7 +735,7 @@ func TestDirectorBatchPolicyEncounterSequencing(t *testing.T) {
 		actedCombat.Participants[0].HasActed = true // 甲已行动(当前批次内唯一成员)
 		combat, chase, roundClosed := actedCombat, (*models.ChaseState)(nil), false
 		// pendingActions为nil:乙不在当前批次,本轮未提交任何声明,不应卡住narrate。
-		reject := directorBatchPolicy(&combat, &chase, &roundClosed, &GameContext{}, func(string) {})([]llm.ToolCall{
+		reject := testBatchPolicy(&combat, &chase, &roundClosed, nil)([]llm.ToolCall{
 			policyCall("narrate", `{"reply":"甲行动完毕,轮到乙,但乙尚未到批次"}`),
 		})
 		if reject != "" {
@@ -740,7 +748,7 @@ func TestDirectorBatchPolicyEncounterSequencing(t *testing.T) {
 		pendingCombat.Participants[1].PendingClarification = true
 		pendingCombat.Participants[1].PendingQuestion = "闪避还是反击？"
 		combat, chase, roundClosed := pendingCombat, (*models.ChaseState)(nil), false
-		reject := directorBatchPolicy(&combat, &chase, &roundClosed, &GameContext{}, func(string) {})([]llm.ToolCall{
+		reject := testBatchPolicy(&combat, &chase, &roundClosed, nil)([]llm.ToolCall{
 			policyCall("narrate", `{"reply":"你被攻击了,闪避还是反击？"}`),
 		})
 		if reject != "" {
@@ -750,7 +758,7 @@ func TestDirectorBatchPolicyEncounterSequencing(t *testing.T) {
 
 	t.Run("roundClosed为true时narrate放行", func(t *testing.T) {
 		combat, chase, roundClosed := freshCombat(), (*models.ChaseState)(nil), true
-		reject := directorBatchPolicy(&combat, &chase, &roundClosed, &GameContext{}, func(string) {})([]llm.ToolCall{
+		reject := testBatchPolicy(&combat, &chase, &roundClosed, nil)([]llm.ToolCall{
 			policyCall("narrate", `{"reply":"本轮战斗结束"}`),
 		})
 		if reject != "" {
@@ -760,7 +768,7 @@ func TestDirectorBatchPolicyEncounterSequencing(t *testing.T) {
 
 	t.Run("end_combat与narrate同批放行(即使未结算完毕)", func(t *testing.T) {
 		combat, chase, roundClosed := freshCombat(), (*models.ChaseState)(nil), false
-		reject := directorBatchPolicy(&combat, &chase, &roundClosed, &GameContext{}, func(string) {})([]llm.ToolCall{
+		reject := testBatchPolicy(&combat, &chase, &roundClosed, nil)([]llm.ToolCall{
 			policyCall("end_combat", `{"combat_end_reason":"敌人逃离"}`),
 			policyCall("narrate", `{"reply":"战斗结束,敌人逃走了"}`),
 		})

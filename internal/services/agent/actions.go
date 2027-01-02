@@ -1026,7 +1026,14 @@ func (advanceTimeAction) Execute(call ToolCall, actx ActionContext) []ToolResult
 	if session.GameStartTime == "" {
 		updates["game_start_time"] = newTime
 	}
-	models.DB.Model(&models.GameSession{}).Where("id = ?", session.ID).Updates(updates)
+	row := models.DB.Model(&models.GameSession{}).Where("id = ?", session.ID).Updates(updates)
+	if row.Error != nil || row.RowsAffected == 0 {
+		return reject("剧中时间未保存。")
+	}
+	reminder := ""
+	if gameDate(session.GameTime) != gameDate(newTime) {
+		reminder = dayPlanReminder
+	}
 	if session.GameStartTime == "" {
 		session.GameStartTime = newTime
 	}
@@ -1039,7 +1046,7 @@ func (advanceTimeAction) Execute(call ToolCall, actx ActionContext) []ToolResult
 	// NOTE: 事件不带 reason：那是 KP 自己写的文字，可能透露剧情。
 	return []ToolResult{{
 		Action: ToolAdvanceTime,
-		Result: fmt.Sprintf(`<time_advanced now="%s" delta="%s" reason="%s"/>`, xmlAttr(describeGameTime(session.GameStartTime, newTime)), xmlAttr(formatGameDuration(delta)), xmlAttr(reason)),
+		Result: fmt.Sprintf(`<time_advanced now="%s" delta="%s" reason="%s">%s</time_advanced>`, xmlAttr(describeGameTime(session.GameStartTime, newTime)), xmlAttr(formatGameDuration(delta)), xmlAttr(reason), xmlEscape(reminder)),
 		Events: []models.GameEvent{{Type: "time", Time: newTime}},
 	}}
 }

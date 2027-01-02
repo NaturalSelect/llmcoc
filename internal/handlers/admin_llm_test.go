@@ -57,7 +57,13 @@ func TestAdminGetKPDebug(t *testing.T) {
 		t.Fatalf("尚未留笺的房间应返回空记录：%s", empty.Body.String())
 	}
 
-	notes := &models.KeeperContinuity{Plan: "私笺：若仍在车站，接上回电", Adventure: "寻找证人", Shift: "签名不同", Threads: map[string]string{"回电": "午后"}}
+	notes := &models.KeeperContinuity{
+		DayPlan:   &models.KeeperDayPlan{Date: "1924-09-03", Text: "私笺：午后站长外出"},
+		Plan:      "私笺：若仍在车站，接上回电",
+		Adventure: "寻找证人",
+		Shift:     "签名不同",
+		Threads:   map[string]string{"回电": "午后"},
+	}
 	progress := &models.SessionProgression{Revealed: map[string]bool{"key": true}, Flags: map[string]bool{"key_found": true}, Visited: map[string]string{"cellar": "从后窗进入"}}
 	room := models.GameSession{ID: sid, KPHint: "私笺：候车室", Introspection: "不应返回的内部字段"}
 	room.KPContinuity.Data = notes

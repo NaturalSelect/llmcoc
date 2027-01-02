@@ -270,6 +270,9 @@ func buildKPTurnOpening(gctx GameContext, floor int, tempNPCs []models.SessionNP
 	if section := BuildDirectorPrompt(balanceRules); section != "" {
 		reminderSB.WriteString(section)
 	}
+	if currentDayPlan(&gctx.Session) == nil {
+		reminderSB.WriteString("\n" + dayPlanReminder + "若只是玩家之间直接接话，仍可第一批单独用 relay。\n")
+	}
 	reminderSB.WriteString("\n" + kpTurnReminder)
 	reminderSB.WriteString("</system-reminder>\n")
 

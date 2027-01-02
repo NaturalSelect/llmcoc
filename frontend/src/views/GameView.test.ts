@@ -284,6 +284,7 @@ describe('GameView', () => {
 
   test('管理员侧栏按需读取 KP 计划和进度，收到通知才刷新，私笺不进消息流', async () => {
     const notes = {
+      day_plan: { date: '1924-09-03', text: '站长傍晚下班，午后留白。' },
       plan: '若仍在车站，接上回电。<b>暂定</b>',
       adventure: '寻找失踪证人',
       shift: '两份签名不同',
@@ -297,12 +298,13 @@ describe('GameView', () => {
     await wrapper.get('aside button[aria-label="KP 调试"]').trigger('click')
     await flushPromises()
     const panel = wrapper.get('[aria-label="KP 调试信息"]')
-    for (const expected of [notes.plan, notes.adventure, notes.shift, notes.threads.回电, '等旅客决定', 'key_found', 'brass_key', 'hall', 'cellar', '变通理由：从后窗进入']) {
+    for (const expected of [notes.day_plan.date, notes.day_plan.text, notes.plan, notes.adventure, notes.shift, notes.threads.回电, '等旅客决定', 'key_found', 'brass_key', 'hall', 'cellar', '变通理由：从后窗进入']) {
       expect(panel.text()).toContain(expected)
     }
     expect(panel.find('b').exists()).toBe(false)
     expect(panel.text()).not.toContain('locked')
     expect(wrapper.get('[role="log"]').text()).not.toContain('回电')
+    expect(wrapper.get('[role="log"]').text()).not.toContain(notes.day_plan.text)
     ws.recv(4, 'floor_start', { floor: 2 })
     ws.recv(0, 'kp_status', { text: 'KP 正在整理记忆…' })
     await flushPromises()
@@ -315,6 +317,7 @@ describe('GameView', () => {
     expect(panel.text()).toContain('尚未记录下一步安排')
     expect(panel.text()).toContain('暂无模组进度记录')
     expect(panel.text()).not.toContain('回电')
+    expect(panel.text()).not.toContain(notes.day_plan.text)
     await wrapper.findAll('aside button').find((b) => b.text() === '状态')!.trigger('click')
     ws.recv(0, 'kp_debug_update')
     await flushPromises()

@@ -38,6 +38,7 @@ func TestFloor_Progression(t *testing.T) {
 	var published []RoundOutputs
 	g := floorGctx(51, &published)
 	g.Session = progressionRoom(t, 51)
+	g.Session.KPContinuity.Data = &models.KeeperContinuity{DayPlan: &models.KeeperDayPlan{Text: "私笺：留意地窖。"}}
 	updates := 0
 	g.OnKeeperStateChange = func() { updates++ }
 	g.Session.KPHint = "密记短笺" + strings.Repeat("字", kpHintMaxRunes) + "旧记录尾部"

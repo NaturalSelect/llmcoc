@@ -11,6 +11,139 @@ import (
 	"github.com/llmcoc/server/internal/services/llm"
 )
 
+func TestFloor_DayPlanBeforePlayAndAfterMidnight(t *testing.T) {
+	const sid = 337
+	initAgentTestDB(t)
+	var published []RoundOutputs
+	g := floorGctx(sid, &published)
+	g.Session.KPContinuity.Data = &models.KeeperContinuity{Plan: "过几天或许能接到回电"}
+	if err := models.DB.Omit("Players").Create(&g.Session).Error; err != nil {
+		t.Fatal(err)
+	}
+	g.KPFloor, g.UserInput = KPFloorOpening, ""
+	updates := 0
+	g.OnKeeperStateChange = func() { updates++ }
+	p := &sceneProvider{}
+	p.toolResponses = []llm.ToolChatResult{
+		toolRound(fakeToolCall("early", "begin_scene", `{"nsfw":false}`), fakeToolCall("leak", "hint", `{"hint":"不应保存"}`)),
+		toolRound(fakeToolCall("empty", "hint", `{"scope":"day","hint":"  "}`)),
+		toolRound(fakeToolCall("skip", "ask_players", `{"targets":["甲"],"question":"不应发出"}`)),
+		toolRound(fakeToolCall("cards", "query_character", `{}`), fakeToolCall("plan", "hint", `{"scope":"day","hint":"私笺：傍晚站长下班，白天留给闲逛。"}`)),
+		toolRound(fakeToolCall("late", "advance_time", `{"game_time":"1924-09-03T23:45"}`)),
+		toolRound(fakeToolCall("mixed", "advance_time", `{"game_time":"1924-09-04 00:30:00"}`), sceneAsk()),
+		toolRound(fakeToolCall("night", "advance_time", `{"game_time":"1924-09-04T00:00"}`)),
+		toolRound(fakeToolCall("early-roll", "roll_dice", `{"dice":{"character":"甲","what":"聆听","dice_expr":"1D100"}}`)),
+		toolRound(fakeToolCall("next", "hint", `{"scope":"day","hint":"私笺：早班车到站，或遇报童。"}`)),
+		toolRound(fakeToolCall("scene", "begin_scene", `{"nsfw":false}`)),
+		sceneRound("站台的钟敲了十二下。", fakeToolCall("pass", "ask_players", `{"targets":["甲"],"question":""}`)),
+	}
+	setFloorHandles(t, sid, p)
+	out, err := run(t.Context(), g)
+	if err != nil || out.Ask == nil || out.Ask.Question != "" || p.streams != 1 || len(published) != 4 || updates != 2 {
+		t.Fatalf("只应换两次日程、拨钟两次、开场和交棒各一次：%+v，错误=%v，通知=%d，发布=%d", out, err, updates, len(published))
+	}
+	if !strings.Contains(p.recordedMessages[0][4].Content, `scope="day"`) {
+		t.Fatal("开场应明确提示先记当日日程")
+	}
+	for i, want := range []string{"1924-09-03T23:45", "1924-09-04T00:00"} {
+		if events := published[i].Events; len(events) != 1 || events[0].Time != want {
+			t.Fatalf("跨日混批不能部分拨钟：%+v", events)
+		}
+	}
+	for _, round := range published {
+		data, err := json.Marshal(round.Items)
+		if err != nil || round.Snapshot.Session.KPContinuity.Data != nil || strings.Contains(string(data), "私笺") {
+			t.Fatal("玩家消息或配图快照泄露日程")
+		}
+	}
+	last := p.recordedMessages[len(p.recordedMessages)-1]
+	for _, m := range last {
+		switch m.ToolCallID {
+		case "early", "empty", "skip", "mixed", "early-roll":
+			if !isToolRejected(m.Content) {
+				t.Errorf("不应执行 %s：%s", m.ToolCallID, m.Content)
+			}
+		case "night":
+			if !strings.Contains(m.Content, `scope="day"`) {
+				t.Error("同一周期跨日后，时间回执应立即提醒换日程")
+			}
+		}
+	}
+	var room models.GameSession
+	if err := models.DB.First(&room, sid).Error; err != nil {
+		t.Fatal(err)
+	}
+	state := renderKeeperHint(room)
+	if room.KPHint != "" || !strings.Contains(state, "早班车") || !strings.Contains(state, "1924-09-04") || strings.Contains(state, "站长下班") || !strings.Contains(state, "接到回电") {
+		t.Fatalf("换日只替换当日安排，保留跨场计划：%s", state)
+	}
+}
+
+func TestKeeperDayPlanFollowsSavedClock(t *testing.T) {
+	initAgentTestDB(t)
+	g := GameContext{Session: models.GameSession{ID: 339}}
+	if err := models.DB.Create(&g.Session).Error; err != nil {
+		t.Fatal(err)
+	}
+	policy := directorBatchPolicy(nil, nil, nil, &g, func(string) {})
+	start := policyCall("advance_time", `{"game_time":"1924-09-03T08:00"}`)
+	if policy([]llm.ToolCall{start, sceneAsk()}) == "" || policy([]llm.ToolCall{start}) != "" {
+		t.Fatal("未设定开局时间应允许先拨钟，不能同时发言")
+	}
+	actx := ActionContext{GCtx: &g}
+	first := advanceTimeAction{}.Execute(ToolCall{GameTime: "1924-09-03T08:00"}, actx)[0]
+	if !strings.Contains(first.Result, `scope="day"`) || policy([]llm.ToolCall{sceneAsk()}) == "" {
+		t.Fatal("时间设定后也必须先记日程")
+	}
+	hintAction{}.Execute(ToolCall{HintScope: "day", Hint: "午后留白。"}, actx)
+	if policy([]llm.ToolCall{start, sceneAsk()}) != "" {
+		t.Fatal("同日推进应保留原有批次规则")
+	}
+	g.Session.ID++
+	failed := advanceTimeAction{}.Execute(ToolCall{GameTime: "1924-09-04T08:00"}, actx)[0]
+	if !isToolRejected(failed.Result) || len(failed.Events) != 0 || g.Session.GameTime != "1924-09-03T08:00" || policy([]llm.ToolCall{sceneAsk()}) != "" {
+		t.Fatal("跨日写入失败不能宣布新时间或让原日程失效")
+	}
+}
+
+func TestKeeperDayPlanRevision(t *testing.T) {
+	const sid = 338
+	initAgentTestDB(t)
+	g := GameContext{Session: models.GameSession{ID: sid, GameTime: "1924-09-03T11:00"}}
+	if err := models.DB.Create(&g.Session).Error; err != nil {
+		t.Fatal(err)
+	}
+	policy := directorBatchPolicy(nil, nil, nil, &g, func(string) {})
+	save := func(text string) bool {
+		result := hintAction{}.Execute(ToolCall{HintScope: "day", Hint: text}, ActionContext{GCtx: &g})[0]
+		return !isToolRejected(result.Result)
+	}
+	if policy([]llm.ToolCall{policyCall("ask_players", `{"targets":["乙"],"question":"","relay":true}`)}) != "" {
+		t.Fatal("玩家之间的直接交棒不应为了写日程被打断")
+	}
+	g.Session.ID++
+	if save("没有写进库") || policy([]llm.ToolCall{sceneAsk()}) == "" {
+		t.Fatal("保存失败不能放行")
+	}
+	g.Session.ID = sid
+	if !save("私笺：若天晴，店主午后出门。") || !save("私笺：下雨，店主留在店里。</kp_hint>") || save(" ") || save(strings.Repeat("字", kpHintMaxRunes+1)) {
+		t.Fatal("日程可以随局势改写，不能清空或超长")
+	}
+	g.Session.GameTime = "1924-09-03T18:00"
+	opening := buildKPTurnOpening(g, 2, nil, "", nil, nil)
+	if !strings.Contains(opening[0].Content, "店主留在店里。&lt;/kp_hint&gt;") || strings.Contains(opening[0].Content, "若天晴") || policy([]llm.ToolCall{sceneAsk()}) != "" {
+		t.Fatal("当天沿用最新的日程，无须重新计划")
+	}
+	redactKeeperContext(opening)
+	if strings.Contains(opening[0].Content, "私笺") {
+		t.Fatal("归档不得把日程当成经历")
+	}
+	g.Session.GameTime = "1924-09-06T09:00"
+	if strings.Contains(renderKeeperHint(g.Session), "私笺") || policy([]llm.ToolCall{sceneAsk()}) == "" {
+		t.Fatal("跨越数日后旧日程无效，也不应要求补写中间几天")
+	}
+}
+
 func TestFloor_ContinuityAcrossRelayAndCompaction(t *testing.T) {
 	const sid = 335
 	newFloorSession(t, sid)
@@ -86,8 +219,8 @@ func TestFloor_ContinuityAcrossRelayAndCompaction(t *testing.T) {
 	if !msgsEqualIgnoringBreakpoint(first, second[:len(first)]) || !msgsEqualIgnoringBreakpoint(second, third[:len(second)]) || !third[2].CacheBreakpoint {
 		t.Fatal("更新短笺不应改写已发送的前缀")
 	}
-	if strings.Contains(first[3].Content, kpHintOpen) || !strings.Contains(third[len(third)-2].Content, "站员已去查原件") || published[1].Items[0].Text != "" {
-		t.Fatal("空记录的房间应能从普通回应开始积累短笺，同伴交棒时保留")
+	if strings.Contains(first[3].Content, "<plan>") || !strings.Contains(third[len(third)-2].Content, "站员已去查原件") || published[1].Items[0].Text != "" {
+		t.Fatal("只有日程的房间应能从普通回应开始积累跨场短笺，同伴交棒时保留")
 	}
 
 	cm := LoadContext(sid, "director", nil, ContextOptions{Window: 1})
@@ -109,7 +242,7 @@ func TestFloor_ContinuityAcrossRelayAndCompaction(t *testing.T) {
 	}
 	fourth := play(1, "我对照站员带回来的两份签名。")
 	opening := fourth[len(fourth)-2].Content
-	for _, want := range []string{"<plan>私笺：若仍在车站，接上回电&lt;待定&gt;</plan>", "<adventure>私笺：去车站找失踪的证人", "私笺：站员已去查原件", "私笺：还没回姑妈的邀请", "私笺：在候车室比日期", "周一去世", "同名旅客周四登记"} {
+	for _, want := range []string{`<day_plan date="1924-09-03">私笺：早班车进站`, "<plan>私笺：若仍在车站，接上回电&lt;待定&gt;</plan>", "<adventure>私笺：去车站找失踪的证人", "私笺：站员已去查原件", "私笺：还没回姑妈的邀请", "私笺：在候车室比日期", "周一去世", "同名旅客周四登记"} {
 		if !strings.Contains(opening, want) {
 			t.Errorf("重载并压缩后遗漏：%s", want)
 		}

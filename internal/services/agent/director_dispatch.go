@@ -351,8 +351,34 @@ func directorBatchPolicy(combat **models.CombatState, chase **models.ChaseState,
 			seenInventoryOps[key] = true
 		}
 
-		return ""
+		if relay {
+			return ""
+		}
+		return checkDayPlanBatch(&gctx.Session, calls)
 	}
+}
+
+// NOTE: 只认已保存的日程。首份日程和开场查卡可以同批，但不能让写入失败的短笺放行正文或结算。
+func checkDayPlanBatch(session *models.GameSession, calls []llm.ToolCall) string {
+	needsPlan := currentDayPlan(session) == nil
+	for _, call := range calls {
+		action := ToolCallType(call.Name)
+		if action == ToolAdvanceTime {
+			today := gameDate(session.GameTime)
+			if len(calls) == 1 && today == "" {
+				return ""
+			}
+			tc, err := decodeDirectorToolCall(call)
+			if len(calls) > 1 && err == nil && gameDate(tc.GameTime) != today {
+				return "SYSTEM REJECT: 首次设定时间或跨日请单独调用 advance_time，读回执后再安排当天。整批未执行。"
+			}
+		}
+		isQuery := noSideEffectActions[action] && action != ToolRollDice
+		if needsPlan && !isQuery && action != ToolHint && action != ToolReport {
+			return "SYSTEM REJECT: 整批未执行。" + dayPlanReminder
+		}
+	}
+	return ""
 }
 
 // directorDispatchState 汇总 run() 里跨轮次共享、由 Director 工具执行读写的可变

@@ -72,8 +72,15 @@ watch(
     <template v-else-if="snapshot">
       <section class="space-y-1.5 rounded-lg border border-accent/30 bg-accent/5 p-3">
         <SectionHeading>KP 暂定计划</SectionHeading>
-        <p v-if="notes?.plan" class="whitespace-pre-wrap text-fg">{{ notes.plan }}</p>
-        <p v-else class="text-fg-muted">KP 尚未记录下一步安排。</p>
+        <div v-if="notes?.day_plan">
+          <p class="text-xs font-medium text-fg-muted">日程 · {{ notes.day_plan.date || '日期未定' }}</p>
+          <p class="whitespace-pre-wrap text-fg">{{ notes.day_plan.text }}</p>
+        </div>
+        <div v-if="notes?.plan">
+          <p class="text-xs font-medium text-fg-muted">跨场安排</p>
+          <p class="whitespace-pre-wrap text-fg">{{ notes.plan }}</p>
+        </div>
+        <p v-if="!notes?.day_plan && !notes?.plan" class="text-fg-muted">KP 尚未记录下一步安排。</p>
       </section>
       <dl v-if="snapshot.kp_hint || notes?.adventure || notes?.shift" class="space-y-3">
         <div v-if="snapshot.kp_hint">

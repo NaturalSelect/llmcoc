@@ -91,12 +91,11 @@ var _ llm.Provider = (*directorHistoryFakeProvider)(nil)
 // newDirectorRunGctx 构造一次run()所需的最小GameContext。round既是本轮
 // gctx.Session.TurnRound,也是持久化后TranscriptTurn.Round的取值。
 func newDirectorRunGctx(sessionID uint, round int, userInput string) GameContext {
+	session := plannedTestSession(sessionID)
+	session.TurnRound = round
+	session.Players = []models.SessionPlayer{{UserID: 1, CharacterCard: models.CharacterCard{Name: "甲"}}}
 	return GameContext{
-		Session: models.GameSession{
-			ID:        sessionID,
-			TurnRound: round,
-			Players:   []models.SessionPlayer{{UserID: 1, CharacterCard: models.CharacterCard{Name: "甲"}}},
-		},
+		Session:   session,
 		UserInput: userInput,
 		UserName:  "玩家甲",
 	}
@@ -256,12 +255,20 @@ func TestRun_DirectorSummarizesOldBeatsWhenOverThreshold(t *testing.T) {
 	const headLen = 3
 	prefix := append([]llm.ChatMessage(nil), prov.recordedMessages[1]...)
 	prefix = append(prefix, flattenTranscriptTurns(before[1:])[2:]...)
+	for i := range prefix {
+		if strings.HasPrefix(prefix[i].Content, kpHintOpen) {
+			_, prefix[i].Content, _ = strings.Cut(prefix[i].Content, kpHintClose)
+		}
+		if prefix[i].Role == "assistant" {
+			prefix[i].Content, prefix[i].Reasoning, prefix[i].ReasoningBlocks = "", "", nil
+		}
+	}
 	assertDirectorSummaryPrefix(t, prov, 2, prefix)
 	assertDiaryPrefix(t, prov, 2)
 	if turns[0].Kind != "summary" || !strings.Contains(turns[0].Messages[0].Content, "前两个周期发生了很多事") {
 		t.Fatalf("历史最前面应是总结单元, got %+v", turns[0])
 	}
-	if !strings.HasPrefix(turns[0].Messages[0].Content, "<story_so_far floors=") {
+	if !strings.HasPrefix(turns[0].Messages[0].Content, hintSummaryPrefix) {
 		t.Errorf("总结应以<story_so_far>包裹: %q", turns[0].Messages[0].Content)
 	}
 	if countKind(turns, "summary") != 1 {

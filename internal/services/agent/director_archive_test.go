@@ -76,6 +76,7 @@ func TestEndGameArchivesWithActiveDirector(t *testing.T) {
 		t.Fatal("总结和结团必须使用实际主持的角色、head 和未落库的最后一轮结果")
 	}
 	safe := append([]llm.ChatMessage(nil), prefix...)
+	_, safe[len(safe)-5].Content, _ = strings.Cut(safe[len(safe)-5].Content, kpHintClose)
 	safe[len(safe)-3].ToolCalls = []llm.ToolCall{fakeToolCall("o", "begin_scene", `{}`), fakeToolCall("h", "hint", `{}`)}
 	safe[len(safe)-1].Content = renderDirectorToolResult(safe[len(safe)-3].ToolCalls[1], toolOutcome{result: "主持短笺已省略。"})
 	safe = append(safe, llm.ChatMessage{Role: "assistant", Content: "<scene>海伦收起了伞。</scene>"})

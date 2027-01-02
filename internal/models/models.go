@@ -522,10 +522,16 @@ type GameSession struct {
 
 // NOTE: 主持短笺只供跨场接续，不是剧本进度。换场覆盖 KPHint 不应抹掉其他未了的事。
 type KeeperContinuity struct {
+	DayPlan   *KeeperDayPlan    `json:"day_plan,omitempty"`
 	Plan      string            `json:"plan,omitempty"`
 	Adventure string            `json:"adventure,omitempty"`
 	Shift     string            `json:"shift,omitempty"`
 	Threads   map[string]string `json:"threads,omitempty"`
+}
+
+type KeeperDayPlan struct {
+	Date string `json:"date"`
+	Text string `json:"text"`
 }
 
 // SessionNPC is a temporary NPC card created during a session (e.g. monsters, minor NPCs).

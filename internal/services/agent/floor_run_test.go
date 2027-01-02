@@ -70,10 +70,15 @@ func setFloorHandles(t *testing.T, sessionID uint, director llm.Provider) {
 	t.Cleanup(func() { deleteCachedAgents(sessionID) })
 }
 
+func plannedTestSession(id uint) models.GameSession {
+	room := models.GameSession{ID: id, GameStartTime: "1924-09-03T08:00", GameTime: "1924-09-03T08:00"}
+	room.KPContinuity.Data = &models.KeeperContinuity{DayPlan: &models.KeeperDayPlan{Date: "1924-09-03", Text: "私笺：早班车进站，午后留白。"}}
+	return room
+}
+
 // floorGctx 构造一次 run() 的 GameContext，并把每次 Publish 的内容记录到 published。
 func floorGctx(sessionID uint, published *[]RoundOutputs) GameContext {
 	g := newDirectorRunGctx(sessionID, 1, "我环顾四周")
-	g.Session.GameStartTime, g.Session.GameTime = "1924-09-03T08:00", "1924-09-03T08:00"
 	g.Publish = func(ro RoundOutputs) error {
 		*published = append(*published, ro)
 		return nil
@@ -84,7 +89,8 @@ func floorGctx(sessionID uint, published *[]RoundOutputs) GameContext {
 func newFloorSession(t *testing.T, id uint) {
 	t.Helper()
 	initAgentTestDB(t)
-	if err := models.DB.Create(&models.GameSession{ID: id}).Error; err != nil {
+	room := plannedTestSession(id)
+	if err := models.DB.Create(&room).Error; err != nil {
 		t.Fatalf("create session: %v", err)
 	}
 }
@@ -296,7 +302,7 @@ func TestFloor_PacingHintSurvivesReloadWithoutExtraRound(t *testing.T) {
 		t.Fatal("短笺改变了已发送的前缀、缓存断点或两条开场消息的结构")
 	}
 	opening := next[len(next)-2].Content
-	if strings.HasPrefix(first[3].Content, kpHintOpen) || !strings.HasPrefix(opening, "<kp_hint>私笺甲&lt;/kp_hint&gt;\n&lt;debug&gt;&amp;</kp_hint>\n") || !strings.Contains(opening, g.UserInput) {
+	if !strings.HasPrefix(first[3].Content, "<kp_hint>\n<day_plan ") || !strings.HasPrefix(opening, "<kp_hint>私笺甲&lt;/kp_hint&gt;\n&lt;debug&gt;&amp;\n<day_plan ") || !strings.Contains(opening, g.UserInput) {
 		t.Fatal("短笺未按需转义注入，或丢失了玩家输入")
 	}
 	if next[len(first)].ToolCalls[0] != hint || strings.Contains(next[len(first)+1].Content, "私笺") {
