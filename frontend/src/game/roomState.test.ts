@@ -1264,12 +1264,14 @@ describe('roomState', () => {
 
   test('模块导出的 API 清单', () => {
     expect(Object.keys(RS).sort()).toStrictEqual([
+      'OOC_MAX_CHARS',
       'acceptFrame',
       'applyChatStatus',
       'applyFrame',
       'applySnapshot',
       'gates',
       'markDisconnected',
+      'mergeOoc',
       'newRoom',
       'onHello',
       'parseDice',
