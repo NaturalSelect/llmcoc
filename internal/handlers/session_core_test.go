@@ -1,7 +1,6 @@
 package handlers
 
-// NOTE: 直接调用不依赖 gin 的核心函数（submitTurn、joinSessionPlayer、postOOC/saveOOC、createNote/saveNote、
-// buildHandbook）的测试。它们是 AI 陪玩在后台协程里调用的入口，真人处理器走同一批函数，
+// NOTE: 直接测试不依赖 gin 的核心函数（submitTurn、joinSessionPlayer、saveOOC、createNote/saveNote、buildHandbook）。
 // 处理器层面的行为由 session_test.go、session_table_test.go、session_crud_test.go 守着。
 // 每个启动了周期的测试都要等到 floor_end 再返回。
 
@@ -276,7 +275,7 @@ func TestJoinSessionPlayer_ClaimsHandoutOnce(t *testing.T) {
 	}
 }
 
-// ── postOOC ──────────────────────────────────────────────────────────────────
+// ── saveOOC ──────────────────────────────────────────────────────────────────
 
 func loadTableSession(t *testing.T, sessionID uint) models.GameSession {
 	t.Helper()
@@ -287,7 +286,7 @@ func loadTableSession(t *testing.T, sessionID uint) models.GameSession {
 	return s
 }
 
-func TestPostOOC_CoreCallWithoutGin(t *testing.T) {
+func TestSaveOOC_CoreCallWithoutGin(t *testing.T) {
 	initTestDB(t)
 	resetHubs(t)
 	sessionID, user1ID, _ := seedTwoPlayerSession(t, "爱丽丝", "鲍勃")
@@ -295,9 +294,9 @@ func TestPostOOC_CoreCallWithoutGin(t *testing.T) {
 	tap := tapRoom(t, sessionID)
 
 	// username 为空时取库里的账号名，角色名取人物卡。
-	msg, terr := postOOC(session, user1ID, "", "  先去图书馆吧  ")
+	msg, terr := saveOOC(session, user1ID, false, "", "  先去图书馆吧  ")
 	if terr != nil {
-		t.Fatalf("postOOC: %+v", terr)
+		t.Fatalf("saveOOC: %+v", terr)
 	}
 	if msg.ID == 0 || msg.Username != "mp_user1" || msg.CharacterName != "爱丽丝" || msg.Content != "先去图书馆吧" {
 		t.Errorf("msg = %+v", msg)
@@ -307,20 +306,20 @@ func TestPostOOC_CoreCallWithoutGin(t *testing.T) {
 		t.Errorf("events = %v, want one ooc_message", tap.types())
 	}
 
-	if _, terr := postOOC(session, user1ID, "mp_user1", "   "); terr == nil || terr.status != http.StatusBadRequest || terr.msg != "消息内容不能为空" {
+	if _, terr := saveOOC(session, user1ID, false, "mp_user1", "   "); terr == nil || terr.status != http.StatusBadRequest || terr.msg != "消息内容不能为空" {
 		t.Errorf("empty: terr = %+v", terr)
 	}
-	if _, terr := postOOC(session, user1ID, "mp_user1", strings.Repeat("啊", maxOOCContentRunes+1)); terr == nil ||
+	if _, terr := saveOOC(session, user1ID, false, "mp_user1", strings.Repeat("啊", maxOOCContentRunes+1)); terr == nil ||
 		terr.status != http.StatusBadRequest || !strings.Contains(terr.msg, "桌边消息最多 500 字") {
 		t.Errorf("overlong: terr = %+v", terr)
 	}
-	if _, terr := postOOC(session, user1ID+100, "路人", "插话"); terr == nil || terr.status != http.StatusForbidden {
+	if _, terr := saveOOC(session, user1ID+100, false, "路人", "插话"); terr == nil || terr.status != http.StatusForbidden {
 		t.Errorf("stranger: terr = %+v, want 403", terr)
 	}
 
-	// 库里的管理员不是成员也能发言，没有角色名。
+	// NOTE: 管理员不是成员也能发言，没有角色名。
 	adminID := seedUser(t, "root", "admin", 0, 3)
-	if m, terr := postOOC(session, adminID, "", "巡房"); terr != nil || m.CharacterName != "" || m.Username != "root" {
+	if m, terr := saveOOC(session, adminID, true, "", "巡房"); terr != nil || m.CharacterName != "" || m.Username != "root" {
 		t.Errorf("admin: msg=%+v terr=%+v", m, terr)
 	}
 }

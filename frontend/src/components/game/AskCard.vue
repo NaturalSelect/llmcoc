@@ -22,7 +22,7 @@ import type { Room } from '@/game/roomState'
 
 // NOTE: 卡片紧跟在点名消息下面时问题已经在上一条消息里，不再重复；放在消息流末尾兜底时才需要带上问题原文
 const props = defineProps<{ room: Room; draft: AskDraft; card?: CharacterCard | null; showQuestion?: boolean }>()
-const emit = defineEmits<{ submit: [text: string]; insert: [text: string]; focus: [] }>()
+const emit = defineEmits<{ submit: [text: string]; insert: [text: string]; focus: []; selectCharacter: [] }>()
 
 const view = computed(() => askView(props.room, props.draft))
 const locked = computed(() => askLocked(props.room))
@@ -41,6 +41,11 @@ async function edit() {
   else startEdit(props.room, props.draft)
   await nextTick()
   emit('focus')
+}
+
+function pickOption(option: string) {
+  toggleOption(props.room, props.draft, option)
+  emit('selectCharacter')
 }
 
 function prefillBurnLuck() {
@@ -133,7 +138,7 @@ function prefillRealityCheck() {
           :class="draft.pick.includes(opt) ? 'border-accent bg-accent/15 text-accent' : 'border-line bg-surface-2 text-fg hover:border-line-strong hover:bg-surface-3'"
           :aria-pressed="draft.pick.includes(opt)"
           :disabled="locked"
-          @click="toggleOption(room, draft, opt)"
+          @click="pickOption(opt)"
         >
           <Check v-if="draft.pick.includes(opt)" :size="16" :stroke-width="1.75" class="shrink-0" aria-hidden="true" />{{ opt }}
         </button>
@@ -177,6 +182,6 @@ function prefillRealityCheck() {
         修改
       </BaseButton>
     </div>
-    <p v-if="sentText" class="rounded-2xl rounded-tr-md px-3.5 py-2.5 text-base leading-relaxed whitespace-pre-wrap" :class="[view === 'failed' ? 'bg-danger/10' : 'bg-accent/20', { 'opacity-70': view === 'sending' }]">{{ sentText }}</p>
+    <p v-if="sentText" class="rounded-2xl rounded-tr-md px-3.5 py-2.5 font-prose text-base leading-relaxed whitespace-pre-wrap" :class="[view === 'failed' ? 'bg-danger/10' : 'bg-accent/20', { 'opacity-70': view === 'sending' }]">{{ sentText }}</p>
   </section>
 </template>

@@ -1,4 +1,4 @@
-// NOTE: companion_tools.go 是 AI 陪玩的工具集：读取类工具返回字段化 XML，写入类工具有每次运行的配额，
+// NOTE: companion_tools.go 是 AI 陪玩的工具集：读取类工具返回字段化 XML，写笔记有每次运行的配额，
 // submit_action 是唯一的结束工具（solo，不能与其他工具同轮）。所有工具都经 CompanionEnv 访问房间，
 // 可见性过滤由 env 负责；这里再按「网页上玩家能看到什么」约束渲染的字段，不渲染 KP 私有的会话记忆等。
 // 拒绝一律写 SYSTEM REJECT: …（本次调用不产生副作用），与 Director / Compiler 工具的约定一致。
@@ -22,9 +22,7 @@ const (
 	companionToolViewCharacter = "view_character"
 	companionToolViewParty     = "view_party"
 	companionToolViewHandbook  = "view_handbook"
-	companionToolReadOOC       = "read_ooc"
 	companionToolWriteNote     = "write_note"
-	companionToolPostOOC       = "post_ooc"
 	companionToolSubmitAction  = "submit_action"
 )
 
@@ -32,12 +30,8 @@ const (
 const companionSubmitOK = "已提交。"
 
 const (
-	// 每次运行的写入配额：陪玩不应该刷屏。
-	companionOOCQuota  = 2
-	companionNoteQuota = 3
-
-	// 单条长度上限，与网页端一致（OOC 500 字、笔记 1000 字）。
-	companionOOCMaxRunes  = 500
+	// NOTE: 笔记按每次运行限制条数，单条长度上限与网页端一致。
+	companionNoteQuota    = 3
 	companionNoteMaxRunes = 1000
 	// companionAnswerMaxRunes 与前端 ask.ts 的 CHAT_MAX_CHARS 和服务端 ChatStream 的上限一致。
 	companionAnswerMaxRunes = 2000
@@ -45,9 +39,7 @@ const (
 	companionReadMessagesDefault = 20
 	companionReadMessagesMax     = 50
 	// companionReadBudget 是一次 read_messages 返回的字符预算，超出时保留最新的。
-	companionReadBudget     = 20_000
-	companionReadOOCDefault = 15
-	companionReadOOCMax     = 30
+	companionReadBudget = 20_000
 )
 
 // companionCleanOptions 与前端 askOptions 一致：每项去首尾空白、丢弃空串，不去重也不改顺序。
@@ -81,7 +73,7 @@ type companionSession struct {
 	view   CompanionView
 	selfID uint
 
-	noteUsed, oocUsed int
+	noteUsed int
 
 	submitted bool // submit_action 成功
 	notAsked  bool // 提交时发现点名已变化
@@ -112,12 +104,8 @@ func (s *companionSession) dispatch(_ context.Context, call llm.ToolCall) toolOu
 		return s.viewParty(call.Arguments)
 	case companionToolViewHandbook:
 		return s.viewHandbook(call.Arguments)
-	case companionToolReadOOC:
-		return s.readOOC(call.Arguments)
 	case companionToolWriteNote:
 		return s.writeNote(call.Arguments)
-	case companionToolPostOOC:
-		return s.postOOC(call.Arguments)
 	case companionToolSubmitAction:
 		return s.submitAction(call.Arguments)
 	}
@@ -159,17 +147,6 @@ func companionTools() []scripterTool {
 			Parameters:  jsonSchemaObject(`{"type": "object", "properties": {}, "required": []}`),
 		}},
 		{def: llm.ToolDefinition{
-			Name:        companionToolReadOOC,
-			Description: "查看桌边闲聊（OOC）：玩家之间的场外交流，不会进入KP的叙事。按时间从旧到新返回最近的若干条，最多 30 条。",
-			Parameters: jsonSchemaObject(`{
-				"type": "object",
-				"properties": {
-					"limit": {"type": "integer", "description": "条数，默认 15，最多 30"}
-				},
-				"required": []
-			}`),
-		}},
-		{def: llm.ToolDefinition{
 			Name:        companionToolWriteNote,
 			Description: "在笔记板上记一条线索或推理。shared 默认 true，全队可见；设为 false 则只有你自己看得到。每次运行最多写 3 条，只记真正重要的内容。",
 			Parameters: jsonSchemaObject(`{
@@ -177,17 +154,6 @@ func companionTools() []scripterTool {
 				"properties": {
 					"content": {"type": "string", "description": "笔记内容，最多 1000 字"},
 					"shared": {"type": "boolean", "description": "是否共享给全队，默认 true"}
-				},
-				"required": ["content"]
-			}`),
-		}},
-		{def: llm.ToolDefinition{
-			Name:        companionToolPostOOC,
-			Description: "在桌边闲聊（OOC）里说一句场外的话，所有玩家可见。每次运行最多 2 条，保持简短，不要用它来行动。",
-			Parameters: jsonSchemaObject(`{
-				"type": "object",
-				"properties": {
-					"content": {"type": "string", "description": "闲聊内容，最多 500 字"}
 				},
 				"required": ["content"]
 			}`),
@@ -305,36 +271,6 @@ func (s *companionSession) viewHandbook(raw string) toolOutcome {
 		return companionReject("读取手册失败：%v", err)
 	}
 	return toolOutcome{result: "<handbook format=\"json\">\n" + xmlEscape(text) + "\n</handbook>"}
-}
-
-func (s *companionSession) readOOC(raw string) toolOutcome {
-	var args struct {
-		Limit int `json:"limit"`
-	}
-	if err := decodeStrict(raw, &args); err != nil {
-		return companionBadArgs(companionToolReadOOC, err)
-	}
-	limit := companionClamp(args.Limit, companionReadOOCDefault, companionReadOOCMax)
-	rows, err := s.env.OOC(limit)
-	if err != nil {
-		return companionReject("读取桌边闲聊失败：%v", err)
-	}
-	sort.SliceStable(rows, func(i, j int) bool { return rows[i].ID < rows[j].ID })
-	if len(rows) > limit {
-		rows = rows[len(rows)-limit:]
-	}
-	var sb strings.Builder
-	fmt.Fprintf(&sb, "<ooc_messages count=\"%d\">\n", len(rows))
-	for _, r := range rows {
-		self := ""
-		if s.selfID != 0 && r.UserID == s.selfID {
-			self = "true"
-		}
-		fmt.Fprintf(&sb, "<ooc id=\"%d\"%s>%s</ooc>\n", r.ID,
-			companionAttrs("from", r.Username, "character", r.CharacterName, "self", self), xmlEscape(strings.TrimSpace(r.Content)))
-	}
-	sb.WriteString("</ooc_messages>")
-	return toolOutcome{result: sb.String()}
 }
 
 // renderCompanionCharacter 渲染自己的完整卡面。不含 SessionMemory：那是 KP 跨轮记住的隐藏信息，玩家看不到。
@@ -482,30 +418,6 @@ func (s *companionSession) writeNote(raw string) toolOutcome {
 		scope = "全队可见"
 	}
 	return toolOutcome{result: fmt.Sprintf("已记录笔记（%s）。本次还可以写 %d 条笔记。", scope, companionNoteQuota-s.noteUsed)}
-}
-
-func (s *companionSession) postOOC(raw string) toolOutcome {
-	var args struct {
-		Content string `json:"content"`
-	}
-	if err := decodeStrict(raw, &args); err != nil {
-		return companionBadArgs(companionToolPostOOC, err)
-	}
-	content := strings.TrimSpace(args.Content)
-	if content == "" {
-		return companionReject("闲聊内容不能为空。")
-	}
-	if n := utf8.RuneCountInString(content); n > companionOOCMaxRunes {
-		return companionReject("桌边消息最多 %d 字（当前 %d 字），请缩短。", companionOOCMaxRunes, n)
-	}
-	if s.oocUsed >= companionOOCQuota {
-		return companionReject("本次最多发 %d 条桌边消息，配额已用完。", companionOOCQuota)
-	}
-	if err := s.env.PostOOC(content); err != nil {
-		return companionReject("发送桌边消息失败：%v", err)
-	}
-	s.oocUsed++
-	return toolOutcome{result: fmt.Sprintf("已发送桌边消息。本次还可以发 %d 条。", companionOOCQuota-s.oocUsed)}
 }
 
 // ---------------------------------------------------------------------------

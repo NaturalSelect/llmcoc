@@ -1122,14 +1122,38 @@ describe('roomState', () => {
     expect(RS.parseTimePoint(null)).toBeNull()
   })
 
-  test('ooc_message 帧：按 id 排序去重，他人消息累加未读、自己消息不加未读', () => {
-    const room = liveRoom({ seq: 10, userId: 3 })
-    feed(room, F(11, 'ooc_message', { id: 2, user_id: 4, username: 'bob', character_name: '鲍勃', content: '先查书房' }))
-    feed(room, F(12, 'ooc_message', { id: 1, user_id: 3, username: 'me', character_name: '艾米', content: '收到' }))
-    feed(room, F(13, 'ooc_message', { id: 2, user_id: 4, username: 'bob', content: '重复' }))
-    expect(room.ooc.map((m) => m.id)).toStrictEqual([1, 2])
-    expect(room.ooc[1].character_name).toBe('鲍勃')
-    expect(room.oocUnread).toBe(1)
+  test('桌边历史与实时帧按 id 合并去重，不覆盖先到的正文，也不占用游戏消息 id', () => {
+    const room = liveRoom()
+    const session_id = room.sessionId
+    const bob = { id: 2, session_id, user_id: 4, username: 'bob', content: '先查书房' }
+    const me = { id: 1, session_id, user_id: 3, username: 'me', content: '收到' }
+    feed(room, F(11, 'message_new', { message: msg(2, { content: '门关着。' }) }))
+    feed(room, F(12, 'ooc_message', bob))
+    RS.mergeOoc(room, [{ ...me, id: 3 }, { ...bob, content: '重复' }, me, me])
+    feed(room, F(13, 'ooc_message', me))
+    expect(room.ooc.map((m) => m.id)).toEqual([1, 2, 3])
+    expect(room.ooc[1]).toMatchObject(bob)
+    expect(room.messages).toHaveLength(1)
+    expect(room.byId[2].content).toBe('门关着。')
+  })
+
+  test('桌边历史与实时帧都只接受本房间、正整数 id 和非空文本，非法数据不占用 id', () => {
+    const room = liveRoom()
+    const valid = { id: 1, session_id: room.sessionId, user_id: 4, username: 'bob', content: '先查书房' }
+    const invalid = [
+      ...[0, -1, 1.5, '1'].map((id) => ({ ...valid, id })),
+      { id: 1, content: '缺少房间' },
+      { ...valid, session_id: 999 },
+      { ...valid, session_id: String(room.sessionId) },
+      { ...valid, content: ' \n ' },
+      { ...valid, content: 123 },
+    ]
+    RS.mergeOoc(room, [null, 'bad', ...invalid])
+    expect(room.ooc).toEqual([])
+    invalid.forEach((data, i) => feed(room, F(11 + i, 'ooc_message', data)))
+    expect(room.ooc).toEqual([])
+    RS.mergeOoc(room, [valid])
+    expect(room.ooc).toMatchObject([valid])
   })
 
   test('classifier_log 帧：并入 room.classifierLogs，同 id 以后到的为准，乱序到达仍保持 id 升序；临时帧不推进 lastSeq', () => {

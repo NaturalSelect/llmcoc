@@ -1,5 +1,5 @@
 // NOTE: companion.go 调度房间里的 AI 陪玩。KP 的周期结束后如果点名了 bot 用户，就在后台启动一次 agent.RunCompanion；
-// AI 通过 companionEnv 看到的房间内容和提交的回应，都走与真人相同的核心函数（submitTurn、postOOC、createNote、buildHandbook），
+// AI 通过 companionEnv 查看游戏消息、提交回应、写笔记和查看手册，复用真人路径的核心函数（submitTurn、createNote、buildHandbook），
 // 所以可见性过滤、点名闸门、广播都不另写一套。任务登记仿照 activeFloors：房主点继续、结束游戏、关机时取消。
 package handlers
 
@@ -377,18 +377,6 @@ func (e *companionEnv) Handbook() (string, error) {
 	return string(raw), nil
 }
 
-func (e *companionEnv) OOC(limit int) ([]models.SessionOOCMessage, error) {
-	if limit <= 0 || limit > oocHistoryLimit {
-		limit = oocHistoryLimit
-	}
-	var msgs []models.SessionOOCMessage
-	if err := models.DB.Where("session_id = ?", e.sessionID).Order("id DESC").Limit(limit).Find(&msgs).Error; err != nil {
-		return nil, err
-	}
-	slices.Reverse(msgs)
-	return msgs, nil
-}
-
 // Submit 与真人一样先过输入分类器，再走相同的 submitTurn。点名已变化或房主已让 KP 接管时返回 ErrCompanionNotAsked，
 // 被分类器拦下时返回 ErrCompanionInputBlocked（不落库，AI 可改写重提）。
 func (e *companionEnv) Submit(content string) error {
@@ -414,17 +402,6 @@ func (e *companionEnv) WriteNote(content string, shared bool) error {
 		return err
 	}
 	if _, terr := createNote(session, e.botID, content, shared); terr != nil {
-		return terr
-	}
-	return nil
-}
-
-func (e *companionEnv) PostOOC(content string) error {
-	session, err := e.loadSession()
-	if err != nil {
-		return err
-	}
-	if _, terr := postOOC(session, e.botID, "", content); terr != nil {
 		return terr
 	}
 	return nil

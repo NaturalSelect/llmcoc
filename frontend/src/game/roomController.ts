@@ -196,7 +196,7 @@ export class RoomController {
         const effects = RS.onHello(room, frame)
         this.runEffects(room, effects, gen)
         // NOTE: 有快照要拉时等快照应用后再通知（fetchSnapshot）；无缝重连没有快照可等，hello 就是对齐的时刻
-        if (!effects.includes('fetchSnapshot')) this.deps.onSynced?.()
+        if (!effects.includes('fetchSnapshot')) this.onSynced(room)
         return
       }
       const verdict = RS.acceptFrame(room, frame)
@@ -293,7 +293,7 @@ export class RoomController {
       const effects = RS.applySnapshot(room, { session, messages: messages || [], chatStatus })
       this.runEffects(room, effects, gen)
       this.deps.onSnapshot?.()
-      this.deps.onSynced?.()
+      this.onSynced(room)
     } catch (e) {
       if (this.room.value !== room || this.gen !== gen) return
       const status = errStatus(e)
@@ -315,6 +315,20 @@ export class RoomController {
           // 已关闭的连接再 close 可能抛错，忽略
         }
       }
+    }
+  }
+
+  private onSynced(room: Room): void {
+    void this.loadOocHistory(room)
+    this.deps.onSynced?.()
+  }
+
+  private async loadOocHistory(room: Room): Promise<void> {
+    try {
+      const history = await this.deps.api<unknown>('GET', `/api/sessions/${room.sessionId}/ooc`)
+      if (this.room.value === room && Array.isArray(history)) RS.mergeOoc(room, history)
+    } catch {
+      // NOTE: 桌边历史同步失败不影响游戏，下次重连再补拉。
     }
   }
 
@@ -376,6 +390,21 @@ export class RoomController {
   // ═══════════════════════════════════════════════════════
   // 命令
   // ═══════════════════════════════════════════════════════
+  async sendOoc(text: string): Promise<boolean> {
+    const room = this.room.value
+    const content = text.trim()
+    if (!room || !content || [...content].length > RS.OOC_MAX_CHARS) return false
+    try {
+      const created = await this.deps.api<unknown>('POST', `/api/sessions/${room.sessionId}/ooc`, { content })
+      if (this.room.value !== room) return false
+      RS.mergeOoc(room, [created])
+      return true
+    } catch (e) {
+      if (this.room.value === room) this.deps.toast(errMessage(e), 'error')
+      return false
+    }
+  }
+
   async sendChat(text: string): Promise<boolean> {
     const room = this.room.value
     if (!room) return false

@@ -309,7 +309,7 @@ KP 这一个周期结束。
 
 #### `ooc_message`
 
-桌边讨论（OOC）的新消息，由 `POST /api/sessions/:id/ooc` 发布，载荷为单条 `SessionOOCMessage`。对房间内所有订阅者广播，不进入 KP 叙事流。
+桌边讨论（OOC）的新消息，由 `POST /api/sessions/:id/ooc` 发布，载荷为单条 `SessionOOCMessage`。对房间内所有订阅者广播，不进入游戏消息或任何模型请求。进房和重连后用 `GET /api/sessions/:id/ooc` 补拉近期桌边消息，与回执和实时事件按桌边消息 ID 合并去重。桌边与游戏消息的 ID 独立，只在前端展示时按创建时间交错排列。
 
 #### `handbook_update`
 

@@ -4,6 +4,7 @@ import { mount, flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory } from 'vue-router'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+import SpeechBubble from '@/components/game/SpeechBubble.vue'
 import { createAppRouter } from '@/router'
 import { useAuthStore } from '@/stores/auth'
 import { useUiStore } from '@/stores/ui'
@@ -50,6 +51,15 @@ const askMessage = {
   floor: 1,
   created_at: '2026-11-28T10:00:20',
   meta: { options: ['推门进去', '绕到后院'], ask: { user_ids: [2], names: ['爱丽丝'] } },
+}
+
+const tableMessage = {
+  id: 4,
+  session_id: 7,
+  user_id: 2,
+  username: 'alice',
+  content: '休息五分钟吧。',
+  created_at: '2026-11-28T10:00:40',
 }
 
 const eventMessage = {
@@ -137,6 +147,8 @@ interface Setup {
   hostId?: number
   spotlight?: Record<string, unknown>
   extraMessages?: Array<Record<string, unknown>>
+  oocHistory?: Array<Record<string, unknown>>
+  oocPost?: Response
   players?: Array<Record<string, unknown>>
   status?: string
   asAdmin?: boolean
@@ -148,7 +160,10 @@ interface Setup {
   kpDebugRespond?: () => Promise<Response> | Response
 }
 
-async function setup({ hostId = 1, spotlight = SPOT_ME, extraMessages = [], players, status = 'playing', asAdmin = false, maxPlayers, handbook, classifierLogs, classifierRespond, kpDebugRespond }: Setup = {}) {
+async function setup({
+  hostId = 1, spotlight = SPOT_ME, extraMessages = [], oocHistory = [], oocPost,
+  players, status = 'playing', asAdmin = false, maxPlayers, handbook, classifierLogs, classifierRespond, kpDebugRespond,
+}: Setup = {}) {
   const fetchCalls: Array<{ method: string; path: string }> = []
   const classifier = { logs: classifierLogs ?? [] }
   const session = {
@@ -174,6 +189,9 @@ async function setup({ hostId = 1, spotlight = SPOT_ME, extraMessages = [], play
       if (path === '/api/sessions/7/chat-status' || path === '/api/sessions/8/chat-status') {
         return json({ kp_running: false, submitted: false, floor: null, spotlight, waiting: { pending: 1, total: 1, submitted_names: [], pending_names: ['爱丽丝'] } })
       }
+      if (path === '/api/sessions/7/ooc' && method === 'POST') return oocPost ?? json(tableMessage)
+      if (path === '/api/sessions/7/ooc' && method === 'GET') return json(oocHistory)
+      if (path === '/api/sessions/8/ooc' && method === 'GET') return json([])
       if (path === '/api/sessions/7/chat') return json({}, 202)
       if (path === '/api/sessions/7/handbook' && handbook) return json(handbook)
       if (path === '/api/sessions/7/companion-cards') {
@@ -220,6 +238,18 @@ afterEach(() => {
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
+
+type Wrapper = Awaited<ReturnType<typeof setup>>['wrapper']
+const OOC_INPUT = 'footer textarea[aria-label="桌边讨论输入"]'
+const ACTION_INPUT = 'footer textarea[aria-label="行动或台词"]'
+const OOC_SUBMIT = 'footer button[aria-label="发送桌边消息"]'
+const ACTION_SUBMIT = 'footer button[aria-label="提交角色行动"]'
+
+function footerButton(wrapper: Wrapper, text: string) {
+  const button = wrapper.findAll('footer button').find((b) => b.text() === text)
+  if (!button) throw new Error(`底栏里没有「${text}」按钮`)
+  return button
+}
 
 describe('GameView', () => {
   test('进房后渲染头部、状态条、历史消息和问题卡；连接带 token', async () => {
@@ -435,13 +465,160 @@ describe('GameView', () => {
     admin.wrapper.unmount()
   })
 
-  test('勾选推荐行动并提交：按表单发送，成功后收成「已提交」摘要', async () => {
+  test('被点名时仍默认桌边，两份草稿独立，桌边发 JSON、角色行动发表单', async () => {
+    const { wrapper } = await setup()
+    const posts = () => vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === 'POST')
+    expect(wrapper.get('section[aria-label="KP 点名"]').text()).toContain('绕到后院')
+    expect(footerButton(wrapper, '玩家 · 桌边').attributes('aria-pressed')).toBe('true')
+    expect(footerButton(wrapper, '角色 · 行动').attributes('aria-pressed')).toBe('false')
+    expect(wrapper.find(ACTION_INPUT).exists()).toBe(false)
+    await wrapper.get(OOC_INPUT).setValue(` ${tableMessage.content} `)
+    await footerButton(wrapper, '角色 · 行动').trigger('click')
+    expect(wrapper.find(OOC_INPUT).exists()).toBe(false)
+    expect(wrapper.get(ACTION_INPUT).element).toHaveProperty('value', '')
+    await wrapper.get(ACTION_INPUT).setValue('我推开门。')
+    await footerButton(wrapper, '玩家 · 桌边').trigger('click')
+    expect(wrapper.get(OOC_INPUT).element).toHaveProperty('value', ` ${tableMessage.content} `)
+    expect(posts()).toHaveLength(0)
+
+    await wrapper.get(OOC_SUBMIT).trigger('click')
+    await flushPromises()
+    expect(posts().map(([path]) => path)).toEqual(['/api/sessions/7/ooc'])
+    const request = posts()[0][1]!
+    expect(new Headers(request.headers).get('Content-Type')).toBe('application/json')
+    expect(JSON.parse(String(request.body))).toEqual({ content: tableMessage.content })
+    expect(wrapper.get('[role="log"]').text()).toContain(tableMessage.content)
+    expect(wrapper.get(OOC_INPUT).element).toHaveProperty('value', '')
+    expect(wrapper.find('[data-testid="ask-sent"]').exists()).toBe(false)
+
+    await footerButton(wrapper, '角色 · 行动').trigger('click')
+    expect(wrapper.get(ACTION_INPUT).element).toHaveProperty('value', '我推开门。')
+    await wrapper.get(ACTION_SUBMIT).trigger('click')
+    await flushPromises()
+    expect(posts().map(([path]) => path)).toEqual(['/api/sessions/7/ooc', '/api/sessions/7/chat'])
+    const form = posts()[1][1]?.body
+    expect(form).toBeInstanceOf(FormData)
+    expect((form as FormData).get('content')).toBe('我推开门。')
+    expect(wrapper.get('[data-testid="ask-sent"]').text()).toContain('我推开门。')
+    expect(footerButton(wrapper, '角色 · 行动').attributes('aria-pressed')).toBe('true')
+    expect(wrapper.find('footer textarea').exists()).toBe(false)
+    await footerButton(wrapper, '玩家 · 桌边').trigger('click')
+    expect(wrapper.get(OOC_INPUT).element).toHaveProperty('value', '')
+    wrapper.unmount()
+  })
+
+  test('桌边发送失败保留草稿，提示原因，不改发角色行动', async () => {
+    const { wrapper, fetchCalls } = await setup({ oocPost: json({ error: '桌边发送失败' }, 403) })
+    await wrapper.get(OOC_INPUT).setValue(tableMessage.content)
+    await wrapper.get(OOC_SUBMIT).trigger('click')
+    await flushPromises()
+    expect(fetchCalls.filter((c) => c.method === 'POST')).toEqual([{ method: 'POST', path: '/api/sessions/7/ooc' }])
+    expect(useUiStore().toasts.map((t) => t.message)).toContain('桌边发送失败')
+    expect(wrapper.get(OOC_INPUT).element).toHaveProperty('value', tableMessage.content)
+    expect(wrapper.get(OOC_SUBMIT).attributes('disabled')).toBeUndefined()
+    expect(wrapper.get('[role="log"]').text()).not.toContain(tableMessage.content)
+    wrapper.unmount()
+  })
+
+  test('KP 开始推进、收到桌边消息和再次点名都不会切走玩家草稿或自动提交', async () => {
+    const { wrapper, ws, fetchCalls } = await setup({ spotlight: SPOT_KP })
+    await wrapper.get(OOC_INPUT).setValue('要不要先对一下线索？')
+    ws.recv(4, 'floor_start', { floor: 2 })
+    await flushPromises()
+    expect(wrapper.get(OOC_INPUT).element).toHaveProperty('value', '要不要先对一下线索？')
+    ws.recv(5, 'ooc_message', tableMessage)
+    ws.recv(6, 'message_new', { message: { ...askMessage, id: 4, floor: 2 } })
+    ws.recv(7, 'spotlight', SPOT_ME)
+    ws.recv(8, 'floor_end', { floor: 2, reason: 'ask' })
+    await flushPromises()
+    expect(wrapper.get('[role="log"]').text()).toContain(tableMessage.content)
+    expect(wrapper.findAll('section[aria-label="KP 点名"]')).toHaveLength(1)
+    expect(footerButton(wrapper, '玩家 · 桌边').attributes('aria-pressed')).toBe('true')
+    expect(footerButton(wrapper, '角色 · 行动').attributes('aria-pressed')).toBe('false')
+    expect(wrapper.get(OOC_INPUT).element).toHaveProperty('value', '要不要先对一下线索？')
+    expect(fetchCalls.some((c) => c.method === 'POST')).toBe(false)
+    wrapper.unmount()
+  })
+
+  test('同 id 的桌边与角色发言按时间穿插，桌边只署用户名；小说模式只保留游戏发言', async () => {
+    const { wrapper, ws } = await setup({
+      spotlight: SPOT_KP,
+      extraMessages: [playerMessage(4, 2)],
+      oocHistory: [{ ...tableMessage, character_name: '爱丽丝' }],
+    })
+    const log = wrapper.get('[role="log"]')
+    const text = log.text()
+    expect(text).toContain(askMessage.content)
+    expect(text.indexOf(tableMessage.content)).toBeGreaterThan(text.indexOf(askMessage.content))
+    expect(text.indexOf('行动4')).toBeGreaterThan(text.indexOf(tableMessage.content))
+    const bubbles = wrapper.findAllComponents(SpeechBubble)
+    const table = bubbles.find((b) => b.text().includes('玩家 · 桌边'))!
+    const character = bubbles.find((b) => b.text().includes('行动4'))!
+    expect(table.get('p').text()).toBe(tableMessage.content)
+    expect(table.text()).toContain('alice')
+    expect(table.text()).not.toContain('爱丽丝')
+    expect(table.get('p').classes()).toContain('font-sans')
+    expect(character.text()).toContain('爱丽丝')
+    expect(character.text()).not.toContain('玩家 · 桌边')
+    expect(character.get('p').classes()).toContain('font-prose')
+
+    const novel = wrapper.get('button[aria-label="小说阅读模式"]')
+    await novel.trigger('click')
+    ws.recv(4, 'ooc_message', { ...tableMessage, id: 5, content: '休息结束。' })
+    await flushPromises()
+    expect(log.text()).not.toContain('玩家 · 桌边')
+    expect(log.text()).not.toContain(tableMessage.content)
+    expect(log.text()).not.toContain('休息结束。')
+    expect(log.text()).toContain('行动4')
+    await novel.trigger('click')
+    expect(log.text()).toContain(tableMessage.content)
+    expect(log.text()).toContain('休息结束。')
+    wrapper.unmount()
+  })
+
+  test('完整战报也不导出同一消息流里的桌边讨论', async () => {
+    const { wrapper } = await setup({ oocHistory: [tableMessage], extraMessages: [playerMessage(4, 2)] })
+    const createObjectURL = vi.fn((_blob: Blob) => 'blob:replay')
+    vi.stubGlobal('URL', { createObjectURL, revokeObjectURL: vi.fn() })
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    await wrapper.get('button[aria-label="导出 Markdown 战报"]').trigger('click')
+    const markdown = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader()
+      reader.onload = () => resolve(String(reader.result))
+      reader.onerror = () => reject(reader.error)
+      reader.readAsText(createObjectURL.mock.calls[0][0])
+    })
+    expect(markdown).toContain('行动4')
+    expect(markdown).not.toContain(tableMessage.content)
+    wrapper.unmount()
+  })
+
+  test('问题卡的快捷填入切到角色，物品工具只修改角色草稿', async () => {
+    const { wrapper, fetchCalls } = await setup({
+      players: [{ user_id: 2, character_card: { name: '爱丽丝', madness_state: 'temporary', inventory: [{ name: '怀表', count: 1 }] } }],
+    })
+    await wrapper.get(OOC_INPUT).setValue('等我一下')
+    const ask = wrapper.get('section[aria-label="KP 点名"]')
+    await ask.findAll('button').find((b) => b.text().includes('请求现实检定'))!.trigger('click')
+    await flushPromises()
+    expect(wrapper.get<HTMLTextAreaElement>(ACTION_INPUT).element.value).toContain('现实检定')
+    await footerButton(wrapper, '物品').trigger('click')
+    await footerButton(wrapper, '怀表').trigger('click')
+    expect(wrapper.get<HTMLTextAreaElement>(ACTION_INPUT).element.value).toContain('我取出「怀表」')
+    await footerButton(wrapper, '玩家 · 桌边').trigger('click')
+    expect(wrapper.get(OOC_INPUT).element).toHaveProperty('value', '等我一下')
+    expect(fetchCalls.some((c) => c.method === 'POST')).toBe(false)
+    wrapper.unmount()
+  })
+
+  test('勾选推荐行动切到角色但不自动提交，成功后收成「已提交」摘要', async () => {
     const { wrapper, fetchCalls } = await setup()
     const option = wrapper.findAll('button').find((b) => b.text().includes('绕到后院'))!
     await option.trigger('click')
-    const textarea = wrapper.find('textarea')
-    await textarea.setValue('小心点')
-    const submit = wrapper.findAll('button').find((b) => b.text() === '提交')!
+    expect(footerButton(wrapper, '角色 · 行动').attributes('aria-pressed')).toBe('true')
+    expect(fetchCalls.some((c) => c.method === 'POST')).toBe(false)
+    await wrapper.get(ACTION_INPUT).setValue('小心点')
+    const submit = wrapper.get(ACTION_SUBMIT)
     expect(submit.attributes('disabled')).toBeUndefined()
     await submit.trigger('click')
     await flushPromises()
@@ -449,7 +626,12 @@ describe('GameView', () => {
     expect(fetchCalls).toContainEqual({ method: 'POST', path: '/api/sessions/7/chat' })
     expect(wrapper.text()).toContain('已提交你的行动')
     expect(wrapper.text()).toContain('绕到后院')
-    expect(wrapper.find('textarea').exists()).toBe(false)
+    expect(wrapper.find('footer textarea').exists()).toBe(false)
+    await footerButton(wrapper, '玩家 · 桌边').trigger('click')
+    await wrapper.get('[data-testid="ask-sent"]').get('button').trigger('click')
+    await flushPromises()
+    expect(footerButton(wrapper, '角色 · 行动').attributes('aria-pressed')).toBe('true')
+    expect(wrapper.get(ACTION_INPUT).element).toHaveProperty('value', '绕到后院\n小心点')
     wrapper.unmount()
   })
 
@@ -468,10 +650,10 @@ describe('GameView', () => {
     return calls
   }
 
-  async function fillAndSubmit(wrapper: Awaited<ReturnType<typeof setup>>['wrapper']) {
+  async function fillAndSubmit(wrapper: Wrapper) {
     await wrapper.findAll('button').find((b) => b.text().includes('绕到后院'))!.trigger('click')
-    await wrapper.find('textarea').setValue('小心点')
-    await wrapper.findAll('button').find((b) => b.text() === '提交')!.trigger('click')
+    await wrapper.get(ACTION_INPUT).setValue('小心点')
+    await wrapper.get(ACTION_SUBMIT).trigger('click')
     await flushPromises()
   }
 
@@ -487,8 +669,9 @@ describe('GameView', () => {
     expect(sent.text()).toContain('发送中')
     expect(sent.text()).toContain('绕到后院')
     expect(sent.text()).toContain('小心点')
-    expect(wrapper.find('textarea').exists()).toBe(false)
-    expect(wrapper.findAll('button').some((b) => b.text() === '提交' || b.text().includes('修改'))).toBe(false)
+    expect(wrapper.find('footer textarea').exists()).toBe(false)
+    expect(wrapper.find('footer button[type="submit"]').exists()).toBe(false)
+    expect(sent.text()).not.toContain('修改')
     expect(calls.count).toBe(1)
 
     release(json({}, 202))
@@ -530,9 +713,13 @@ describe('GameView', () => {
     expect(wrapper.find('[data-testid="ask-sent"]').attributes('data-state')).toBe('failed')
     expect(useUiStore().toasts.map((t) => t.message)).toContain('网络错误，请重试')
 
+    await footerButton(wrapper, '玩家 · 桌边').trigger('click')
+    await wrapper.get(OOC_INPUT).setValue('我再想想')
     await wrapper.findAll('button').find((b) => b.text().includes('修改'))!.trigger('click')
+    await flushPromises()
+    expect(footerButton(wrapper, '角色 · 行动').attributes('aria-pressed')).toBe('true')
     expect(wrapper.find('[data-testid="ask-sent"]').exists()).toBe(false)
-    expect((wrapper.find('textarea').element as HTMLTextAreaElement).value).toBe('小心点')
+    expect(wrapper.get(ACTION_INPUT).element).toHaveProperty('value', '小心点')
     const picked = wrapper.findAll('button').find((b) => b.text().includes('绕到后院'))!
     expect(picked.attributes('aria-pressed')).toBe('true')
     wrapper.unmount()
@@ -540,7 +727,8 @@ describe('GameView', () => {
 
   test('回车发送，换行、长按和输入法确认都不会误发', async () => {
     const { wrapper, fetchCalls } = await setup()
-    const box = wrapper.get('footer textarea')
+    await footerButton(wrapper, '角色 · 行动').trigger('click')
+    const box = wrapper.get(ACTION_INPUT)
     await box.setValue('我把门推开。')
     const sends = () => fetchCalls.filter((r) => r.path.endsWith('/chat'))
     for (const options of [{ shiftKey: true }, { isComposing: true }, { keyCode: 229 }, { repeat: true }]) {
@@ -576,20 +764,21 @@ describe('GameView', () => {
 
   test('没有推荐行动时仍可回复，断线保留草稿，恢复前不能发送', async () => {
     const { wrapper, ws, fetchCalls } = await setup({ extraMessages: [{ ...askMessage, id: 4, meta: { ask: askMessage.meta.ask } }] })
-    const input = wrapper.get('footer textarea')
+    await footerButton(wrapper, '角色 · 行动').trigger('click')
+    const input = wrapper.get(ACTION_INPUT)
     expect(wrapper.text()).not.toContain('推荐行动')
     await input.setValue('「你听见了吗？」')
     ws.onclose?.()
     await flushPromises()
-    expect(input.attributes('disabled')).toBeDefined()
-    expect(wrapper.get('footer button[type="submit"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.get(ACTION_INPUT).attributes('disabled')).toBeDefined()
+    expect(wrapper.get(ACTION_SUBMIT).attributes('disabled')).toBeDefined()
     await input.trigger('keydown', { key: 'Enter' })
     expect(fetchCalls.some((r) => r.path.endsWith('/chat'))).toBe(false)
     document.dispatchEvent(new Event('visibilitychange'))
     FakeWS.all[FakeWS.all.length - 1].recv(0, 'hello', { epoch: 'E1', seq: 3 })
     await flushPromises()
-    expect(wrapper.get('footer textarea').element).toHaveProperty('value', '「你听见了吗？」')
-    expect(wrapper.get('footer button[type="submit"]').attributes('disabled')).toBeUndefined()
+    expect(wrapper.get(ACTION_INPUT).element).toHaveProperty('value', '「你听见了吗？」')
+    expect(wrapper.get(ACTION_SUBMIT).attributes('disabled')).toBeUndefined()
     wrapper.unmount()
   })
 
@@ -599,8 +788,9 @@ describe('GameView', () => {
     ws.recv(4, 'floor_start', { floor: 2 })
     ws.recv(5, 'message_new', { message: { id: 4, floor: 2, kind: 'writer', status: 'pending' } })
     await flushPromises()
-    const input = wrapper.get('footer textarea')
-    const submit = wrapper.get('footer button[type="submit"]')
+    await footerButton(wrapper, '角色 · 行动').trigger('click')
+    const input = wrapper.get(ACTION_INPUT)
+    const submit = wrapper.get(ACTION_SUBMIT)
     expect(input.attributes('disabled')).toBeUndefined()
     expect(input.attributes('placeholder')).toContain('草稿')
     expect(wrapper.text()).not.toContain('推荐行动')
@@ -620,7 +810,7 @@ describe('GameView', () => {
     expect(submit.attributes('disabled')).toBeDefined()
     ws.recv(9, 'floor_end', { floor: 2, reason: 'ask' })
     await flushPromises()
-    expect(wrapper.get('footer textarea').element).toBe(box)
+    expect(wrapper.get(ACTION_INPUT).element).toBe(box)
     expect(document.activeElement).toBe(box)
     expect(box.selectionStart).toBe(3)
     expect(box.value).toBe('等涨潮再推船。')
@@ -640,16 +830,17 @@ describe('GameView', () => {
     const { wrapper, ws, fetchCalls } = await setup({ spotlight: SPOT_KP })
     ws.recv(4, 'floor_start', { floor: 2 })
     await flushPromises()
-    await wrapper.get('textarea').setValue('我在门边等着。')
+    await footerButton(wrapper, '角色 · 行动').trigger('click')
+    await wrapper.get(ACTION_INPUT).setValue('我在门边等着。')
     ws.onclose?.()
     await flushPromises()
-    expect(wrapper.get('textarea').attributes('disabled')).toBeDefined()
+    expect(wrapper.get(ACTION_INPUT).attributes('disabled')).toBeDefined()
     document.dispatchEvent(new Event('visibilitychange'))
     const next = FakeWS.all.at(-1)!
     next.recv(0, 'hello', { epoch: 'E2', seq: 4 })
     next.recv(5, 'floor_start', { floor: 2 })
     await flushPromises()
-    const input = wrapper.get('footer textarea')
+    const input = wrapper.get(ACTION_INPUT)
     expect(input.element).toHaveProperty('value', '我在门边等着。')
     expect(input.attributes('disabled')).toBeUndefined()
     await input.trigger('keydown', { key: 'Enter' })
@@ -664,32 +855,34 @@ describe('GameView', () => {
     await fillAndSubmit(wrapper)
     ws.recv(4, 'floor_start', { floor: 2 })
     await flushPromises()
-    expect(wrapper.get('textarea').element).toHaveProperty('value', '')
-    await wrapper.get('textarea').setValue('我把本子合上。')
+    expect(wrapper.get(ACTION_INPUT).element).toHaveProperty('value', '')
+    await wrapper.get(ACTION_INPUT).setValue('我把本子合上。')
     ws.recv(5, 'message_new', { message: { ...askMessage, id: 5, floor: 2 } })
     ws.recv(6, 'spotlight', SPOT_ME)
     ws.recv(7, 'floor_end', { floor: 2, reason: 'ask' })
     release(json({}, 202))
     await flushPromises()
-    expect(wrapper.get('textarea').element).toHaveProperty('value', '我把本子合上。')
+    expect(wrapper.get(ACTION_INPUT).element).toHaveProperty('value', '我把本子合上。')
     const options = wrapper.get('section[aria-label="KP 点名"]').findAll('button[aria-pressed]')
     expect(options.map((b) => b.attributes('aria-pressed'))).toEqual(['false', 'false'])
     expect(wrapper.find('[data-testid="ask-sent"]').exists()).toBe(false)
     wrapper.unmount()
   })
 
-  test('先轮到别人时保留草稿，切换房间后清空', async () => {
+  test('先轮到别人时保留角色草稿，切换房间后回到桌边并清空两份草稿', async () => {
     const { wrapper, ws, router } = await setup({ spotlight: SPOT_KP })
     ws.recv(4, 'floor_start', { floor: 2 })
     await flushPromises()
-    await wrapper.get('textarea').setValue('我递给她一杯水。')
+    await wrapper.get(OOC_INPUT).setValue('喝口水吧')
+    await footerButton(wrapper, '角色 · 行动').trigger('click')
+    await wrapper.get(ACTION_INPUT).setValue('我递给她一杯水。')
     ws.recv(5, 'spotlight', { user_ids: [3], names: ['鲍勃'] })
     ws.recv(6, 'floor_end', { floor: 2, reason: 'ask' })
     await flushPromises()
-    expect(wrapper.find('textarea').exists()).toBe(false)
+    expect(wrapper.find('footer textarea').exists()).toBe(false)
     ws.recv(7, 'floor_start', { floor: 3 })
     await flushPromises()
-    expect(wrapper.get('textarea').element).toHaveProperty('value', '我递给她一杯水。')
+    expect(wrapper.get(ACTION_INPUT).element).toHaveProperty('value', '我递给她一杯水。')
     await router.push('/sessions/8')
     await flushPromises()
     const next = FakeWS.all.at(-1)!
@@ -697,23 +890,38 @@ describe('GameView', () => {
     await flushPromises()
     next.recv(4, 'floor_start', { floor: 1 })
     await flushPromises()
-    expect(wrapper.get('textarea').element).toHaveProperty('value', '')
+    expect(footerButton(wrapper, '玩家 · 桌边').attributes('aria-pressed')).toBe('true')
+    expect(wrapper.get(OOC_INPUT).element).toHaveProperty('value', '')
+    await footerButton(wrapper, '角色 · 行动').trigger('click')
+    expect(wrapper.get(ACTION_INPUT).element).toHaveProperty('value', '')
     wrapper.unmount()
   })
 
-  test('旁观者与已死亡的调查员在 KP 回合没有草稿框', async () => {
+  test('非房主、非管理员的旁观者不能在桌边发言，也没有角色草稿入口', async () => {
+    const { wrapper, ws } = await setup({ spotlight: SPOT_KP, players: [] })
+    ws.recv(4, 'floor_start', { floor: 2 })
+    await flushPromises()
+    expect(wrapper.find('footer form').exists()).toBe(false)
+    expect(wrapper.find('footer textarea').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  test('旁观的管理员与已死亡的调查员在 KP 回合只能参与桌边讨论', async () => {
     for (const players of [[], [{ user_id: 2, character_card: { name: '爱丽丝', wound_state: 'dead' } }]]) {
       const { wrapper, ws } = await setup({ spotlight: SPOT_KP, players, asAdmin: true })
       ws.recv(4, 'floor_start', { floor: 2 })
       await flushPromises()
-      expect(wrapper.find('footer textarea').exists()).toBe(false)
+      expect(wrapper.find(OOC_INPUT).exists()).toBe(true)
+      expect(wrapper.findAll('footer button').some((b) => b.text() === '角色 · 行动')).toBe(false)
       wrapper.unmount()
     }
   })
 
   test('没有选择也没有输入时提交按钮不可用', async () => {
     const { wrapper } = await setup()
-    const submit = wrapper.findAll('button').find((b) => b.text() === '提交')!
+    expect(wrapper.get(OOC_SUBMIT).attributes('disabled')).toBeDefined()
+    await footerButton(wrapper, '角色 · 行动').trigger('click')
+    const submit = wrapper.get(ACTION_SUBMIT)
     expect(submit.attributes('disabled')).toBeDefined()
     wrapper.unmount()
   })
@@ -730,7 +938,7 @@ describe('GameView', () => {
     expect(wrapper.find('[role="status"]').element.parentElement?.querySelector('section')).toBeNull()
 
     await wrapper.findAll('button').find((b) => b.text().includes('推门进去'))!.trigger('click')
-    await wrapper.findAll('button').find((b) => b.text() === '提交')!.trigger('click')
+    await wrapper.get(ACTION_SUBMIT).trigger('click')
     await flushPromises()
     const done = log.findAll('section').find((s) => s.text().includes('已提交你的行动'))!
     expect(askArticle.element.nextElementSibling).toBe(done.element)
@@ -754,7 +962,8 @@ describe('GameView', () => {
     expect(log.text()).not.toContain('点名：')
     const reply = log.findAll('article').find((a) => a.text().includes(line))!
     expect(log.find('textarea').exists()).toBe(false)
-    expect(wrapper.get('footer textarea').attributes('aria-label')).toBe('行动或台词')
+    await footerButton(wrapper, '角色 · 行动').trigger('click')
+    expect(wrapper.find(ACTION_INPUT).exists()).toBe(true)
     expect(wrapper.findAll('textarea')).toHaveLength(1)
     await reply.get('button[title="收入线索板"]').trigger('click')
     expect((document.querySelector('#pin-clue-content') as HTMLTextAreaElement).value).toBe(line)
@@ -774,8 +983,9 @@ describe('GameView', () => {
     expect(log.findAll('article').at(-1)?.text()).toContain(line)
     expect(log.text()).not.toContain('推门进去')
     expect(wrapper.get('[role="status"]').text()).toContain('轮到你接话')
-    await wrapper.get('footer textarea').setValue('「车站那座。」')
-    await wrapper.get('footer textarea').trigger('keydown', { key: 'Enter' })
+    await footerButton(wrapper, '角色 · 行动').trigger('click')
+    await wrapper.get(ACTION_INPUT).setValue('「车站那座。」')
+    await wrapper.get(ACTION_INPUT).trigger('keydown', { key: 'Enter' })
     await flushPromises()
     expect(log.text()).toContain('已提交你的行动')
     ws.recv(4, 'floor_start', { floor: 3 })
@@ -784,7 +994,7 @@ describe('GameView', () => {
     ws.recv(7, 'spotlight', { user_ids: [1], names: ['鲍勃'], question: '', kp_floor: false })
     ws.recv(8, 'floor_end', { floor: 3, reason: 'ask' })
     await flushPromises()
-    expect(wrapper.find('textarea').exists()).toBe(false)
+    expect(wrapper.find('footer textarea').exists()).toBe(false)
     expect(wrapper.get('[role="status"]').text()).toContain('等 鲍勃 接话')
     expect(log.findAll('article').slice(-2).map((a) => a.text())).toEqual([expect.stringContaining(line), expect.stringContaining('车站那座')])
     wrapper.unmount()
@@ -799,10 +1009,10 @@ describe('GameView', () => {
     wrapper.unmount()
   })
 
-  test('没被点名时没有输入框；房主在 KP 空闲时能看到继续按钮', async () => {
-    const kpSpotlight = { user_ids: [], names: [], question: '', kp_floor: true, asked_me: false, stop: '' }
-    const { wrapper } = await setup({ hostId: 2, spotlight: kpSpotlight })
-    expect(wrapper.find('textarea').exists()).toBe(false)
+  test('KP 空闲时房主只有桌边输入框，并能看到继续按钮', async () => {
+    const { wrapper } = await setup({ hostId: 2, spotlight: SPOT_KP })
+    expect(wrapper.find(OOC_INPUT).exists()).toBe(true)
+    expect(wrapper.find(ACTION_INPUT).exists()).toBe(false)
     expect(wrapper.text()).toContain('让 KP 继续')
     wrapper.unmount()
   })
@@ -1184,7 +1394,6 @@ describe('GameView', () => {
 
 // NOTE: 分类器结果内嵌在消息流里（仅管理员）：玩家消息下是 chip，还没成为玩家消息的输入分类是独立行；非管理员的页面里没有任何相关内容，也不请求
 describe('GameView 分类器内嵌', () => {
-  type Wrapper = Awaited<ReturnType<typeof setup>>['wrapper']
   type Calls = Array<{ method: string; path: string }>
 
   const adminCalls = (calls: Calls) => calls.filter((c) => c.path.startsWith('/api/admin/sessions/'))
@@ -1633,6 +1842,20 @@ describe('GameView 滚动跟随', () => {
 
     expect(wrapper.find('section[aria-label="KP 点名"]').exists()).toBe(true)
     expect(log.scrollTop).toBe(1800)
+    wrapper.unmount()
+  })
+
+  test('桌边新消息提示正在翻阅的玩家，但不拉回底部', async () => {
+    const { wrapper, ws, geo, log, userScroll, settle } = await enterRoom()
+    userScroll(300)
+    ws.recv(4, 'ooc_message', tableMessage)
+    geo.height = 2250
+    await settle()
+    expect(log.scrollTop).toBe(300)
+    expect(wrapper.get('footer').text()).toContain('有新消息')
+    await footerButton(wrapper, '有新消息').trigger('click')
+    expect(log.scrollTop).toBe(1750)
+    expect(wrapper.get('footer').text()).not.toContain('有新消息')
     wrapper.unmount()
   })
 

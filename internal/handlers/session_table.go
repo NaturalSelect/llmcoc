@@ -101,14 +101,8 @@ func userIsAdminByID(userID uint) bool {
 	return u.Role == models.RoleAdmin
 }
 
-// postOOC 是没有 gin 上下文的调用方（AI 陪玩）的桌边闲聊入口：管理员身份只认库里的 role，其余与真人完全相同。
-// session 必须带 Players.CharacterCard。
-func postOOC(session models.GameSession, userID uint, username, content string) (models.SessionOOCMessage, *turnError) {
-	return saveOOC(session, userID, userIsAdminByID(userID), username, content)
-}
-
-// saveOOC 是 PostOOCMessage 去掉 gin 之后的核心：成员校验、内容校验、落库、广播 ooc_message。
-// isAdmin 由调用方给出：处理器传 isAdminUser(c, …)（它还认 JWT 里的 role），postOOC 传库里的 role。username 为空时查库。
+// NOTE: 桌边消息仅供真人交流，单独落库并广播 ooc_message，不进入任何模型的上下文。
+// session 必须带 Players.CharacterCard；isAdmin 由处理器判定，username 为空时查库。
 // NOTE: 处理器在解析请求体之前就先做了同一个成员校验（非成员发畸形 JSON 仍是 403 而不是 400），这里的校验对它是幂等的。
 func saveOOC(session models.GameSession, userID uint, isAdmin bool, username, content string) (models.SessionOOCMessage, *turnError) {
 	if !isSessionMemberOrHost(&session, userID, isAdmin) {
@@ -591,7 +585,7 @@ func createNote(session models.GameSession, userID uint, content string, shared 
 }
 
 // saveNote 是 CreateSessionNote 去掉 gin 之后的核心：成员校验、内容校验、落库，共享笔记还广播 handbook_update。
-// isAdmin、username 的含义同 saveOOC；署名取角色名，取不到才用 username，再取不到查库。
+// isAdmin 由调用方判定；署名取角色名，取不到才用 username，再取不到查库。
 // NOTE: 处理器在解析请求体之前就先做了同一个成员校验，这里的校验对它是幂等的。
 func saveNote(session models.GameSession, userID uint, isAdmin bool, username, content string, shared bool) (models.SessionNote, *turnError) {
 	if !isSessionMemberOrHost(&session, userID, isAdmin) {

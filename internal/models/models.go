@@ -366,7 +366,7 @@ type ChatMsg struct {
 }
 
 // AgentTranscript 持久化单个 agent 在某个会话里跨回合的完整原生消息链，按会话+AgentKey
-// (如 "director"、"companion")联合唯一，取代原来分散在 GameSession 上的历史字段：
+// (如 "director"、"companion:game")联合唯一，取代原来分散在 GameSession 上的历史字段：
 // internal/services/agent 包的 ContextManager(context_transcript.go)统一负责读写、
 // 按整轮 trim、以及在 head 末尾/已提交历史轮末尾标记 prompt cache 断点，具体设计见该文件。
 type AgentTranscript struct {
@@ -610,7 +610,7 @@ type SessionFavorite struct {
 	Session   GameSession `gorm:"foreignKey:SessionID" json:"-"`
 }
 
-// SessionOOCMessage 记录房间内的桌边闲聊(OOC)消息，仅用于玩家间交流，不会进入 KP 叙事历史或触发导演周期。
+// NOTE: SessionOOCMessage 仅供真人玩家在桌边交流，不发送给任何模型，也不触发导演周期。
 type SessionOOCMessage struct {
 	ID            uint      `gorm:"primaryKey;autoIncrement" json:"id"`
 	SessionID     uint      `gorm:"not null;index" json:"session_id"`
@@ -910,7 +910,7 @@ const (
 	AgentRoleParser              AgentRole = "parser"
 	// NOTE: Compiler 只提取开团信息、明确的数值规则和奖励概念，不预编剧情。
 	AgentRoleCompiler AgentRole = "compiler"
-	// NOTE: AgentRoleCompanion 是 AI 陪玩：被点名时扮演 AI 卡池里的调查员，在 ReAct 循环里通过网页端等价的工具
+	// NOTE: AgentRoleCompanion 是 AI 陪玩：被点名时扮演 AI 卡池里的调查员，在 ReAct 循环里通过游戏工具
 	// 查看房间并提交回应。必须绑定支持 function calling 的模型；未启用或未绑定时房间里不能添加 AI，
 	// 已在房间里的 AI 被点名则自动提交兜底行动。它不在 batchLoadAgents 里，每次运行现读配置。
 	AgentRoleCompanion AgentRole = "companion"

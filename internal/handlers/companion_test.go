@@ -608,18 +608,22 @@ func TestCompanionEnv_MessagesPagesPastHiddenWhispers(t *testing.T) {
 	}
 }
 
-func TestCompanionEnv_WriteNoteAndPostOOC(t *testing.T) {
+func TestCompanionEnv_SeesSharedNoteButNotTableTalk(t *testing.T) {
 	initTestDB(t)
-	sessionID, _, _ := seedTwoPlayerSession(t, "爱丽丝", "鲍勃")
+	resetHubs(t)
+	sessionID, userID, _ := seedTwoPlayerSession(t, "爱丽丝", "鲍勃")
 	botID, _ := seatCompanion(t, sessionID)
 	env := &companionEnv{h: NewSessionHandlers(&fakeRunner{}), sessionID: sessionID, botID: botID}
 
-	if err := env.PostOOC("我先看看门"); err != nil {
-		t.Fatalf("PostOOC: %v", err)
+	const tableTalk = "周末几点再开团？"
+	if _, terr := saveOOC(loadTableSession(t, sessionID), userID, false, "", tableTalk); terr != nil {
+		t.Fatalf("saveOOC: %v", terr)
 	}
-	oocs, err := env.OOC(10)
-	if err != nil || len(oocs) != 1 || oocs[0].Content != "我先看看门" || oocs[0].UserID != botID {
-		t.Fatalf("OOC = %+v, err %v", oocs, err)
+	if msgs, err := env.Messages(0, 0, 20); err != nil || len(msgs) != 0 {
+		t.Fatalf("仅有桌边消息时陪玩不应读到游戏消息: %+v, err %v", msgs, err)
+	}
+	if ctx := loadGuardContext(sessionID, userID); len(ctx.Messages) != 0 {
+		t.Errorf("桌边消息不应进入输入分类器: %+v", ctx.Messages)
 	}
 
 	if err := env.WriteNote("门锁是铜的", true); err != nil {
@@ -627,12 +631,12 @@ func TestCompanionEnv_WriteNoteAndPostOOC(t *testing.T) {
 	}
 	var notes []models.SessionNote
 	models.DB.Where("session_id = ?", sessionID).Find(&notes)
-	if len(notes) != 1 || notes[0].Content != "门锁是铜的" {
+	if len(notes) != 1 || notes[0].UserID != botID || !notes[0].IsShared || notes[0].Content != "门锁是铜的" {
 		t.Fatalf("notes = %+v", notes)
 	}
 
 	raw, err := env.Handbook()
-	if err != nil || !strings.Contains(raw, "门锁是铜的") {
-		t.Errorf("Handbook = %q, err %v, want it to contain the shared note", raw, err)
+	if err != nil || !strings.Contains(raw, "门锁是铜的") || strings.Contains(raw, tableTalk) {
+		t.Errorf("手册应包含共享笔记，不含桌边消息: %q, err %v", raw, err)
 	}
 }

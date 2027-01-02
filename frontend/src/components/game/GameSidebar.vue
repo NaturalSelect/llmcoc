@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { BookMarked, Bug, Clock, MapPin, MessageCircle, Sparkles, Users } from '@lucide/vue'
+import { BookMarked, Bug, Clock, MapPin, Sparkles, Users } from '@lucide/vue'
 import { computed, ref, watch } from 'vue'
 import type { CharacterCard, Session, SessionPlayer } from '@/api/types'
 import SectionHeading from '@/components/base/SectionHeading.vue'
@@ -10,7 +10,6 @@ import CompanionActions from '@/components/game/CompanionActions.vue'
 import CompanionBadge from '@/components/game/CompanionBadge.vue'
 import HandbookPanel from '@/components/game/HandbookPanel.vue'
 import KpDebugPanel from '@/components/game/KpDebugPanel.vue'
-import TableTalkPanel from '@/components/game/TableTalkPanel.vue'
 import { playerTurnSubmitState } from '@/game/banner'
 import { isCompanionPlayer } from '@/game/companion'
 import type { HandbookData } from '@/game/handbookTypes'
@@ -43,13 +42,13 @@ const emit = defineEmits<{
 
 const auth = useAuthStore()
 
-const activeTab = ref<'status' | 'handbook' | 'ooc' | 'debug'>('status')
+const activeTab = ref<'status' | 'handbook' | 'debug'>('status')
 const chips = computed(() => hudChips(props.card))
 const hasLuck = computed(() => props.card?.stats?.luck !== undefined)
 const occupation = computed(() => (props.card as { occupation?: string } | null)?.occupation || '未知职业')
 const portrait = computed(() => portraitSrc(props.card as { portrait_hash?: string } | null))
 const players = computed(() => props.session?.players ?? [])
-const canPostOoc = computed(() =>
+const canEditHandbook = computed(() =>
   Boolean(props.session && (isInSession(props.session, props.userId) || props.session.created_by === props.userId || auth.isAdmin)),
 )
 const scenarioName = computed(() => (props.session?.scenario as { name?: string } | undefined)?.name || '')
@@ -57,7 +56,6 @@ const statusTone = computed(() => {
   const status = props.session?.status
   return status === 'playing' ? 'moss' : status === 'lobby' ? 'ledger' : 'faint'
 })
-const oocUnread = computed(() => props.room?.oocUnread ?? 0)
 
 watch(
   () => props.session?.id,
@@ -102,21 +100,6 @@ function playerPublicChips(p: SessionPlayer) {
         <BookMarked :size="14" :stroke-width="1.75" class="shrink-0" />
         手册
         <span v-if="handbook.clues.length" class="tabular-nums text-fg-subtle">{{ handbook.clues.length }}</span>
-      </button>
-      <button
-        type="button"
-        class="inline-flex flex-1 items-center justify-center gap-1 border-b-2 px-1.5 py-2 text-xs font-medium transition"
-        :class="activeTab === 'ooc' ? 'border-accent text-fg' : 'border-transparent text-fg-subtle hover:text-fg'"
-        @click="activeTab = 'ooc'"
-      >
-        <MessageCircle :size="14" :stroke-width="1.75" class="shrink-0" />
-        桌边
-        <span
-          v-if="oocUnread > 0 && activeTab !== 'ooc'"
-          class="inline-flex min-w-4 items-center justify-center rounded-full bg-accent px-1 text-xs font-semibold tabular-nums text-bg"
-        >
-          {{ oocUnread > 99 ? '99+' : oocUnread }}
-        </span>
       </button>
       <button
         v-if="auth.isAdmin && session && session.status !== 'lobby'"
@@ -220,19 +203,11 @@ function playerPublicChips(p: SessionPlayer) {
       :data="handbook"
       :loading="handbookLoading"
       :user-id="userId"
-      :can-edit="canPostOoc"
+      :can-edit="canEditHandbook"
       @refresh="emit('refreshHandbook')"
     />
 
     <KpDebugPanel v-if="activeTab === 'debug' && auth.isAdmin && room" class="min-h-0 flex-1 overflow-y-auto p-4" :room="room" />
 
-    <TableTalkPanel
-      v-show="activeTab === 'ooc'"
-      :session="session"
-      :room="room"
-      :user-id="userId"
-      :can-post="canPostOoc"
-      :active="activeTab === 'ooc'"
-    />
   </aside>
 </template>

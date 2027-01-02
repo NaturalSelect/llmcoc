@@ -27,8 +27,8 @@ import ImagePreview from '@/components/game/ImagePreview.vue'
 import InvestigatorListModal from '@/components/game/InvestigatorListModal.vue'
 import KpDebugPanel from '@/components/game/KpDebugPanel.vue'
 import MessageItem from '@/components/game/MessageItem.vue'
+import SpeechBubble from '@/components/game/SpeechBubble.vue'
 import StatusDock from '@/components/game/StatusDock.vue'
-import TableTalkPanel from '@/components/game/TableTalkPanel.vue'
 import AddCompanionModal from '@/components/session/AddCompanionModal.vue'
 import JoinSessionModal from '@/components/session/JoinSessionModal.vue'
 import { askAnchor, askView, beginSend, createAskDraft, failSend, resetAskDraft, resetDraftForFloor } from '@/game/ask'
@@ -44,6 +44,7 @@ import { currentGameTime, isSilentHandoff, msgKind, writerText } from '@/game/me
 import { buildReplayMarkdown } from '@/game/replayExport'
 import { createRoomController } from '@/game/roomController'
 import type { Frame, RoomMessage } from '@/game/roomState'
+import { buildTimeline } from '@/game/timeline'
 import { formatTurnTitle, loadTurnSoundPref, playTurnChime, saveTurnSoundPref } from '@/game/turnAlert'
 import { loadHideDarkClocksPref, saveHideDarkClocksPref } from '@/game/darkClockPref'
 import { useAuthStore } from '@/stores/auth'
@@ -60,6 +61,9 @@ const chars = useCharactersStore()
 const ui = useUiStore()
 
 const draft = reactive(createAskDraft())
+const composeMode = ref<'ooc' | 'character'>('ooc')
+const oocDraft = ref('')
+const oocSending = ref(false)
 const chatBox = ref<HTMLElement | null>(null)
 const chatContent = ref<HTMLElement | null>(null)
 const composer = ref<InstanceType<typeof ActionComposer> | null>(null)
@@ -67,7 +71,6 @@ const investigatorsOpen = ref(false)
 const joinOpen = ref(false)
 const companionOpen = ref(false)
 const companionBusy = ref(false)
-const oocOpen = ref(false)
 const handbookOpen = ref(false)
 const kpDebugOpen = ref(false)
 const debriefOpen = ref(false)
@@ -177,6 +180,7 @@ const gameTime = computed(() => currentGameTime(room.value))
 const waiting = computed(() => showWaiting(room.value))
 const asking = computed(() => askView(room.value, draft))
 const canDraft = computed(() => room.value?.status === 'playing' && room.value.floor.running && card.value && card.value.wound_state !== 'dead')
+const canComposeCharacter = computed(() => Boolean(canDraft.value || asking.value === 'card'))
 const askAt = computed(() => askAnchor(room.value))
 const canJoin = computed(() => session.value?.status === 'lobby' && !isInSession(session.value, auth.user?.id))
 // NOTE: 房主或管理员才能增删 AI 陪玩（后端同样校验）；lobby、有无 AI、是否满员由 game/companion.ts 判断
@@ -186,6 +190,9 @@ const companionRemovable = computed(() => canRemoveCompanion(session.value, canM
 
 async function enter(id: number) {
   resetAskDraft(draft)
+  composeMode.value = 'ooc'
+  oocDraft.value = ''
+  oocSending.value = false
   hudLast = null
   hudFlash.value = NO_FLASH
   stickToBottom.value = true
@@ -389,6 +396,32 @@ function errMsg(e: unknown): string {
   return e instanceof Error ? e.message : String(e)
 }
 
+async function selectComposeMode(mode: 'ooc' | 'character') {
+  composeMode.value = mode
+  if (mode === 'ooc') novelMode.value = false
+  await nextTick()
+  composer.value?.focus()
+}
+
+async function insertCharacterText(text: string) {
+  composeMode.value = 'character'
+  await nextTick()
+  await composer.value?.insert(text)
+}
+
+async function sendOoc(text: string) {
+  const current = room.value
+  if (!current || composeMode.value !== 'ooc' || novelMode.value || !canPostOoc.value || oocSending.value) return
+  oocSending.value = true
+  const sent = await controller.sendOoc(text)
+  if (room.value !== current) return
+  oocSending.value = false
+  if (!sent) return
+  oocDraft.value = ''
+  await nextTick()
+  if (room.value === current && !novelMode.value) scrollChat(true)
+}
+
 let sendGeneration = 0
 async function submit(text: string) {
   if (!beginSend(draft)) return
@@ -466,6 +499,8 @@ const visibleMessages = computed(() => {
   return novelMode.value ? msgs.filter((m) => msgKind(m) !== 'event') : msgs
 })
 
+const timeline = computed(() => buildTimeline(visibleMessages.value, novelMode.value ? [] : room.value?.ooc ?? []))
+
 // NOTE: 分类器结果只给管理员，小说阅读模式下和骰点事件一样隐藏；非管理员这里恒为空，模板里没有任何分类器内容
 const classifierPlacement = computed(() => {
   const r = room.value
@@ -478,6 +513,12 @@ const lastMessageId = computed(() => visibleMessages.value[visibleMessages.value
 watch([lastMessageId, novelMode], ([id, novel], [prev, wasNovel]) => {
   if (novel !== wasNovel) queueScroll()
   else if (!stickToBottom.value && id && prev && id > prev) hasNewMessages.value = true
+})
+
+watch(() => room.value?.ooc, (lines, previous) => {
+  if (novelMode.value || !lines?.length || lines.length <= (previous?.length ?? 0)) return
+  if (!stickToBottom.value) hasNewMessages.value = true
+  else queueScroll()
 })
 
 function orphansAfter(id: number): ClassifierLog[] | undefined {
@@ -563,11 +604,9 @@ defineExpose({ viewCard })
           :user="user"
           :busy="busy"
           :sound-enabled="soundEnabled"
-          :ooc-unread="room?.oocUnread ?? 0"
           :novel-mode="novelMode"
           @action="onAction"
           @toggle-sound="toggleSound"
-          @open-ooc="oocOpen = true"
           @open-handbook="handbookOpen = true"
           @open-kp-debug="kpDebugOpen = true"
           @toggle-novel="novelMode = !novelMode"
@@ -581,23 +620,51 @@ defineExpose({ viewCard })
           <div ref="chatContent" class="mx-auto max-w-3xl px-3 py-4 sm:px-5 sm:py-6" :class="novelMode ? 'space-y-6' : 'space-y-4'">
             <template v-if="room">
               <ClassifierOrphanRow v-for="log in classifierPlacement.leading" :key="log.id" :log="log" />
-              <template v-for="m in visibleMessages" :key="m.id">
-                <MessageItem
-                  v-if="!isSilentHandoff(m)"
-                  :msg="m"
-                  :room="room"
-                  :players="session?.players"
-                  :novel-mode="novelMode"
-                  :can-pin-clue="canPostOoc"
-                  :classifier-logs="classifierPlacement.byMessage.get(m.id)"
-                  @preview="previewSrc = $event"
-                  @pin-clue="openPinClue"
+              <template v-for="entry in timeline" :key="entry.key">
+                <SpeechBubble
+                  v-if="entry.source === 'ooc'"
+                  :speaker="entry.message.username || '玩家'"
+                  :content="entry.message.content"
+                  :created-at="entry.message.created_at"
+                  :mine="entry.message.user_id === room.userId"
+                  table-talk
                 />
-                <AskCard v-if="m.id === askAt" :room="room" :draft="draft" :card="card" @insert="composer?.insert($event)" @focus="composer?.focus()" @submit="submit" />
-                <ClassifierOrphanRow v-for="log in orphansAfter(m.id)" :key="log.id" :log="log" />
+                <template v-else>
+                  <MessageItem
+                    v-if="!isSilentHandoff(entry.message)"
+                    :msg="entry.message"
+                    :room="room"
+                    :players="session?.players"
+                    :novel-mode="novelMode"
+                    :can-pin-clue="canPostOoc"
+                    :classifier-logs="classifierPlacement.byMessage.get(entry.message.id)"
+                    @preview="previewSrc = $event"
+                    @pin-clue="openPinClue"
+                  />
+                  <AskCard
+                    v-if="entry.message.id === askAt"
+                    :room="room"
+                    :draft="draft"
+                    :card="card"
+                    @insert="insertCharacterText"
+                    @select-character="composeMode = 'character'"
+                    @focus="selectComposeMode('character')"
+                    @submit="submit"
+                  />
+                  <ClassifierOrphanRow v-for="log in orphansAfter(entry.message.id)" :key="log.id" :log="log" />
+                </template>
               </template>
               <template v-if="tailAsk">
-                <AskCard :room="room" :draft="draft" :card="card" @insert="composer?.insert($event)" @focus="composer?.focus()" show-question @submit="submit" />
+                <AskCard
+                  :room="room"
+                  :draft="draft"
+                  :card="card"
+                  show-question
+                  @insert="insertCharacterText"
+                  @select-character="composeMode = 'character'"
+                  @focus="selectComposeMode('character')"
+                  @submit="submit"
+                />
                 <ClassifierOrphanRow v-for="log in tailOrphans" :key="log.id" :log="log" />
               </template>
 
@@ -632,7 +699,22 @@ defineExpose({ viewCard })
               {{ hasNewMessages ? '有新消息' : '回到最新' }}
             </button>
             <StatusDock :room="room" @continue="controller.hostContinue()" @stop="controller.hostStop()" />
-            <ActionComposer v-if="canDraft || asking === 'card'" ref="composer" :room="room" :draft="draft" :card="card" @submit="submit" />
+            <ActionComposer
+              v-if="canPostOoc || canComposeCharacter"
+              ref="composer"
+              v-model:ooc-draft="oocDraft"
+              :room="room"
+              :draft="draft"
+              :card="card"
+              :mode="composeMode"
+              :can-post-ooc="canPostOoc"
+              :can-compose-character="canComposeCharacter"
+              :ooc-sending="oocSending"
+              :novel-mode="novelMode"
+              @select-mode="selectComposeMode"
+              @send-ooc="sendOoc"
+              @submit="submit"
+            />
           </div>
         </footer>
       </section>
@@ -672,11 +754,6 @@ defineExpose({ viewCard })
       @add-companion="openCompanionPicker"
       @remove-companion="removeCompanion"
     />
-    <BaseModal :open="oocOpen" title="桌边讨论" max-width="max-w-md" @close="oocOpen = false">
-      <div class="-mx-5 -mb-5 flex h-96 flex-col">
-        <TableTalkPanel :session="session" :room="room" :user-id="auth.user?.id" :can-post="canPostOoc" :active="oocOpen" />
-      </div>
-    </BaseModal>
     <BaseModal v-if="auth.isAdmin && room" :open="kpDebugOpen" title="KP 调试" max-width="max-w-md" @close="kpDebugOpen = false">
       <KpDebugPanel :room="room" />
     </BaseModal>

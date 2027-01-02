@@ -34,6 +34,7 @@ import type { ClassifierLog } from '@/api/classifierTypes'
 import type { SessionPlayer } from '@/api/types'
 import { portraitSrc } from '@/components/character/characterLogic'
 import ClassifierChips from '@/components/game/ClassifierChips.vue'
+import SpeechBubble from '@/components/game/SpeechBubble.vue'
 import { describeEvent, eventsOf } from '@/game/events'
 import type { EventIcon, EventTone } from '@/game/events'
 import {
@@ -72,7 +73,6 @@ const character = computed(() => props.players?.find((p) => p.user_id === Number
 const playerName = computed(() => character.value?.name || msgLabel(props.msg))
 const portrait = computed(() => portraitSrc(character.value))
 const dialogue = computed(() => kind.value === 'kp' || kind.value === 'ask')
-const outgoing = computed(() => mine.value && !props.novelMode)
 const keeperBubble = computed(() => dialogue.value && !props.novelMode)
 // NOTE: 分类器结果是管理员的调试信息，只挂在玩家消息下。这里再检查一次角色，非管理员即使被传了记录也不会在 DOM 里出现
 const classifierShown = computed(() => (auth.isAdmin && kind.value === 'player' ? (props.classifierLogs ?? []) : []))
@@ -170,34 +170,19 @@ const EVENT_TONES: Record<EventTone, string> = {
       <span class="h-px flex-1 bg-line" aria-hidden="true" />
     </div>
 
-    <div
+    <SpeechBubble
       v-else-if="kind === 'player'"
-      class="flex items-start gap-2 sm:gap-3"
-      :class="[novelMode ? '' : 'w-fit max-w-[92%] sm:max-w-[85%]', { 'ml-auto flex-row-reverse': outgoing }]"
+      :speaker="playerName"
+      :content="msg.content"
+      :created-at="msg.created_at as string | undefined"
+      :portrait="portrait"
+      :mine="mine"
+      :novel-mode="novelMode"
     >
-      <span
-        v-if="!novelMode"
-        class="grid size-8 shrink-0 place-items-center overflow-hidden rounded-full text-sm font-semibold ring-1 ring-line-strong sm:size-10"
-        :class="mine ? 'bg-surface-3 text-san' : 'bg-info/15 text-info'"
-        aria-hidden="true"
-      >
-        <img v-if="portrait" :src="portrait" alt="" loading="lazy" class="size-full object-cover object-top" />
-        <template v-else>{{ [...playerName][0] }}</template>
+      <span v-if="time" class="inline-flex items-center gap-1" :title="time.elapsed || undefined">
+        <Clock :size="13" class="shrink-0" />{{ time.label }}
       </span>
-      <div class="min-w-0">
-        <div class="mb-1 flex flex-wrap items-baseline gap-x-2 text-xs tabular-nums text-fg-subtle" :class="{ 'flex-row-reverse': outgoing }">
-          <span class="text-sm font-medium text-fg-muted">{{ playerName }}</span>
-          <span>{{ fmtTime(msg.created_at as string | undefined) }}</span>
-          <span v-if="time" class="inline-flex items-center gap-1" :title="time.elapsed || undefined">
-            <Clock :size="13" class="shrink-0" />{{ time.label }}
-          </span>
-        </div>
-        <p
-          class="w-fit max-w-full leading-relaxed whitespace-pre-wrap text-fg"
-          :class="novelMode ? 'font-prose text-prose' : ['rounded-2xl px-3.5 py-2.5 shadow-panel', mine ? 'ml-auto rounded-tr-md bg-surface-3 ring-1 ring-san/30' : 'rounded-tl-md bg-surface-2']"
-        >{{ msg.content }}</p>
-      </div>
-    </div>
+    </SpeechBubble>
 
     <ul v-else-if="kind === 'event'" class="mx-auto flex max-w-full flex-wrap justify-center gap-1.5 text-xs text-fg-muted" aria-label="KP 结算">
       <li v-for="(ev, idx) in events" :key="idx" class="flex max-w-full flex-wrap items-center justify-center gap-x-1.5 gap-y-0.5 rounded-full border border-line bg-surface px-2.5 py-1">
@@ -347,10 +332,10 @@ const EVENT_TONES: Record<EventTone, string> = {
 
       <div
         v-else-if="dialogue"
-        :class="novelMode ? 'font-prose' : ['w-fit max-w-full rounded-2xl rounded-tl-md px-3.5 py-2.5 shadow-panel', isPrivate ? 'border border-info/40 bg-info/10' : 'bg-surface-2 ring-1 ring-line']"
+        :class="novelMode ? undefined : ['w-fit max-w-full rounded-2xl rounded-tl-md px-3.5 py-2.5 shadow-panel', isPrivate ? 'border border-info/40 bg-info/10' : 'bg-surface-2 ring-1 ring-line']"
       >
         <!-- NOTE: 旁白同样是 AI 生成的不可信文字，和 writer 正文走同一个 renderProse，没有配图，所以不传 illustrations -->
-        <div class="narration-md text-base leading-relaxed text-fg" v-html="renderProse(msg.content)" />
+        <div class="narration-md font-prose text-base leading-relaxed text-fg" v-html="renderProse(msg.content)" />
         <p v-if="isEndedMessage(msg)" class="mt-3 text-sm font-medium text-accent">— 游戏结束 —</p>
         <div v-if="dice.length" class="mt-3 flex flex-wrap gap-2">
           <span

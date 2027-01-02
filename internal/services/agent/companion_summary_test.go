@@ -110,12 +110,14 @@ func TestRenderCompanionTurnsForSummary(t *testing.T) {
 				{ID: "a", Name: companionToolReadMessages, Arguments: `{}`},
 				{ID: "b", Name: companionToolViewCharacter, Arguments: `{}`},
 				{ID: "c", Name: companionToolWriteNote, Arguments: `{"content":"密码是1925","shared":false}`},
-				{ID: "d", Name: companionToolPostOOC, Arguments: `{"content":"我先去看看"}`},
+				{ID: "d", Name: "post_ooc", Arguments: `{"content":"旧版场外发言"}`},
+				{ID: "r", Name: "read_ooc", Arguments: `{}`},
 			}},
 			{Role: "tool", ToolCallID: "a", Content: "<messages count=\"1\">\n#5 [KP]: 更早的叙事\n</messages>"},
 			{Role: "tool", ToolCallID: "b", Content: "<character>角色面板</character>"},
 			{Role: "tool", ToolCallID: "c", Content: "已记录笔记（仅自己可见）。"},
-			{Role: "tool", ToolCallID: "d", Content: "已发送桌边消息。"},
+			{Role: "tool", ToolCallID: "d", Content: "旧版发送回执"},
+			{Role: "tool", ToolCallID: "r", Content: "旧版场外记录"},
 			{Role: "assistant", ToolCalls: []models.TranscriptToolCall{{ID: "e", Name: companionToolSubmitAction, Arguments: `{"options":["推门"],"text":"「谁在那里？」"}`}}},
 			{Role: "tool", ToolCallID: "e", Content: companionSubmitOK},
 		}},
@@ -134,7 +136,7 @@ func TestRenderCompanionTurnsForSummary(t *testing.T) {
 	for _, want := range []string{
 		"<story_so_far>\n更早的总结", "<companion_turn seq=3>", "#7 [KP]: 门后传来脚步声", "#8 [甲]: 我去看看",
 		`<ask message_id="9" question="你们怎么办？"/>`, "[你查看的消息]", "#5 [KP]: 更早的叙事",
-		"[你写的笔记（仅自己可见）] 密码是1925", "[你发的桌边消息] 我先去看看", "[你的回应] 推门\n「谁在那里？」",
+		"[你写的笔记（仅自己可见）] 密码是1925", "[你的回应] 推门\n「谁在那里？」",
 		"<companion_turn seq=4>", "（没有新消息）",
 	} {
 		if !strings.Contains(got, want) {
@@ -143,6 +145,7 @@ func TestRenderCompanionTurnsForSummary(t *testing.T) {
 	}
 	for _, bad := range []string{
 		"<status>", "HP 10/12", companionOpeningHint, "角色面板", "被拒绝的笔记", "点名已变化时的提交",
+		"旧版场外发言", "旧版发送回执", "旧版场外记录",
 	} {
 		if strings.Contains(got, bad) {
 			t.Errorf("渲染结果不该含 %q:\n%s", bad, got)

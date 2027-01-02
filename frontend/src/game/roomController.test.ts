@@ -39,6 +39,9 @@ const SPOT_ME = { user_ids: [2], names: ['爱丽丝'], question: '怎么办？',
 const WAITING_ME = { pending: 1, total: 1, submitted_names: [], pending_names: ['爱丽丝'] }
 const SPOT_KP = { user_ids: [], names: [], question: '', kp_floor: true, asked_me: false, stop: '' }
 
+const OOC_PATH = '/api/sessions/7/ooc'
+const talk = { id: 1, session_id: 7, user_id: 2, username: 'alice', content: '先查书房' }
+
 const flush = async () => {
   for (let i = 0; i < 20; i++) await Promise.resolve()
 }
@@ -80,6 +83,7 @@ function harness({ isHost = false, spotlight = SPOT_ME, waiting = WAITING_ME, me
       }
       if (path === '/api/sessions/7') return structuredClone(session)
       if (path === '/api/sessions/7/messages') return structuredClone(messages)
+      if (method === 'GET' && path === OOC_PATH) return []
       if (path === '/api/sessions/7/chat-status') {
         return { kp_running: false, submitted: false, floor: null, spotlight: structuredClone(spotlight), waiting: structuredClone(waiting) }
       }
@@ -171,6 +175,7 @@ describe('RoomController', () => {
       'GET /api/sessions/7',
       'GET /api/sessions/7/chat-status',
       'GET /api/sessions/7/messages',
+      'GET /api/sessions/7/ooc',
     ])
     expect(h.ctl.session.value?.id).toBe(7)
   })
@@ -199,6 +204,103 @@ describe('RoomController', () => {
     h.frame(8, 'spotlight', { user_ids: [2], names: ['爱丽丝'], question: '下一步？', kp_floor: false, stop: '' })
     expect(askView(h.room(), draft)).toBe('card')
     expect(h.room().spotlight.question).toBe('下一步？')
+  })
+
+  test('桌边历史不阻塞游戏快照，迟到的结果与实时帧合并；无缝重连只补拉桌边历史', async () => {
+    const h = harness()
+    let resolveHistory!: (messages: unknown[]) => void
+    const history = new Promise<unknown[]>((resolve) => {
+      resolveHistory = resolve
+    })
+    h.state.override = (method, path) => method === 'GET' && path === OOC_PATH ? history : undefined
+    await h.enter()
+    expect(h.room().conn).toBe('live')
+    expect(h.synced).toHaveBeenCalledOnce()
+    const live = { ...talk, id: 2, content: '那我去看看' }
+    h.frame(4, 'ooc_message', live)
+    expect(h.room().ooc).toMatchObject([live])
+    resolveHistory([talk, live])
+    await flush()
+    expect(h.room().ooc).toMatchObject([talk, live])
+
+    const missed = { ...talk, id: 3, content: '等一下' }
+    h.state.override = (method, path) => method === 'GET' && path === OOC_PATH ? Promise.resolve([missed]) : undefined
+    h.ws().drop()
+    h.reconnect()
+    h.frame(0, 'hello', { epoch: 'E1', seq: 4 })
+    await flush()
+    expect(h.calls.filter((c) => c === `GET ${OOC_PATH}`)).toHaveLength(2)
+    expect(h.calls.filter((c) => c.endsWith('/messages'))).toHaveLength(1)
+    expect(h.room().ooc).toMatchObject([talk, live, missed])
+    expect(h.room().messages).toEqual([])
+  })
+
+  test('桌边历史加载失败不影响游戏，下次快照成功后重新补拉', async () => {
+    const h = harness()
+    h.state.override = (_, path) => path === OOC_PATH ? Promise.reject(new Error('加载失败')) : undefined
+    await h.enter()
+    expect(h.room().conn).toBe('live')
+    expect(gates(h.room()).canSpeak).toBe(true)
+    h.state.override = (_, path) => path === OOC_PATH ? Promise.resolve([talk]) : undefined
+    h.ws().drop()
+    h.reconnect()
+    h.frame(0, 'hello', { epoch: 'E2', seq: 1 })
+    expect(h.calls.filter((c) => c === `GET ${OOC_PATH}`)).toHaveLength(1)
+    await flush()
+    expect(h.room().ooc).toMatchObject([talk])
+  })
+
+  test('sendOoc 去掉首尾空白后按 Unicode 码点限制 500 字，合并回执但不提交行动', async () => {
+    const h = harness({ spotlight: SPOT_KP })
+    await h.enter()
+    expect(gates(h.room()).canSpeak).toBe(false)
+    const content = '𠮷'.repeat(500)
+    const created = { ...talk, content }
+    const api = vi.spyOn(h.deps, 'api').mockResolvedValue(created)
+    expect(await h.ctl.sendOoc(' \n ')).toBe(false)
+    expect(await h.ctl.sendOoc(content + '字')).toBe(false)
+    expect(api).not.toHaveBeenCalled()
+    expect(await h.ctl.sendOoc(` ${content}\n`)).toBe(true)
+    expect(api).toHaveBeenCalledOnce()
+    expect(api).toHaveBeenCalledWith('POST', OOC_PATH, { content })
+    api.mockRestore()
+    expect(h.room().ooc).toMatchObject([created])
+    h.frame(4, 'ooc_message', created)
+    expect(h.room().ooc).toHaveLength(1)
+    expect(h.posted).toEqual([])
+    expect(h.room().me).toEqual({ submitted: false, draft: '' })
+  })
+
+  test('sendOoc 失败返回 false 并提示原因，不插入消息或改发行动', async () => {
+    const h = harness()
+    await h.enter()
+    h.state.override = (method, path) =>
+      method === 'POST' && path === OOC_PATH ? Promise.reject(new ApiError('桌边发送失败', 403)) : undefined
+    expect(await h.ctl.sendOoc(talk.content)).toBe(false)
+    expect(h.toasts).toContainEqual(['桌边发送失败', 'error'])
+    expect(h.room().ooc).toEqual([])
+    expect(h.posted).toEqual([])
+    expect(gates(h.room()).canSpeak).toBe(true)
+  })
+
+  test('离开后重新进入同一房间，旧连接的历史和发送回执不写进新房间', async () => {
+    const h = harness()
+    let release!: () => void
+    const pending = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    h.state.override = (method, path) => {
+      if (path !== OOC_PATH) return undefined
+      return pending.then(() => (method === 'GET' ? [talk] : { ...talk, id: 2 }))
+    }
+    await h.enter()
+    const sending = h.ctl.sendOoc(talk.content)
+    h.state.override = null
+    await h.enter()
+    release()
+    expect(await sending).toBe(false)
+    await flush()
+    expect(h.room().ooc).toEqual([])
   })
 
   test('提交：202 后记下已提交内容，不插乐观消息；表单字段是 content', async () => {
@@ -348,6 +450,7 @@ describe('RoomController', () => {
     h.ws().recv({ seq: 0, type: 'hello', data: { epoch: 'E1', seq: 3 } })
     await flush()
     expect(h.synced).not.toHaveBeenCalled()
+    expect(h.calls).not.toContain(`GET ${OOC_PATH}`)
   })
 
   test('心跳和业务帧都能续期，心跳不更新页面或推进游标', async () => {

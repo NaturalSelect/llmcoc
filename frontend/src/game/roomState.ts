@@ -71,7 +71,6 @@ export interface OocMessage {
   session_id?: number
   user_id: number
   username: string
-  character_name?: string
   content: string
   created_at?: string
 }
@@ -89,7 +88,6 @@ export interface Room {
   byId: Record<number, RoomMessage>
   streams: Record<number, WriterStream>
   ooc: OocMessage[]
-  oocUnread: number
   // NOTE: 分类器记录，只有管理员连接才会收到 classifier_log 事件；按 id 升序、同 id 覆盖更新、最多 500 条，进房和重连后拉的历史也并进这里
   classifierLogs: ClassifierLog[]
   kpDebugSeq: number
@@ -199,7 +197,6 @@ export function newRoom(opts?: NewRoomOptions): Room {
     byId: {},
     streams: {},
     ooc: [],
-    oocUnread: 0,
     classifierLogs: [],
     kpDebugSeq: 0,
     handbookSeq: 0,
@@ -416,23 +413,29 @@ function setWaiting(room: Room, src: WaitingSource): void {
   })
 }
 
-function onOocMessage(room: Room, d: FrameData): void {
-  const id = Number(d.id)
-  if (!Number.isFinite(id)) return
-  if (room.ooc.some((m) => m.id === id)) return
-  const msg: OocMessage = {
-    id,
-    session_id: d.session_id != null ? Number(d.session_id) : undefined,
-    user_id: Number(d.user_id) || 0,
-    username: typeof d.username === 'string' ? d.username : '',
-    character_name: typeof d.character_name === 'string' && d.character_name ? d.character_name : undefined,
-    content: typeof d.content === 'string' ? d.content : '',
-    created_at: typeof d.created_at === 'string' ? d.created_at : undefined,
+export const OOC_MAX_CHARS = 500
+
+export function mergeOoc(room: Room, items: readonly unknown[]): void {
+  const seen = new Set(room.ooc.map((m) => m.id))
+  const added: OocMessage[] = []
+  for (const raw of items) {
+    if (!raw || typeof raw !== 'object') continue
+    const data = raw as Partial<OocMessage>
+    const id = data.id
+    if (typeof id !== 'number' || !Number.isSafeInteger(id) || id <= 0 || seen.has(id)) continue
+    if (typeof data.session_id !== 'number' || data.session_id !== room.sessionId) continue
+    if (typeof data.content !== 'string' || !data.content.trim()) continue
+    seen.add(id)
+    added.push({
+      id,
+      session_id: data.session_id,
+      user_id: Number(data.user_id) || 0,
+      username: typeof data.username === 'string' ? data.username : '',
+      content: data.content,
+      created_at: typeof data.created_at === 'string' ? data.created_at : undefined,
+    })
   }
-  let i = room.ooc.length
-  while (i > 0 && room.ooc[i - 1].id > id) i--
-  room.ooc.splice(i, 0, msg)
-  if (!sameId(msg.user_id, room.userId)) room.oocUnread += 1
+  if (added.length) room.ooc = [...room.ooc, ...added].sort((a, b) => a.id - b.id)
 }
 
 // NOTE: 临时事件（seq=0，不补发）；服务端会把同一个 id 的记录改写后再推一次（输入成为玩家行动时改 floor），所以按 log.id 覆盖更新，
@@ -463,7 +466,7 @@ export function applyFrame(room: Room, frame: Partial<Frame> | null | undefined)
       onMessageUpdate(room, d)
       break
     case 'ooc_message':
-      onOocMessage(room, d)
+      mergeOoc(room, [d])
       break
     case 'classifier_log':
       onClassifierLog(room, d)

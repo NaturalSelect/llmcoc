@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ArrowLeft, Award, BookMarked, BookOpen, Bug, Download, Ellipsis, IdCard, LogOut, MessageCircle, Play, RotateCcw, Square, UserPlus, Users, Volume2, VolumeX } from '@lucide/vue'
+import { ArrowLeft, Award, BookMarked, BookOpen, Bug, Download, Ellipsis, IdCard, LogOut, Play, RotateCcw, Square, UserPlus, Users, Volume2, VolumeX } from '@lucide/vue'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import type { Session } from '@/api/types'
@@ -14,13 +14,11 @@ const props = defineProps<{
   user: { id: number; role: string } | null
   busy: { leaving: boolean; ending: boolean; reviving: boolean }
   soundEnabled?: boolean
-  oocUnread?: number
   novelMode?: boolean
 }>()
 const emit = defineEmits<{
   action: [action: Action]
   toggleSound: []
-  openOoc: []
   openHandbook: []
   openKpDebug: []
   toggleNovel: []
@@ -129,26 +127,11 @@ onBeforeUnmount(() => {
 
     <button
       type="button"
-      class="relative inline-flex size-9 shrink-0 items-center justify-center rounded-full text-fg-muted transition hover:bg-surface-2 hover:text-fg lg:hidden"
-      aria-label="打开桌边讨论"
-      title="桌边讨论"
-      @click="emit('openOoc')"
-    >
-      <MessageCircle :size="16" :stroke-width="1.75" />
-      <span
-        v-if="(oocUnread ?? 0) > 0"
-        class="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-accent"
-        aria-hidden="true"
-      />
-    </button>
-
-    <button
-      type="button"
       class="inline-flex size-9 shrink-0 items-center justify-center rounded-full transition hover:bg-surface-2 hover:text-fg"
       :class="novelMode ? 'bg-accent/15 text-accent' : 'text-fg-subtle'"
       :aria-pressed="Boolean(novelMode)"
       aria-label="小说阅读模式"
-      :title="novelMode ? '小说模式已开启（隐藏骰点与事件，点击还原）' : '切换到小说阅读模式（隐藏骰点与事件）'"
+      :title="novelMode ? '小说模式已开启（隐藏桌边讨论与事件，点击还原）' : '切换到小说阅读模式（隐藏桌边讨论与事件）'"
       @click="emit('toggleNovel')"
     >
       <BookOpen :size="16" :stroke-width="1.75" />
