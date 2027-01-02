@@ -109,16 +109,36 @@ export interface OnlineModuleDocument {
   online_module_id: number
   path: string
   kind: string
+  has_original: boolean
+  truncated: boolean
+  parent_path?: string
+  page?: number
+  media_note?: string
   runes: number
+  text_bytes: number
   candidate: boolean
   direct_pdf?: boolean
   // 正文来自 OCR（PDF 本地抽取为空或乱码时的兜底识别）
   ocr: boolean
-  // 正文疑似乱码且没能修复，不可编译
+  // NOTE: 疑似乱码的提取结果不可用作主文档。
   garbled: boolean
   license_hits: string[]
   // 详情接口里只含前 300 字，全文要单独请求
   preview?: string
+}
+
+export interface OnlineImageDocument extends OnlineModuleDocument {
+  kind: 'png' | 'jpeg'
+}
+
+export interface OnlineCompileRequest {
+  document_id: number
+  name?: string
+  supplementary_document_ids: number[]
+  reviewed_document_ids: number[]
+  archive_sha256: string
+  confirm_review: true
+  confirm_pdf_review?: true
 }
 
 export interface OnlineModuleDocumentFull extends OnlineModuleDocument {

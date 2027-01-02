@@ -385,7 +385,7 @@ func TestSessionDebrief_BlockedBeforeEndedAndReturnsTruthAfterEnded(t *testing.T
 			{Type: "dice", Character: "侦探甲", Skill: "侦查", Roll: 1, Target: 60, Result: "大成功"},
 			{Type: "dice", Character: "侦探甲", Skill: "潜行", Roll: 98, Target: 40, Result: "大失败"},
 			{Type: "dice", Character: "侦探甲", Skill: "伤害", Roll: 4}, // 纯伤害骰不计入检定统计
-			{Type: "dice", Hidden: true},                           // 暗骰不计入
+			{Type: "dice", Hidden: true}, // 暗骰不计入
 			{Type: "dice", Character: "医生乙", Skill: "医学", Roll: 25, Target: 70, Result: "困难成功"},
 		}}},
 	})
@@ -409,8 +409,11 @@ func TestSessionDebrief_BlockedBeforeEndedAndReturnsTruthAfterEnded(t *testing.T
 	if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
 		t.Fatalf("decode debrief: %v", err)
 	}
-	if resp.CluesFound != 1 || resp.TotalClues != 2 {
-		t.Errorf("clues = %d/%d, want 1/2", resp.CluesFound, resp.TotalClues)
+	if resp.TotalClues == nil {
+		t.Fatal("结构化模组应保留线索总数")
+	}
+	if resp.CluesFound != 1 || *resp.TotalClues != 2 {
+		t.Errorf("clues = %d/%d, want 1/2", resp.CluesFound, *resp.TotalClues)
 	}
 	if resp.Evaluation == nil || len(resp.Evaluation.Players) != 1 || resp.Evaluation.Players[0].Score != 92 {
 		t.Errorf("evaluation = %+v", resp.Evaluation)

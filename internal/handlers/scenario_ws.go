@@ -53,8 +53,7 @@ func GenerateScenarioWS(c *gin.Context) {
 	})
 }
 
-// CompileStoryWS 以 WebSocket 方式将管理员上传的故事文档直接编译为结构化模组，
-// 跳过 Story Architect 生成阶段（模型只做 ETL）。不支持批量：一个连接编译一篇故事。
+// NOTE: 一条连接导入一篇故事，断开后继续完成发布。
 func CompileStoryWS(c *gin.Context) {
 	serveScenarioWS(c, func(raw []byte) (scenarioJob, string) {
 		var req CompileStoryReq
@@ -62,10 +61,10 @@ func CompileStoryWS(c *gin.Context) {
 			return nil, err.Error()
 		}
 		if len(req.StoryDocument) > maxStoryDocumentBytes {
-			return nil, "故事文档过大（最大 500KB）"
+			return nil, "故事文档过大（最大 512 KiB）"
 		}
 		compile := agent.CompileStoryRequest{StoryDocument: req.StoryDocument, Name: req.Name}
-		return func(emit scenarioEmit) { runCompileStory(compile, nil, nil, emit) }, ""
+		return func(emit scenarioEmit) { runCompileStory(compile, emit) }, ""
 	})
 }
 

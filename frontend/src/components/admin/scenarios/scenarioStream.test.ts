@@ -24,6 +24,11 @@ describe('progressLine', () => {
     expect(progressLine({ stage: 'exchange' })).toBe('· LLM 交互 [] ')
   })
 
+  test('生成与故事编译共用开局设定阶段，显示服务端进度', () => {
+    expect(progressLine({ stage: 'setup', status: 'start', detail: '读取主文档' })).toBe('提取开局设定：读取主文档')
+    expect(progressLine({ stage: 'setup' })).toBe('提取开局设定')
+  })
+
   test('其他事件优先 detail，缺 detail 时回落到 stage + status', () => {
     expect(progressLine({ stage: 'queued', status: 'start', detail: '请求已受理' })).toBe('请求已受理')
     expect(progressLine({ stage: 'repair', status: 'done' })).toBe('repair done')
@@ -207,6 +212,6 @@ describe('validateStoryFile', () => {
 
   test('大小上限 512KB：恰好等于上限通过，超过一字节被拒', () => {
     expect(validateStoryFile({ name: 'a.md', size: 512 * 1024 })).toBeNull()
-    expect(validateStoryFile({ name: 'a.md', size: 512 * 1024 + 1 })).toBe('文件过大（最大 500KB）')
+    expect(validateStoryFile({ name: 'a.md', size: 512 * 1024 + 1 })).toBe('文件过大（最大 512 KiB）')
   })
 })

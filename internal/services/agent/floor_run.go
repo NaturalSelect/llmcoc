@@ -45,6 +45,7 @@ type floorRun struct {
 	beatRounds     int // 自上一条 kp/ask 消息以来的轮数
 	beatStart      time.Time
 	scenePublished bool
+	images         storyImages
 }
 
 func newFloorRun(ctx context.Context, gctx *GameContext, cm *ContextManager, floor int, summarize summarizeFunc, progress func(string)) *floorRun {
@@ -243,6 +244,14 @@ func run(ctx context.Context, gctx GameContext) (RunOutput, error) {
 	if err != nil {
 		return RunOutput{Stop: StopError}, err
 	}
+	// NOTE: 来源模组只认本房间绑定的原件。打开失败时不走旧日志，也不触发路由或主持请求。
+	var source *models.StorySource
+	if gctx.Session.Scenario.SourceBacked {
+		source, err = models.OpenScenarioSource(models.DB, gctx.Session.ScenarioID)
+		if err != nil {
+			return RunOutput{Stop: StopError}, errors.New("无法打开本模组的来源文件")
+		}
+	}
 	emitProgress := func(text string) {
 		if gctx.Progress != nil {
 			gctx.Progress(text)
@@ -259,7 +268,7 @@ func run(ctx context.Context, gctx GameContext) (RunOutput, error) {
 	role, routeLog := pickDirectorRole(ctx, gctx, handles, cm.LastAgent())
 	gctx.DirectorRole = role
 	gctx.recordRouteLog(routeLog, role, cm.NextFloor())
-	archive := configureDirector(cm, gctx, handles)
+	archive := configureDirector(cm, gctx, handles, source)
 	debugf("run", "session=%d director_role=%s", sid, role)
 	// 老会话transcript为空但messages表有历史时，用旧的扁平transcript当作seq=0的一轮
 	// 种子先提交进去；它没有任何工具调用，总结时按纯文本原样放进输入。
@@ -275,6 +284,9 @@ func run(ctx context.Context, gctx GameContext) (RunOutput, error) {
 	balanceRules := strings.TrimSpace(models.GetSiteSetting("balance_rules", models.DefaultBalanceRules))
 	floor := cm.NextFloor()
 	fr := newFloorRun(ctx, &gctx, cm, floor, summarize, emitProgress)
+	if cfg := archive.handle.config; cfg != nil {
+		fr.images.enabled = cfg.SupportsImageInput
+	}
 	fr.combat = gctx.Session.CombatState.Data
 	fr.chase = gctx.Session.ChaseState.Data
 	opening := append(cm.legacyProseNotice(), buildKPTurnOpening(gctx, floor, tempNPCs, balanceRules, fr.combat, fr.chase)...)
@@ -285,6 +297,8 @@ func run(ctx context.Context, gctx GameContext) (RunOutput, error) {
 		gctx:         &gctx,
 		handles:      handles,
 		archive:      archive,
+		source:       source,
+		images:       &fr.images,
 		tempNPCs:     &tempNPCs,
 		combat:       &fr.combat,
 		chase:        &fr.chase,

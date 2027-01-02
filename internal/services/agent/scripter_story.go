@@ -1,15 +1,4 @@
-// scripter_story.go — Story stage: the architect writes a free-text story
-// document (no strongly-typed scene/NPC/clue schema). This is the first of
-// the two-stage pipeline; scripter_compile.go's compiler agent later reads
-// the document and compiles it into a structured models.ScenarioContent.
-//
-// The story architect keeps the same tool-call discipline as before
-// (ask_lawyer for real-time rulebook validation + confirm_anchor for anchor dedup,
-// plus ask_lawyer again for on-demand rule fact checks while drafting scenes/clues),
-// but the final story document is never wrapped in a tool call: prose has no
-// structure worth encapsulating, so the architect just replies with plain
-// text once its research tool calls are done. See runStoryArchitectLoop's
-// onPlainText hook.
+// NOTE: 故事作者用工具核验规则、登记锚点，直接以自然语言提交成稿。
 package agent
 
 import (
@@ -34,7 +23,7 @@ func storySystemPrompt() string {
 <task>
 根据用户请求，写出一份完整的COC7模组故事文档——像一位职业模组作者交给出版社的成稿那样：守密人拿到手就能照着跑团的读物。你只负责故事本身：真相、地点、人物、线索、时间线与结局。
 
-不要输出JSON、字段名或内部设计标签。成稿应使用清晰的Markdown标题、章节、短列表和必要的数据块，像出版模组一样方便守密人翻阅与运行；不要为了方便后续编译器而把正文改写成字段表。后续有专门的编译器阅读你的成稿，它会从出版体例的叙述、标题、列表和数据块中识别地点、人物、线索、结局等内容。
+不要输出JSON、字段名或内部设计标签。成稿应使用清晰的Markdown标题、章节、短列表和必要的数据块，像出版模组一样方便守密人翻阅与运行。守密人将直接依据成稿主持，请在正文中写全必要事实和规则。
 
 下面分两部分：第一部分是你在心里做的设计，不写进文档；第二部分是文档本身怎么写。
 
@@ -115,7 +104,7 @@ func storySystemPrompt() string {
 - 可以留一位与主线完全无关、纯粹是当地风味的人，让这个世界看起来不是专为调查员布置的舞台
 - 时间线要同时有"过去"和"现在"：事情是怎么一步步走到今天的；以及在没人干预的情况下，接下来局势会继续恶化、转移或完成某件事。写清楚各方现在正在做的具体动作（不是"等待调查员"），也写清楚调查员能做的具体干预（不是"可以设法阻止"这种空话）
 - 恐怖是一层层加上去的：先是说不上来的不对劲（常识还能圆过去），再是世俗解释开始互相打架、被尸体、痕迹和可验证的事实逐个推翻，最后才是直视它本身，此时调查员已无处可退，只能在崩塌的认知上接受新的事实。不必写精确的理智数值表，但压力要由轻到重
-- 至少两种收场，每种都有名字
+- 至少两种收场，每种都有不同的名字。需要结团理智奖惩时，在对应收场中明确写出恢复或损失的具体数值或骰值。若有通关物品奖励，明确写出奖励是什么；不必为了凑奖励添加物品
 
 内部自查：
 ✓ 每一方在无人干预时都在做具体的事，而不是等着调查员上门？
@@ -287,11 +276,7 @@ func runStoryArchitectLoop(ctx context.Context, room *scripterRoom, conv *script
 		case toolNameAskLawyer:
 			return anchors.askLawyer(ctx, call)
 		case toolNameConfirmAnchor:
-			outcome := anchors.confirm(call)
-			if outcome.reject == "" {
-				alog.Debug("story loop anchor confirmed", "session", sessionID, "anchor", anchors.confirmed)
-			}
-			return outcome
+			return anchors.confirm(call)
 		case toolNameGenerateNPCName:
 			return dispatchGenerateNPCName(ctx, room, call)
 		case toolNameGetWritingExample:
@@ -309,14 +294,14 @@ func runStoryArchitectLoop(ctx context.Context, room *scripterRoom, conv *script
 				"SYSTEM REJECT: 正文过短（当前%d字，至少需要%d字）。必须输出修订后的完整故事文档全文，不得只给改动片段、摘要或用省略号/“其余部分不变”跳过未改动的章节。",
 				len([]rune(doc)), minDocRunes)
 		}
-		story := StoryOutput{Document: doc, MythosAnchor: anchors.confirmed}
+		story := StoryOutput{Document: content, MythosAnchor: anchors.confirmed}
 		if issues := validateStoryDocument(story); len(issues) > 0 {
 			return false, fmt.Sprintf(
 				"SYSTEM REJECT: 故事文档校验失败: %s。不需要调用任何工具，直接在下一条回复中重新输出完整故事文档正文。",
 				strings.Join(issues, "；"))
 		}
 		submitted = &story
-		alog.Debug("story loop submitted", "session", sessionID, "doc_len", len([]rune(story.Document)), "anchor", truncateRunes(story.MythosAnchor, 80))
+		alog.Debug("story loop submitted", "session", sessionID, "doc_len", len([]rune(story.Document)))
 		return true, ""
 	}
 
@@ -347,7 +332,7 @@ func scripterAskLawyer(ctx context.Context, room *scripterRoom, question string)
 	if question == "" {
 		return `<ask_lawyer_result error="question字段为空"/>`
 	}
-	alog.Debug("story ask_lawyer", "session", sessionID, "question", truncateRunes(question, 300))
+	alog.Debug("story ask_lawyer", "session", sessionID)
 	if room.lawyer.provider == nil {
 		return fmt.Sprintf(`<ask_lawyer_result question=%q status="lawyer_unavailable">规则书专家不可用；不得声称已核验具体规则书事实。</ask_lawyer_result>`, question)
 	}
@@ -420,9 +405,9 @@ func loadStoryWritingExamples() ([]string, error) {
 func executeGetWritingExample(ctx context.Context, room *scripterRoom) string {
 	sessionID := scripterSessionID(ctx, room)
 	contents, err := loadStoryWritingExamples()
-	if len(contents) == 0 {
-		alog.Warn("get writing example load failed", "session", sessionID, "err", err)
-		return fmt.Sprintf("参考成稿读取失败（%v），本次不提供参考，请直接按<task>中的创作要求继续写作。", err)
+	if err != nil {
+		alog.Warn("get writing example load failed", "session", sessionID)
+		return "参考成稿读取失败，本次不提供参考，请直接按<task>中的创作要求继续写作。"
 	}
 	chosen := contents[rand.IntN(len(contents))]
 	alog.Debug("get writing example served", "session", sessionID, "pool_size", len(contents), "len", len([]rune(chosen)))
@@ -473,9 +458,6 @@ func generateStoryDocument(ctx context.Context, room *scripterRoom, constraints 
 		return StoryOutput{}, nil, err
 	}
 
-	alog.Debug("story stage done", "session", sessionID, "anchor", truncateRunes(result.MythosAnchor, 80), "doc_len", len([]rune(result.Document)))
-	logScripterArtifact("Story Output", sessionID, result)
-
 	return result, conv, nil
 }
 
@@ -496,14 +478,11 @@ func storyRepairInstruction(issues []string) string {
 	)
 }
 
-// repairStoryDocument 修复故事文档。conv 非空且未超过 maxStoryConvRunes 时，延续
-// 原生成链——把历史成稿正文替换为占位符后只追加一条 must_fix 消息，模型据此续接
-// 同一条对话；conv 为空、还没有任何历史消息、或链已超过复用上限时，退化为重建一条
-// 全新的 system+user 消息链（携带上一版正文全文快照），即改造前的行为。
+// NOTE: 优先续接作者对话；没有历史或超过长度上限时，只携带上一版正文重建对话。
 func repairStoryDocument(ctx context.Context, room *scripterRoom, conv *scripterConversation, constraints ScripterConstraints, previous StoryOutput, issues []string) (StoryOutput, error) {
 	sessionID := scripterSessionID(ctx, room)
 
-	if conv == nil || len(conv.msgs) == 0 || conv.runeLen() > maxStoryConvRunes {
+	if len(conv.msgs) == 0 || conv.runeLen() > maxStoryConvRunes {
 		userMsg := fmt.Sprintf(
 			`%s
 %s
@@ -519,9 +498,6 @@ func repairStoryDocument(ctx context.Context, room *scripterRoom, conv *scripter
 			previous.MythosAnchor,
 			strings.Join(issues, "\n"),
 		)
-		if conv == nil {
-			conv = newScripterConversation()
-		}
 		alog.Debug("story repair conversation rebuilt", "session", sessionID, "rune_len", conv.runeLen())
 		conv.reset(
 			llm.ChatMessage{Role: "system", Content: room.architect.systemPrompt(storySystemPrompt())},
@@ -570,7 +546,7 @@ func storyQAReviewSystemPrompt() string {
 
 // runStoryQAReview 返回人写化整改清单；storyDoc为空或审查不可用/失败时返回nil（非致命，跳过即可）。
 func runStoryQAReview(ctx context.Context, room *scripterRoom, storyDoc string) []string {
-	if room == nil || room.qa.provider == nil || strings.TrimSpace(storyDoc) == "" {
+	if room.qa.provider == nil || strings.TrimSpace(storyDoc) == "" {
 		return nil
 	}
 	sessionID := scripterSessionID(ctx, room)
@@ -584,7 +560,7 @@ func runStoryQAReview(ctx context.Context, room *scripterRoom, storyDoc string) 
 	result, err := runReportIssuesTool(ctx, room.qa, "qa_humanize", msgs,
 		"提交本次审查发现的问题清单；没有问题时提交空数组")
 	if err != nil {
-		alog.Warn("qa humanize review failed, skipping", "session", sessionID, "err", err)
+		alog.Warn("qa humanize review failed, skipping", "session", sessionID)
 		return nil
 	}
 	issues := make([]string, 0, len(result))
@@ -599,20 +575,9 @@ func runStoryQAReview(ctx context.Context, room *scripterRoom, storyDoc string) 
 	return issues
 }
 
-// ---------------------------------------------------------------------------
-// Story logic review — reviews whether the plot itself holds together
-// (motive/means/timeline/fair-play/solvability), independent of the author's
-// own self-check in storySystemPrompt and of the post-compile logic_review
-// in scripter_oneshot.go (which trusts the story document as ground truth
-// and only checks compiled-data fidelity + clue reachability).
-// ---------------------------------------------------------------------------
-
-// storyLogicReviewSystemPrompt 是独立于作者本人的怀疑读者视角：只审"这个故事本身能否
-// 成立"，不与 storyQAReviewSystemPrompt（文字质感）或编译后 logicReviewSystemPrompt
-// （结构数据的事实忠实度与线索可达性）重复。
 func storyLogicReviewSystemPrompt() string {
 	return `<role>剧本情节逻辑审查员</role>
-<task>以怀疑读者的视角重新审视这份COC剧本故事文档，只审"这个虚构故事本身站不站得住脚"，输出必须整改的问题清单。不审文字质感/AI腔（人写化审查员的职责），也不审编译后结构化字段是否与文本一一对应（那是编译后逻辑审查员的职责）。故事文档由作者一人写成，其中涉及的怪物能力、法术效果、检定难度、仪式细节等具体COC7规则书事实完全可能被作者记错或编造，你需要独立核实，不能假定写作时已经核验过。</task>
+<task>以怀疑读者的视角重新审视这份COC剧本故事文档，只审"这个虚构故事本身站不站得住脚"，输出必须整改的问题清单。不审文字质感/AI腔（人写化审查员的职责）。故事文档由作者一人写成，其中涉及的怪物能力、法术效果、检定难度、仪式细节等具体COC7规则书事实完全可能被作者记错或编造，你需要独立核实，不能假定写作时已经核验过。</task>
 <checklist>
 1. 动机自洽：关键人物尤其是幕后主体的行为，是否始终服务于他在文中被赋予的目标和处境？有没有某个举动只是"为了让情节按作者需要的方向发生"，而不是这个角色处在那个位置真的会做的事？
 2. 能力与机会匹配：某人做成某件事时，他是否具备与之匹配的能力、资源、时间窗口？有没有普通人被迫做出远超现实能力的事，或反派突然表现出文中其他地方从未支持过的能力？其中涉及规则书能力/效果的部分，用ask_lawyer核实是否确有其事
@@ -637,10 +602,10 @@ func storyLogicReviewSystemPrompt() string {
 }
 
 // runStoryLogicReview 返回情节逻辑整改清单；storyDoc为空或审查不可用/失败时返回nil（非致命，跳过即可）。
-// 与 runStoryQAReview/runLogicReview 不同：本审查允许在report_issues之前多次调用
+// NOTE: 与人写化审查不同，本审查允许在 report_issues 之前多次调用
 // ask_lawyer核实故事文档中的COC7规则书事实（怪物能力、法术效果等作者可能记错的细节）。
 func runStoryLogicReview(ctx context.Context, room *scripterRoom, storyDoc string) []string {
-	if room == nil || room.qa.provider == nil || strings.TrimSpace(storyDoc) == "" {
+	if room.qa.provider == nil || strings.TrimSpace(storyDoc) == "" {
 		return nil
 	}
 	sessionID := scripterSessionID(ctx, room)
@@ -678,7 +643,7 @@ func runStoryLogicReview(ctx context.Context, room *scripterRoom, storyDoc strin
 	}
 	const maxRounds = 16
 	if err := runScripterToolLoop(ctx, room, room.qa, "story_logic_review", msgs, tools, maxRounds, dispatch); err != nil {
-		alog.Warn("story logic review failed, skipping", "session", sessionID, "err", err)
+		alog.Warn("story logic review failed, skipping", "session", sessionID)
 		return nil
 	}
 

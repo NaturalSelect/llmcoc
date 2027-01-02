@@ -6,8 +6,12 @@ package onlinemod
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
+	"image"
+	"image/jpeg"
+	"image/png"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -367,7 +371,7 @@ func TestExtractTruncatesHugeText(t *testing.T) {
 		t.Fatal(err)
 	}
 	d := docs[0]
-	if !strings.HasSuffix(d.Text, truncatedNote) || !utf8.ValidString(d.Text) {
+	if !d.Truncated || d.Candidate || !strings.HasSuffix(d.Text, truncatedNote) || !utf8.ValidString(d.Text) {
 		t.Fatalf("应以截断说明结尾且仍是合法 UTF-8: tail=%q", d.Text[max(0, len(d.Text)-60):])
 	}
 	// 2097152 / 3 向下取整 = 699050 个完整汉字；说明文字不计入 Runes。
@@ -390,7 +394,13 @@ func TestExtractStripsInvalidUTF8(t *testing.T) {
 	}
 }
 
-// 畸形 PDF 会让底层库 panic，必须转成错误，而且不能卡死。
+func pdfText(data []byte) (string, error) {
+	doc := Document{OriginalBytes: data}
+	err := doc.readPDFText()
+	return doc.Text, err
+}
+
+// NOTE: 畸形 PDF 会让底层库 panic，必须转成错误，而且不能卡死。
 func TestExtractMalformedPDFDoesNotPanic(t *testing.T) {
 	samples := map[string][]byte{
 		"只有头":          []byte("%PDF-1.4"),
@@ -429,9 +439,11 @@ func TestExtractValidPDF(t *testing.T) {
 }
 
 // minimalPDF 手工拼一个单页 PDF（Helvetica，一行 ASCII 文字），xref 偏移按实际长度计算。
-func minimalPDF(text string) []byte {
+func minimalPDF(text string) []byte { return pdfWithImage(text, nil) }
+
+func pdfWithImage(text string, raster []byte) []byte {
 	var b bytes.Buffer
-	var offsets [6]int
+	var offsets [7]int
 	b.WriteString("%PDF-1.4\n")
 	obj := func(n int, body string) {
 		offsets[n] = b.Len()
@@ -439,17 +451,151 @@ func minimalPDF(text string) []byte {
 	}
 	obj(1, "<< /Type /Catalog /Pages 2 0 R >>")
 	obj(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
-	obj(3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>")
+	size, resource := 6, ""
 	stream := fmt.Sprintf("BT /F1 12 Tf 72 720 Td (%s) Tj ET", text)
+	if len(raster) > 0 {
+		size++
+		resource = "/XObject << /Im1 6 0 R >>"
+		stream += "\nq 100 0 0 100 10 10 cm /Im1 Do Q"
+	}
+	obj(3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> "+resource+" >> >>")
 	obj(4, fmt.Sprintf("<< /Length %d >>\nstream\n%s\nendstream", len(stream), stream))
 	obj(5, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
 	xref := b.Len()
-	b.WriteString("xref\n0 6\n0000000000 65535 f \n")
-	for i := 1; i <= 5; i++ {
+	if len(raster) > 0 {
+		obj(6, fmt.Sprintf("<< /Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length %d >>\nstream\n%s\nendstream", len(raster), raster))
+		xref = b.Len()
+	}
+	fmt.Fprintf(&b, "xref\n0 %d\n0000000000 65535 f \n", size)
+	for i := 1; i < size; i++ {
 		fmt.Fprintf(&b, "%010d 00000 n \n", offsets[i])
 	}
-	fmt.Fprintf(&b, "trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", xref)
+	fmt.Fprintf(&b, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", size, xref)
 	return b.Bytes()
+}
+
+func fixtureImages(t *testing.T) ([]byte, []byte) {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, 2, 2))
+	var p, j bytes.Buffer
+	if err := png.Encode(&p, img); err != nil {
+		t.Fatal(err)
+	}
+	if err := jpeg.Encode(&j, img, nil); err != nil {
+		t.Fatal(err)
+	}
+	return p.Bytes(), j.Bytes()
+}
+
+func TestExtractOriginalsAndDOCXMedia(t *testing.T) {
+	p, j := fixtureImages(t)
+	docx := buildZip(t,
+		zipEnt{name: docxMainPart, body: []byte(para("模组正文"))},
+		zipEnt{name: "word/media/map.png", body: p},
+		zipEnt{name: "word/media/invalid.jpg", body: []byte("不是图片")},
+	)
+	archive := buildZip(t,
+		zipEnt{name: `目录\正文.docx`, body: docx},
+		zipEnt{name: "附件.jpg", body: j},
+		zipEnt{name: "说明.markdown", body: []byte("\ufeff附件\r\n")},
+	)
+	docs, err := Extract(archive, "档案.zip")
+	if err != nil || len(docs) != 4 {
+		t.Fatalf("文件数=%d 错误=%v", len(docs), err)
+	}
+	parent, note, child, photo := docs[0], docs[1], docs[2], docs[3]
+	if !bytes.Equal(parent.OriginalBytes, docx) || parent.MediaNote == "" || parent.Text != "模组正文" || parent.Path != "目录/正文.docx" {
+		t.Fatal("应保留有不支持媒体的父文档、原件及说明")
+	}
+	if note.Kind != "md" || note.Text != "附件\n" || string(note.OriginalBytes) != "\ufeff附件\r\n" {
+		t.Fatal("原件不应被正文规范化覆盖")
+	}
+	if child.Kind != "png" || child.Path != parent.Path+".media/map.png" || child.ParentPath != parent.Path || child.Page != 0 || !bytes.Equal(child.OriginalBytes, p) {
+		t.Fatal("内嵌图应保留对应的父路径和图片内容，不能猜测页码")
+	}
+	if photo.Kind != "jpeg" || photo.ParentPath != "" || !bytes.Equal(photo.OriginalBytes, j) {
+		t.Fatal("压缩包中的独立图片不应依附于文档")
+	}
+	for name, image := range map[string][]byte{"单图.png": p, "单图.jpeg": j} {
+		got, err := Extract(image, name)
+		if err != nil || len(got) != 1 || got[0].Candidate || !bytes.Equal(got[0].OriginalBytes, image) {
+			t.Fatalf("独立图片提取失败：%s，%v", name, err)
+		}
+	}
+}
+
+func TestExtractPDFRasterAndPageLines(t *testing.T) {
+	_, raster := fixtureImages(t)
+	pdf := pdfWithImage("Page one", raster)
+	for _, limit := range []int{0, len(pdf)} {
+		docs, err := ExtractDocuments(t.Context(), pdf, "调查.pdf", ExtractOptions{MaxDirectPDFSize: limit})
+		if err != nil || len(docs) != 2 {
+			t.Fatalf("PDF 应提取一张图片：%d 个文件，%v", len(docs), err)
+		}
+		d, img := docs[0], docs[1]
+		if !strings.Contains(d.Text, "Page one") || !bytes.Equal(d.OriginalBytes, pdf) || len(d.PDF) != limit || len(d.PageLines) != 1 || d.PageLines[0] != 1 {
+			t.Fatal("直传和普通 PDF 应有相同的本地正文、页码和原件，仅直传带附件标记")
+		}
+		if img.Path != "调查.pdf.media/page-0001-obj-6.jpeg" || img.Page != 1 || img.ParentPath != d.Path || img.Kind != "jpeg" || !bytes.Equal(img.OriginalBytes, raster) {
+			t.Fatalf("位图应按页码和对象号命名并保留内容：%s，页码 %d", img.Path, img.Page)
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	docs, err := ExtractDocuments(ctx, pdf, "调查.pdf", ExtractOptions{})
+	if err != nil || len(docs) != 1 || !strings.Contains(docs[0].MediaNote, "未全部成功") || !bytes.Equal(docs[0].OriginalBytes, pdf) {
+		t.Fatalf("图片提取中止应保留父文档并给出提示：%v", err)
+	}
+}
+
+func TestExtractNestedMediaBudgets(t *testing.T) {
+	p, j := fixtureImages(t)
+	xml := []byte(para("正文"))
+	docx := buildZip(t, zipEnt{name: docxMainPart, body: xml}, zipEnt{name: "word/media/map.png", body: p})
+	pdf := pdfWithImage("Caption", j)
+	for _, tc := range []struct {
+		name     string
+		data     []byte
+		entries  int
+		expanded int
+	}{
+		{"模组.docx", docx, 3, len(xml) + len(p)},
+		{"模组.pdf", pdf, 2, len(j)},
+		{"模组.zip", buildZip(t, zipEnt{name: "说明.docx", body: docx}), 3, len(docx) + len(xml) + len(p)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			oldEntries, oldBytes := maxZipEntries, maxArchiveBytes
+			t.Cleanup(func() { maxZipEntries, maxArchiveBytes = oldEntries, oldBytes })
+			maxZipEntries = tc.entries - 1
+			if _, err := Extract(tc.data, tc.name); !errors.Is(err, errArchiveLimit) {
+				t.Fatalf("嵌入图应计入条目数：%v", err)
+			}
+			maxZipEntries, maxArchiveBytes = tc.entries, int64(tc.expanded)-1
+			if _, err := Extract(tc.data, tc.name); !errors.Is(err, errArchiveLimit) {
+				t.Fatalf("嵌入图应计入解压总量：%v", err)
+			}
+		})
+	}
+}
+
+func TestExtractRejectsAmbiguousPaths(t *testing.T) {
+	for _, name := range []string{"/正文.txt", `C:\正文.txt`, `..\正文.txt`, "a/../正文.txt", "https://host/正文.txt", "%2F正文.txt"} {
+		if _, err := Extract([]byte("正文"), name); !errors.Is(err, errSourcePath) {
+			t.Fatalf("不应接受路径 %q：%v", name, err)
+		}
+		for _, data := range [][]byte{
+			buildZip(t, zipEnt{name: name, body: []byte("正文")}),
+			buildZip(t, zipEnt{name: docxMainPart, body: []byte(para("正文"))}, zipEnt{name: name, body: []byte("正文")}),
+		} {
+			if _, err := Extract(data, "文档.zip"); !errors.Is(err, errSourcePath) {
+				t.Fatalf("不应接受包内路径 %q：%v", name, err)
+			}
+		}
+	}
+	dup := buildZip(t, zipEnt{name: `a\b.txt`, body: []byte("甲")}, zipEnt{name: "a/b.txt", body: []byte("乙")})
+	if _, err := Extract(dup, "文档.zip"); !errors.Is(err, errSourcePath) {
+		t.Fatalf("不应接受规范化后重名的条目：%v", err)
+	}
 }
 
 func TestJoinVerticalLines(t *testing.T) {

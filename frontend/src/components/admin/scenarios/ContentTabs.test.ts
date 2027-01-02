@@ -440,6 +440,44 @@ describe('ScenariosTab', () => {
     expect(wrapper.text()).toContain('共 1 个 · 第 1 / 1 页')
   })
 
+  test('原文模组不支持编辑和另存，预览仅展示开局信息，不展示空统计或私有材料', async () => {
+    const scenario = {
+      id: 5, name: '雨夜', source_backed: true,
+      content: {
+        setting: '公开背景', intro: '雨停了', game_start_time: '1920-06-01T09:30',
+        scenes: [], npcs: [], clues: [], playthrough_outline: '私有大纲', keeper_appendix: { core_truth: '私有真相' },
+        archive: '私有原文',
+      },
+    }
+    const calls = stubApi({ 'GET /api/admin/scenarios': page([scenario]) })
+    const wrapper = mount(ScenariosTab, { global: { stubs: { teleport: true } } })
+    await flushPromises()
+    expect(wrapper.text()).toContain('原文模组')
+    const edit = wrapper.findAll('button').find((b) => b.text() === '编辑')!
+    expect(edit.attributes('disabled')).toBeDefined()
+    await edit.trigger('click')
+    expect(wrapper.find('#scenario-revision').exists()).toBe(false)
+    await buttonByText(wrapper, '查看').trigger('click')
+    const text = wrapper.get('[role="dialog"]').text()
+    expect(text).toContain('开局时间')
+    expect(text).toContain('公开背景')
+    expect(text).toContain('雨停了')
+    expect(text).not.toMatch(/场景数|NPC 数|线索数|私有|另存新版/)
+    expect(calls).toHaveLength(1)
+    wrapper.unmount()
+  })
+
+  test('旧版结构化预览保留统计和大纲', async () => {
+    stubApi({ 'GET /api/admin/scenarios': page([{ id: 6, name: '旧雨夜', content: { playthrough_outline: '剧本大纲' } }]) })
+    const wrapper = mount(ScenariosTab, { global: { stubs: { teleport: true } } })
+    await flushPromises()
+    await buttonByText(wrapper, '查看').trigger('click')
+    const text = wrapper.get('[role="dialog"]').text()
+    expect(text).toContain('场景数')
+    expect(text).toContain('剧本大纲')
+    wrapper.unmount()
+  })
+
   test('从列表编辑无场景、线索的模组，另存后关窗并刷新第一页', async () => {
     const pages = {
       'GET /api/admin/scenarios': page([{ id: 5, name: '雨夜' }], { page: 2, total_pages: 2 }),

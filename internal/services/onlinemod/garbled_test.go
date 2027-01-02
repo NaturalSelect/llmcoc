@@ -97,7 +97,7 @@ func TestExtractWithOCRReplacesGarbledPDF(t *testing.T) {
 		t.Fatalf("docs=%d err=%v", len(docs), err)
 	}
 	d := docs[0]
-	if !d.OCR || d.Garbled {
+	if len(d.PageLines) != 0 || !d.OCR || d.Garbled || len(d.PDF) != 0 || len(d.OriginalBytes) == 0 {
 		t.Fatalf("OCR=%v Garbled=%v, want true/false", d.OCR, d.Garbled)
 	}
 	if !strings.Contains(d.Text, "调查员抵达庄园") || strings.Contains(d.Text, "\ufffd") {
@@ -108,7 +108,7 @@ func TestExtractWithOCRReplacesGarbledPDF(t *testing.T) {
 	}
 }
 
-func TestExtractDocumentsKeepsPDFWithoutExtraction(t *testing.T) {
+func TestExtractDocumentsKeepsPDFWithLocalExtractionOnly(t *testing.T) {
 	pdf := garbledPDF()
 	archive := buildZip(t, zipEnt{name: "scan.pdf", body: pdf}, zipEnt{name: "notes.md", body: []byte("# Notes")})
 	for _, source := range []struct {
@@ -124,12 +124,12 @@ func TestExtractDocumentsKeepsPDFWithoutExtraction(t *testing.T) {
 			if err != nil || len(docs) == 0 {
 				t.Fatalf("docs=%d err=%v", len(docs), err)
 			}
-			doc := docs[len(docs)-1]
-			if !bytes.Equal(doc.PDF, pdf) || doc.Text != "" || doc.OCR || len(ocr.calls) != 0 {
-				t.Fatalf("PDF not preserved unextracted: path=%s text=%q ocr=%v", doc.Path, doc.Text, ocr.calls)
+			doc := docs[0]
+			if !bytes.Equal(doc.PDF, pdf) || !bytes.Equal(doc.OriginalBytes, pdf) || doc.Text == "" || !doc.Garbled || doc.OCR || len(ocr.calls) != 0 {
+				t.Fatalf("直传 PDF 应保留原件且只在本地提取文字：路径=%s 文字=%q OCR=%v", doc.Path, doc.Text, ocr.calls)
 			}
-			if source.name == "module.zip" && (len(docs) != 2 || docs[0].Text != "# Notes") {
-				t.Fatalf("archive text changed: %v", docs[0].Text)
+			if source.name == "module.zip" && (len(docs) != 2 || docs[1].Text != "# Notes") {
+				t.Fatal("压缩包中的其他文字应保留")
 			}
 		})
 	}
@@ -242,7 +242,7 @@ func TestExtractWithOCRDoesNotTouchNonPDF(t *testing.T) {
 	if err != nil || len(docs) != 1 {
 		t.Fatalf("docs=%d err=%v", len(docs), err)
 	}
-	if len(ocr.calls) != 0 || docs[0].OCR || docs[0].Garbled {
+	if len(ocr.calls) != 0 || docs[0].OCR || !docs[0].Garbled {
 		t.Fatalf("txt 不走 OCR: calls=%v OCR=%v Garbled=%v", ocr.calls, docs[0].OCR, docs[0].Garbled)
 	}
 }

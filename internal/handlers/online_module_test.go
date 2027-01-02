@@ -96,6 +96,7 @@ func initOnlineTest(t *testing.T, src *fakeOnlineSource) *gin.Engine {
 	g.GET("/online-modules/:id", OnlineModuleGet)
 	g.GET("/online-modules/:id/documents/:docId", OnlineModuleDocument)
 	g.GET("/online-modules/:id/documents/:docId/pdf", OnlineModulePDF)
+	g.GET("/online-modules/:id/documents/:docId/original", OnlineModuleOriginal)
 	g.GET("/online-modules/:id/compile-log", OnlineModuleCompileLog)
 	g.POST("/online-modules/:id/archive", OnlineModuleUploadArchive)
 	g.POST("/online-modules/:id/license-override", OnlineModuleLicenseOverride)
@@ -111,14 +112,21 @@ func onlineStory(extra string) string {
 
 func onlineZip(t *testing.T, name, body string) []byte {
 	t.Helper()
+	return onlineZipFiles(t, map[string][]byte{name: []byte(body)})
+}
+
+func onlineZipFiles(t *testing.T, files map[string][]byte) []byte {
+	t.Helper()
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
-	w, err := zw.Create(name)
-	if err != nil {
-		t.Fatalf("zip create: %v", err)
-	}
-	if _, err := w.Write([]byte(body)); err != nil {
-		t.Fatalf("zip write: %v", err)
+	for name, body := range files {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write(body); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := zw.Close(); err != nil {
 		t.Fatalf("zip close: %v", err)
@@ -168,6 +176,9 @@ func seedOnlineModule(t *testing.T, status string, mutate func(*models.OnlineMod
 		ShareURL:  "https://share.test/abc",
 		Status:    status,
 	}
+	if status == models.OnlineModuleStatusExtracted {
+		m.ArchiveSHA256 = strings.Repeat("a", 64)
+	}
 	if mutate != nil {
 		mutate(&m)
 	}
@@ -189,6 +200,7 @@ func seedOnlineDoc(t *testing.T, moduleID uint, text string, hits []string) mode
 		Runes:          len([]rune(text)),
 		Candidate:      true,
 		Text:           text,
+		OriginalBytes:  []byte(text),
 		LicenseHits:    models.JSONField[[]string]{Data: hits},
 	}
 	if err := models.DB.Create(&d).Error; err != nil {
@@ -204,6 +216,49 @@ func loadOnlineModule(t *testing.T, id uint) models.OnlineModule {
 		t.Fatalf("load online module: %v", err)
 	}
 	return m
+}
+
+func TestOnlineModuleOriginalAndPreview(t *testing.T) {
+	r := initOnlineTest(t, &fakeOnlineSource{})
+	m := seedOnlineModule(t, models.OnlineModuleStatusFailed, nil)
+	url := fmt.Sprintf("/admin/online-modules/%d", m.ID)
+	original := []byte("\ufeff原件\r\n中文")
+	if w := serveOnline(r, onlineUpload(t, url+"/archive", "../文档.md", original)); w.Code != http.StatusBadRequest {
+		t.Fatalf("不能先取文件名再校验路径：%d %s", w.Code, w.Body.String())
+	}
+	if w := serveOnline(r, onlineUpload(t, url+"/archive", "文档.md", original)); w.Code != http.StatusAccepted {
+		t.Fatalf("上传失败：%d %s", w.Code, w.Body.String())
+	}
+	waitOnlineTasks(t)
+	var detail onlineModuleDetail
+	resp := serveOnline(r, jsonReq("GET", url, nil))
+	if err := json.Unmarshal(resp.Body.Bytes(), &detail); err != nil || len(detail.Documents) != 1 {
+		t.Fatalf("读取详情失败：%v %s", err, resp.Body.String())
+	}
+	doc := detail.Documents[0]
+	text := "原件\n中文"
+	if doc.TextBytes != len(text) || doc.Runes != 5 || doc.Preview != text || !doc.HasOriginal || doc.Truncated || doc.DirectPDF {
+		t.Fatalf("预览元数据错误：%+v", doc)
+	}
+	docURL := fmt.Sprintf("%s/documents/%d", url, doc.ID)
+	full := serveOnline(r, jsonReq("GET", docURL, nil))
+	var fields map[string]any
+	if err := json.Unmarshal(full.Body.Bytes(), &fields); err != nil || fields["text"] != text || fields["text_bytes"] != float64(len(text)) || fields["has_original"] != true || fields["direct_pdf"] != false || fields["truncated"] != false {
+		t.Fatalf("全文元数据错误：%s", full.Body.String())
+	}
+	for _, key := range []string{"original_bytes", "pdf", "page_lines"} {
+		if _, found := fields[key]; found {
+			t.Fatalf("全文接口泄漏暂存字段：%s", key)
+		}
+	}
+	w := serveOnline(r, jsonReq("GET", docURL+"/original", nil))
+	if w.Code != http.StatusOK || !bytes.Equal(w.Body.Bytes(), original) || w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("X-Content-Type-Options") != "nosniff" || !strings.HasPrefix(w.Header().Get("Content-Disposition"), "attachment") {
+		t.Fatalf("原件内容或下载响应头错误：%d %v", w.Code, w.Header())
+	}
+	other := seedOnlineModule(t, models.OnlineModuleStatusExtracted, nil)
+	if w := serveOnline(r, jsonReq("GET", fmt.Sprintf("/admin/online-modules/%d/documents/%d/original", other.ID, doc.ID), nil)); w.Code != http.StatusNotFound {
+		t.Fatalf("不能下载其他条目的原件：%d", w.Code)
+	}
 }
 
 func TestOnlineModuleDownload_Success(t *testing.T) {
@@ -399,9 +454,12 @@ func TestOnlineModuleDownload_RejectsBadInput(t *testing.T) {
 func TestOnlineModuleDownload_ConcurrentReturns409(t *testing.T) {
 	src := &fakeOnlineSource{}
 	r := initOnlineTest(t, src)
-	seedOnlineModule(t, models.OnlineModuleStatusDownloading, func(m *models.OnlineModule) { m.SourceKey = "5051" })
+	m := seedOnlineModule(t, models.OnlineModuleStatusDownloading, func(m *models.OnlineModule) { m.SourceKey = "5051" })
 
-	w := serveOnline(r, jsonReq("POST", "/admin/online-modules/download", downloadBody(5051, "https://share.test/abc")))
+	w := serveOnline(r, jsonReq("POST", "/admin/online-modules/download", downloadBody(5051, "https://share.test/other")))
+	if current := loadOnlineModule(t, m.ID); current.ShareURL != m.ShareURL {
+		t.Fatal("未认领的任务不能覆盖已有分享链接")
+	}
 	if w.Code != http.StatusConflict {
 		t.Fatalf("status = %d, want 409 (%s)", w.Code, w.Body.String())
 	}
@@ -553,19 +611,21 @@ func TestOnlineModuleCompile_Validation(t *testing.T) {
 	if w := compile(m.ID, map[string]any{}); w.Code != http.StatusBadRequest {
 		t.Errorf("missing document_id: status = %d, want 400", w.Code)
 	}
-	if w := compile(m.ID, map[string]any{"document_id": 9999}); w.Code != http.StatusNotFound {
+	if w := compile(m.ID, reviewedDocuments(m.ID, 9999)); w.Code != http.StatusNotFound {
 		t.Errorf("unknown document: status = %d, want 404", w.Code)
 	}
 
 	other := seedOnlineModule(t, models.OnlineModuleStatusExtracted, nil)
 	foreign := seedOnlineDoc(t, other.ID, onlineStory(""), nil)
-	if w := compile(m.ID, map[string]any{"document_id": foreign.ID}); w.Code != http.StatusNotFound {
+	if w := compile(m.ID, reviewedDocuments(m.ID, foreign.ID)); w.Code != http.StatusNotFound {
 		t.Errorf("document of another module: status = %d, want 404", w.Code)
 	}
 
 	seedScenario(t, "已存在的模组")
 	ok := seedOnlineDoc(t, m.ID, onlineStory(""), nil)
-	if w := compile(m.ID, map[string]any{"document_id": ok.ID, "name": "已存在的模组"}); w.Code != http.StatusConflict {
+	body := reviewedDocuments(m.ID, ok.ID)
+	body["name"] = "已存在的模组"
+	if w := compile(m.ID, body); w.Code != http.StatusConflict {
 		t.Errorf("duplicate name: status = %d, want 409 (%s)", w.Code, w.Body.String())
 	}
 }
@@ -577,7 +637,7 @@ func TestOnlineModuleCompile_LicenseGateThenOverride(t *testing.T) {
 	huge := seedOnlineDoc(t, m.ID, strings.Repeat("a", onlineCompileMaxBytes+1), []string{"禁止投喂AI"})
 	path := fmt.Sprintf("/admin/online-modules/%d/compile", m.ID)
 
-	w := serveOnline(r, jsonReq("POST", path, map[string]any{"document_id": huge.ID}))
+	w := serveOnline(r, jsonReq("POST", path, reviewedDocuments(m.ID, huge.ID)))
 	if w.Code != http.StatusConflict {
 		t.Fatalf("before override: status = %d, want 409 (%s)", w.Code, w.Body.String())
 	}
@@ -587,7 +647,7 @@ func TestOnlineModuleCompile_LicenseGateThenOverride(t *testing.T) {
 		t.Fatalf("override: status = %d (%s)", w.Code, w.Body.String())
 	}
 
-	w = serveOnline(r, jsonReq("POST", path, map[string]any{"document_id": huge.ID}))
+	w = serveOnline(r, jsonReq("POST", path, reviewedDocuments(m.ID, huge.ID)))
 	if w.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("after override: status = %d, want 413 (%s)", w.Code, w.Body.String())
 	}
@@ -731,7 +791,9 @@ func useOnlineOCR(t *testing.T, ocr onlinemod.OCR) {
 
 // emptyTextPDF 是没有任何文字的合法 PDF：本地抽不出内容，相当于扫描件。
 // NOTE: 头部后面垫一段 PDF 注释，让文件体积超过候选正文的 2000 字节门槛，真实的扫描件都比这大得多。
-func emptyTextPDF() []byte {
+func emptyTextPDF() []byte { return onlinePDF("") }
+
+func onlinePDF(text string) []byte {
 	var b bytes.Buffer
 	var offs []int
 	b.WriteString("%PDF-1.4\n")
@@ -742,8 +804,13 @@ func emptyTextPDF() []byte {
 	}
 	add("<< /Type /Catalog /Pages 2 0 R >>")
 	add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
-	add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>")
-	add("<< /Length 0 >>\nstream\n\nendstream")
+	add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>")
+	stream := ""
+	if text != "" {
+		stream = fmt.Sprintf("BT /F1 12 Tf 72 720 Td (%s) Tj ET", text)
+	}
+	add(fmt.Sprintf("<< /Length %d >>\nstream\n%s\nendstream", len(stream), stream))
+	add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
 	xref := b.Len()
 	fmt.Fprintf(&b, "xref\n0 %d\n0000000000 65535 f \n", len(offs)+1)
 	for _, o := range offs {
@@ -777,6 +844,15 @@ func TestOnlineModuleUploadArchive_OCRFillsScannedPDF(t *testing.T) {
 	}
 }
 
+func TestOnlineModulePDF_DirectSizeLimit(t *testing.T) {
+	pdf := make([]byte, agent.MaxDirectPDFBytes+1)
+	copy(pdf, "%PDF")
+	doc := models.OnlineModuleDocument{Kind: "pdf", PDF: pdf}
+	if err := validateOnlineFile(doc, true); err == nil || !strings.Contains(err.Error(), "20 MiB") {
+		t.Fatalf("直传 PDF 即使仅供补充查阅也不能超限：%v", err)
+	}
+}
+
 func TestOnlineModulePDF_SkipsOCRAndRequiresReview(t *testing.T) {
 	r := initOnlineTest(t, &fakeOnlineSource{})
 	ocr := &fakeOnlineOCR{text: onlineStory("")}
@@ -792,7 +868,7 @@ func TestOnlineModulePDF_SkipsOCRAndRequiresReview(t *testing.T) {
 		}
 	}
 	m := seedOnlineModule(t, models.OnlineModuleStatusFailed, nil)
-	pdf := emptyTextPDF()
+	pdf := onlinePDF("Document")
 	moduleURL := fmt.Sprintf("/admin/online-modules/%d", m.ID)
 	if w := serveOnline(r, onlineUpload(t, moduleURL+"/archive", "scan.pdf", pdf)); w.Code != http.StatusAccepted {
 		t.Fatalf("upload status = %d: %s", w.Code, w.Body.String())
@@ -807,8 +883,16 @@ func TestOnlineModulePDF_SkipsOCRAndRequiresReview(t *testing.T) {
 		t.Fatalf("document detail = %s (decode err = %v)", detail.Body.String(), err)
 	}
 	doc := result.Documents[0]
-	if doc.Preview != "" || doc.Runes != 0 || len(doc.PDF) != 0 {
-		t.Fatalf("detail contains extracted text or raw bytes: %+v", doc)
+	if !strings.Contains(doc.Preview, "Document") || doc.Runes == 0 || !doc.HasOriginal || len(doc.PDF) != 0 || len(doc.OriginalBytes) != 0 {
+		t.Fatalf("详情应带本地提取的正文预览，不带原件：%+v", doc)
+	}
+	var stored models.OnlineModuleDocument
+	if err := models.DB.First(&stored, doc.ID).Error; err != nil || len(stored.OriginalBytes) != 0 || !bytes.Equal(stored.PDF, pdf) {
+		t.Fatalf("暂存直传 PDF 不应重复保存原件：%v", err)
+	}
+	original := serveOnline(r, jsonReq("GET", fmt.Sprintf("%s/documents/%d/original", moduleURL, doc.ID), nil))
+	if original.Code != http.StatusOK || !bytes.Equal(original.Body.Bytes(), pdf) {
+		t.Fatal("通用原件入口未返回直传 PDF")
 	}
 	docURL := fmt.Sprintf("%s/documents/%d/pdf", moduleURL, doc.ID)
 	download := serveOnline(r, jsonReq("GET", docURL, nil))
@@ -829,14 +913,16 @@ func TestOnlineModulePDF_SkipsOCRAndRequiresReview(t *testing.T) {
 		requests <- req
 		return compileOutput(req.Name), nil
 	})
-	w := serveOnline(r, jsonReq("POST", moduleURL+"/compile", map[string]any{"document_id": doc.ID, "confirm_pdf_review": true}))
+	body := reviewedDocuments(m.ID, doc.ID)
+	body["confirm_pdf_review"] = true
+	w := serveOnline(r, jsonReq("POST", moduleURL+"/compile", body))
 	if w.Code != http.StatusAccepted {
 		t.Fatalf("reviewed PDF status = %d: %s", w.Code, w.Body.String())
 	}
 	waitOnlineTasks(t)
 	select {
 	case req := <-requests:
-		if req.StoryDocument != "" || !bytes.Equal(req.PDF, pdf) || req.PDFName != "scan.pdf" {
+		if req.StoryDocument != doc.Preview || !bytes.Equal(req.PDF, pdf) || req.PDFName != "scan.pdf" {
 			t.Fatalf("unexpected compile input: text=%q filename=%q", req.StoryDocument, req.PDFName)
 		}
 	default:
@@ -845,9 +931,35 @@ func TestOnlineModulePDF_SkipsOCRAndRequiresReview(t *testing.T) {
 	if err := models.DB.Model(&models.AgentConfig{}).Where("role IN ?", []models.AgentRole{models.AgentRoleArchitect, models.AgentRoleCompiler}).Update("supports_pdf_input", false).Error; err != nil {
 		t.Fatal(err)
 	}
-	w = serveOnline(r, jsonReq("POST", moduleURL+"/compile", map[string]any{
-		"document_id": doc.ID, "name": "重试", "confirm_pdf_review": true,
-	}))
+	primary := seedOnlineDoc(t, m.ID, "仅此正文", nil)
+	additional := reviewedDocuments(m.ID, primary.ID, doc.ID)
+	additional["name"] = "附带直传材料"
+	if w := serveOnline(r, jsonReq("POST", moduleURL+"/compile", additional)); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "版权") {
+		t.Fatalf("直传 PDF 作为附件也须审核：%d %s", w.Code, w.Body.String())
+	}
+	additional["confirm_pdf_review"] = true
+	if w := serveOnline(r, jsonReq("POST", moduleURL+"/compile", additional)); w.Code != http.StatusAccepted {
+		t.Fatalf("关闭 PDF 输入不应阻止已审核的补充材料入库：%d %s", w.Code, w.Body.String())
+	}
+	waitOnlineTasks(t)
+	select {
+	case req := <-requests:
+		if req.StoryDocument != primary.Text || len(req.PDF) != 0 || req.PDFName != "" {
+			t.Fatal("补充 PDF 不应作为设置请求的模型附件")
+		}
+	default:
+		t.Fatal("未调用编译流水线")
+	}
+	published := loadOnlineModule(t, m.ID)
+	if published.ScenarioID == nil || published.Error != "" {
+		t.Fatalf("未能发布含补充 PDF 的模组：%s", published.Error)
+	}
+	var supplement models.ScenarioSourceFile
+	if err := models.DB.Where("scenario_id = ? AND path = ?", *published.ScenarioID, doc.Path).First(&supplement).Error; err != nil || !bytes.Equal(supplement.OriginalBytes, pdf) {
+		t.Fatalf("关闭 PDF 输入后仍须保留已审核的补充原件：%v", err)
+	}
+	body["name"] = "重试"
+	w = serveOnline(r, jsonReq("POST", moduleURL+"/compile", body))
 	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "无法接收此 PDF") {
 		t.Fatalf("unsupported PDF status = %d: %s", w.Code, w.Body.String())
 	}
@@ -864,12 +976,19 @@ func TestOnlineModuleUploadArchive_NoOCRConfiguredSendsNothing(t *testing.T) {
 	}
 	waitOnlineTasks(t)
 	got := loadOnlineModule(t, m.ID)
-	if got.Status != models.OnlineModuleStatusFailed || !strings.Contains(got.Error, "没有可提取的文档") {
-		t.Fatalf("没有文字又没有 OCR 应失败: status=%q error=%q", got.Status, got.Error)
+	if got.Status != models.OnlineModuleStatusExtracted || got.Error != "" {
+		t.Fatalf("没有文字也应保留扫描件：%+v", got)
+	}
+	var doc models.OnlineModuleDocument
+	if err := models.DB.Where("online_module_id = ?", m.ID).First(&doc).Error; err != nil || !bytes.Equal(doc.OriginalBytes, emptyTextPDF()) || doc.OCR || len(doc.PDF) != 0 || !strings.Contains(doc.MediaNote, "可读文字") {
+		t.Fatalf("扫描件应标出无文字，且不能开启直传：%v", err)
+	}
+	if w := startCompile(r, m.ID, doc.ID, ""); w.Code != http.StatusConflict {
+		t.Fatalf("扫描件不能当主文档：%d", w.Code)
 	}
 }
 
-func TestOnlineModuleUploadArchive_OCRFailureFailsWholeUpload(t *testing.T) {
+func TestOnlineModuleUploadArchive_OCRFailureKeepsOriginal(t *testing.T) {
 	r := initOnlineTest(t, &fakeOnlineSource{})
 	ocr := &fakeOnlineOCR{err: errors.New("boom")}
 	useOnlineOCR(t, ocr)
@@ -881,8 +1000,8 @@ func TestOnlineModuleUploadArchive_OCRFailureFailsWholeUpload(t *testing.T) {
 	}
 	waitOnlineTasks(t)
 	got := loadOnlineModule(t, m.ID)
-	if got.Status != models.OnlineModuleStatusFailed || got.Error == "旧错误" || got.Error == "" {
-		t.Fatalf("应保持 failed 并换成本次的失败原因: %+v", got)
+	if got.Status != models.OnlineModuleStatusExtracted || got.Error != "" {
+		t.Fatalf("未识别出正文仍应保留原件：%+v", got)
 	}
 	if len(ocr.calls) != 1 {
 		t.Fatalf("OCR calls = %v", ocr.calls)
@@ -897,7 +1016,7 @@ func TestOnlineModuleCompile_RefusesGarbledDocument(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	w := serveOnline(r, jsonReq("POST", fmt.Sprintf("/admin/online-modules/%d/compile", m.ID), map[string]any{"document_id": doc.ID}))
+	w := serveOnline(r, jsonReq("POST", fmt.Sprintf("/admin/online-modules/%d/compile", m.ID), reviewedDocuments(m.ID, doc.ID)))
 	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "乱码") {
 		t.Fatalf("status = %d, body = %s, want 409 mentioning 乱码", w.Code, w.Body.String())
 	}

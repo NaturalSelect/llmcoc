@@ -1,10 +1,13 @@
 package handlers
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -71,9 +74,19 @@ func getCompileLog(t *testing.T, r http.Handler, id uint) compileLogBody {
 	return out
 }
 
+func reviewedDocuments(moduleID, primary uint, supplements ...uint) map[string]any {
+	var m models.OnlineModule
+	models.DB.First(&m, moduleID)
+	return map[string]any{
+		"document_id": primary, "archive_sha256": m.ArchiveSHA256, "confirm_review": true,
+		"supplementary_document_ids": append([]uint{}, supplements...),
+		"reviewed_document_ids":      append([]uint{primary}, supplements...),
+	}
+}
+
 func startCompile(r http.Handler, id, docID uint, name string) *httptest.ResponseRecorder {
 	w := httptest.NewRecorder()
-	body := map[string]any{"document_id": docID}
+	body := reviewedDocuments(id, docID)
 	if name != "" {
 		body["name"] = name
 	}
@@ -162,12 +175,218 @@ func TestOnlineModuleCompile_RunsInBackgroundAndBackfillsScenario(t *testing.T) 
 		t.Fatalf("入库的模组 = %+v", sc)
 	}
 	var genLog models.ScenarioGenerationLog
-	if err := models.DB.Where("scenario_id = ?", sc.ID).First(&genLog).Error; err != nil || genLog.StoryDocument != "故事全文" {
+	if err := models.DB.Where("scenario_id = ?", sc.ID).First(&genLog).Error; err != nil || genLog.StoryDocument != "" || genLog.LogText != "LLM 记录" {
 		t.Fatalf("生成记录 = %+v, err = %v", genLog, err)
 	}
 	logs = getCompileLog(t, r, m.ID)
 	if last := logs.Lines[len(logs.Lines)-1]; !strings.Contains(last, "✅ 编译完成：《雨夜档案》") {
 		t.Errorf("最后一行 = %q", last)
+	}
+}
+
+func TestOnlineModuleCompile_IndependentReviewedSnapshot(t *testing.T) {
+	r := initOnlineTest(t, &fakeOnlineSource{})
+	m := seedOnlineModule(t, models.OnlineModuleStatusFailed, nil)
+	url := fmt.Sprintf("/admin/online-modules/%d", m.ID)
+	var imageData bytes.Buffer
+	if err := png.Encode(&imageData, image.NewRGBA(image.Rect(0, 0, 2, 2))); err != nil {
+		t.Fatal(err)
+	}
+	img := imageData.Bytes()
+	docx := onlineZipFiles(t, map[string][]byte{
+		"word/document.xml":  []byte("<w:document><w:p><w:r><w:t>补充</w:t></w:r></w:p></w:document>"),
+		"word/media/map.png": img,
+	})
+	pdf := onlinePDF("Main text")
+	archive := onlineZipFiles(t, map[string][]byte{
+		"正文.pdf": pdf, "人物.docx": docx, "未选.docx": docx, "地图.png": img,
+		"许可证.md": []byte("本模组禁止投喂AI。"),
+	})
+	if w := serveOnline(r, onlineUpload(t, url+"/archive", "原件.zip", archive)); w.Code != http.StatusAccepted {
+		t.Fatalf("上传失败：%s", w.Body.String())
+	}
+	waitOnlineTasks(t)
+	rows, err := loadOnlineDocRows(m.ID)
+	if err != nil || len(rows) != 7 {
+		t.Fatalf("暂存文件数量=%d：%v", len(rows), err)
+	}
+	ids := make(map[string]uint)
+	for _, d := range rows {
+		ids[d.Path] = d.ID
+		if !d.HasOriginal || d.DirectPDF {
+			t.Fatalf("普通提取应保留原件且不标直传：%s", d.Path)
+		}
+	}
+	primary, extra, child := ids["正文.pdf"], ids["人物.docx"], ids["人物.docx.media/map.png"]
+	if child == 0 {
+		t.Fatal("应提取内嵌图")
+	}
+	post := func(body any) *httptest.ResponseRecorder {
+		return serveOnline(r, jsonReq("POST", url+"/compile", body))
+	}
+	if w := post(reviewedDocuments(m.ID, primary, child)); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "内嵌") {
+		t.Fatalf("不能显式选择内嵌图片：%d %s", w.Code, w.Body.String())
+	}
+	if w := post(reviewedDocuments(m.ID, primary, ids["许可证.md"])); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "版权") {
+		t.Fatalf("补充材料也须检查版权：%d %s", w.Code, w.Body.String())
+	}
+	stubCompilePipeline(t, func(_ context.Context, req agent.CompileStoryRequest, _ agent.ScripterProgressFunc) (agent.ScenarioCreationOutput, error) {
+		if req.StoryDocument != "Main text" || len(req.PDF) != 0 || req.PDFName != "" {
+			return agent.ScenarioCreationOutput{}, errors.New("普通 PDF 只应传正文，补充材料不进入设置请求")
+		}
+		return compileOutput(req.Name), nil
+	})
+	body := reviewedDocuments(m.ID, primary, extra, ids["地图.png"])
+	body["reviewed_document_ids"] = []uint{primary, ids["地图.png"], extra}
+	if w := post(body); w.Code != http.StatusAccepted {
+		t.Fatalf("未受理：%d %s", w.Code, w.Body.String())
+	}
+	waitOnlineTasks(t)
+	published := loadOnlineModule(t, m.ID)
+	if published.ScenarioID == nil {
+		t.Fatalf("没有发布模组：%+v", published)
+	}
+	if w := serveOnline(r, onlineUpload(t, url+"/archive", "替换.txt", []byte("不同正文"))); w.Code != http.StatusAccepted {
+		t.Fatalf("替换失败：%s", w.Body.String())
+	}
+	waitOnlineTasks(t)
+	if w := serveOnline(r, jsonReq("DELETE", url, nil)); w.Code != http.StatusOK {
+		t.Fatalf("删除失败：%s", w.Body.String())
+	}
+	var header models.ScenarioSource
+	if err := models.DB.First(&header, *published.ScenarioID).Error; err != nil || header.PrimaryPath != "正文.pdf" {
+		t.Fatalf("应按提交指定的主文档发布：%+v %v", header, err)
+	}
+	var files []models.ScenarioSourceFile
+	if err := models.DB.Where("scenario_id = ?", *published.ScenarioID).Find(&files).Error; err != nil || len(files) != 4 {
+		t.Fatalf("快照应仅包含三个审核文件和一个内嵌图，实得 %d 个：%v", len(files), err)
+	}
+	want := map[string][]byte{"正文.pdf": pdf, "人物.docx": docx, "人物.docx.media/map.png": img, "地图.png": img}
+	for _, file := range files {
+		if !bytes.Equal(want[file.Path], file.OriginalBytes) {
+			t.Fatalf("不应丢失、改写或混入未选材料：%s", file.Path)
+		}
+		if file.Path == "正文.pdf" && (file.Text != "Main text" || len(file.PageLines.Data) != 1 || file.PageLines.Data[0] != 1) {
+			t.Fatal("快照缺少 PDF 正文或页码")
+		}
+		if file.Path == "人物.docx.media/map.png" && file.Origin != "人物.docx" {
+			t.Fatal("快照缺少内嵌图片来源")
+		}
+	}
+	checkReviewedStoryPlay(t, *published.ScenarioID, img)
+}
+
+func TestOnlineModuleCompile_ReviewGuardsAndStaleIDs(t *testing.T) {
+	r := initOnlineTest(t, &fakeOnlineSource{})
+	m, doc := seedCompilable(t)
+	extra := seedOnlineDoc(t, m.ID, "附件", nil)
+	if err := models.DB.Model(&extra).Update("path", "附件.txt").Error; err != nil {
+		t.Fatal(err)
+	}
+	_, foreign := seedCompilable(t)
+	url := fmt.Sprintf("/admin/online-modules/%d", m.ID)
+	stubCompilePipeline(t, func(context.Context, agent.CompileStoryRequest, agent.ScripterProgressFunc) (agent.ScenarioCreationOutput, error) {
+		t.Error("审核失败不能进入模型流水线")
+		return agent.ScenarioCreationOutput{}, errors.New("不应执行")
+	})
+	for _, tc := range []struct {
+		name   string
+		modify func(map[string]any)
+		status int
+	}{
+		{"没有确认", func(b map[string]any) { delete(b, "confirm_review") }, 409},
+		{"摘要不匹配", func(b map[string]any) { b["archive_sha256"] = strings.Repeat("b", 64) }, 409},
+		{"主文档与补充材料对调", func(b map[string]any) { b["reviewed_document_ids"] = []uint{extra.ID, doc.ID} }, 409},
+		{"审核不全", func(b map[string]any) { b["reviewed_document_ids"] = []uint{doc.ID} }, 409},
+		{"额外审核", func(b map[string]any) { b["reviewed_document_ids"] = []uint{doc.ID, extra.ID, foreign.ID} }, 409},
+		{"重复审核", func(b map[string]any) { b["reviewed_document_ids"] = []uint{doc.ID, doc.ID} }, 409},
+		{"主文档也是补充", func(b map[string]any) { b["supplementary_document_ids"] = []uint{doc.ID} }, 409},
+		{"重复附件", func(b map[string]any) { b["supplementary_document_ids"] = []uint{extra.ID, extra.ID} }, 409},
+		{"附件不属于本模组", func(b map[string]any) {
+			b["supplementary_document_ids"] = []uint{foreign.ID}
+			b["reviewed_document_ids"] = []uint{doc.ID, foreign.ID}
+		}, 404},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := reviewedDocuments(m.ID, doc.ID, extra.ID)
+			tc.modify(body)
+			if w := serveOnline(r, jsonReq("POST", url+"/compile", body)); w.Code != tc.status {
+				t.Fatalf("应拒绝：%d %s", w.Code, w.Body.String())
+			}
+		})
+	}
+	if err := models.DB.Model(&extra).Update("original_bytes", nil).Error; err != nil {
+		t.Fatal(err)
+	}
+	if w := serveOnline(r, jsonReq("POST", url+"/compile", reviewedDocuments(m.ID, doc.ID, extra.ID))); w.Code != 409 || !strings.Contains(w.Body.String(), "原件") {
+		t.Fatalf("旧记录缺少原件应拒绝：%d %s", w.Code, w.Body.String())
+	}
+	if err := models.DB.Model(&doc).Update("truncated", true).Error; err != nil {
+		t.Fatal(err)
+	}
+	if w := startCompile(r, m.ID, doc.ID, ""); w.Code != 409 || !strings.Contains(w.Body.String(), "截断") {
+		t.Fatalf("主文档已截断：%d %s", w.Code, w.Body.String())
+	}
+	if current := loadOnlineModule(t, m.ID); current.Status != models.OnlineModuleStatusExtracted || current.TaskStartedAt != nil || !current.UpdatedAt.Equal(m.UpdatedAt) {
+		t.Fatalf("审核失败不得更改任务状态：%+v", current)
+	}
+	for i := 0; i < 2; i++ {
+		if w := serveOnline(r, onlineUpload(t, url+"/archive", "新正文.txt", []byte("相同原件"))); w.Code != 202 {
+			t.Fatalf("上传失败：%s", w.Body.String())
+		}
+		waitOnlineTasks(t)
+		if i == 0 {
+			var replacement models.OnlineModuleDocument
+			if err := models.DB.Where("online_module_id = ?", m.ID).First(&replacement).Error; err != nil {
+				t.Fatal(err)
+			}
+			doc = replacement
+		}
+	}
+	if w := startCompile(r, m.ID, doc.ID, ""); w.Code != 404 {
+		t.Fatalf("同摘要重新提取后也不能沿用旧编号：%d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestOnlineModuleCompile_LostClaimRollsBackPublication(t *testing.T) {
+	r := initOnlineTest(t, &fakeOnlineSource{})
+	m, doc := seedCompilable(t)
+	started, release := make(chan struct{}), newGate()
+	stubCompilePipeline(t, func(_ context.Context, _ agent.CompileStoryRequest, progress agent.ScripterProgressFunc) (agent.ScenarioCreationOutput, error) {
+		close(started)
+		<-release.ch
+		progress("compile", "done", "过期进度")
+		progress("exchange", "compile", "过期回复")
+		return compileOutput("旧任务"), nil
+	})
+	release.openOnCleanup(t)
+	if w := startCompile(r, m.ID, doc.ID, ""); w.Code != 202 {
+		t.Fatalf("启动失败：%d %s", w.Code, w.Body.String())
+	}
+	<-started
+	old := onlineClaim{module: loadOnlineModule(t, m.ID)}
+	if err := models.DB.Model(&m).UpdateColumn("updated_at", time.Now().Add(-2*onlineDownloadStaleAfter)).Error; err != nil {
+		t.Fatal(err)
+	}
+	current, err := claimOnlineModule(models.DB, m.ID, models.OnlineStageCompile, "新任务")
+	if err != nil {
+		t.Fatal(err)
+	}
+	touchOnlineCompile(old)
+	release.open()
+	waitOnlineTasks(t)
+	got := loadOnlineModule(t, m.ID)
+	if got.TaskStartedAt == nil || !got.TaskStartedAt.Equal(*current.module.TaskStartedAt) || !got.UpdatedAt.Equal(current.module.UpdatedAt) || got.StageNote != "新任务" || got.ScenarioID != nil || got.Error != "" {
+		t.Fatalf("旧任务的心跳、进度或失败收尾覆盖了新任务：%+v", got)
+	}
+	if _, lines := onlineLogs.snapshot(m.ID); len(lines) != 1 || !strings.Contains(lines[0], "开始编译") {
+		t.Fatalf("旧任务不得继续推送进度和错误：%v", lines)
+	}
+	for _, table := range []any{&models.Scenario{}, &models.ScenarioSource{}, &models.ScenarioSourceFile{}, &models.ScenarioGenerationLog{}} {
+		var count int64
+		if err := models.DB.Model(table).Count(&count).Error; err != nil || count != 0 {
+			t.Fatalf("失去发布权应回滚 %T，实得 %d 行，%v", table, count, err)
+		}
 	}
 }
 
@@ -233,13 +452,12 @@ func TestOnlineModuleCompile_RejectsSecondRunWhileRunning(t *testing.T) {
 func TestOnlineModuleCompile_ClaimRaceHasSingleWinner(t *testing.T) {
 	initOnlineTest(t, &fakeOnlineSource{})
 	m, _ := seedCompilable(t)
-	first, err := claimOnlineModule(m.ID, models.OnlineStageCompile, "")
-	if err != nil || !first {
-		t.Fatalf("first claim = %v, %v", first, err)
+	first, err := claimOnlineModule(models.DB, m.ID, models.OnlineStageCompile, "")
+	if err != nil || first.module.TaskStartedAt == nil {
+		t.Fatalf("首次认领失败：%v", err)
 	}
-	second, err := claimOnlineModule(m.ID, models.OnlineStageCompile, "")
-	if err != nil || second {
-		t.Fatalf("second claim = %v, %v, want false", second, err)
+	if _, err := claimOnlineModule(models.DB, m.ID, models.OnlineStageCompile, ""); !errors.Is(err, errOnlineClaimLost) {
+		t.Fatalf("重复认领应被拒绝：%v", err)
 	}
 }
 
@@ -477,14 +695,14 @@ func TestOnlineCompileHeartbeatRefreshesUpdatedAt(t *testing.T) {
 	old := time.Now().Add(-onlineDownloadStaleAfter - time.Minute)
 	models.DB.Model(&models.OnlineModule{}).Where("id = ?", m.ID).UpdateColumn("updated_at", old)
 
-	touchOnlineCompile(m.ID)
+	touchOnlineCompile(onlineClaim{module: m})
 
 	got := loadOnlineModule(t, m.ID)
 	if !got.UpdatedAt.After(old.Add(time.Minute)) || got.Stage != models.OnlineStageCompile {
 		t.Fatalf("心跳应刷新 updated_at 且不改阶段: %+v", got)
 	}
-	if ok, err := claimOnlineModule(m.ID, models.OnlineStageCompile, ""); err != nil || ok {
-		t.Fatalf("心跳之后不应被当成僵死任务抢走: %v %v", ok, err)
+	if _, err := claimOnlineModule(models.DB, m.ID, models.OnlineStageCompile, ""); !errors.Is(err, errOnlineClaimLost) {
+		t.Fatalf("心跳之后不应被当成僵死任务抢走: %v", err)
 	}
 }
 

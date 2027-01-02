@@ -157,7 +157,7 @@ describe('StoryCompilePanel', () => {
     const wrapper = mount(StoryCompilePanel, { props: { reload: async () => {} }, global: { plugins: [pinia] } })
     await wrapper.find('button').trigger('click')
     expect(sockets).toHaveLength(0)
-    expect(useUiStore().toasts.map((t) => t.message)).toStrictEqual(['请选择一个 .md 文件'])
+    expect(useUiStore().toasts.map((t) => t.message)).toStrictEqual(['请选择一个 .md / .markdown / .txt 文件'])
   })
 
   test('选了文件后开始编译；卸载时关闭在途连接', async () => {
@@ -175,6 +175,11 @@ describe('StoryCompilePanel', () => {
     expect(sockets).toHaveLength(1)
     expect(sockets[0].url).toMatch(/^wss?:\/\/[^/]+\/api\/scenarios\/compile-story\/ws\?token=t$/)
     expect(JSON.parse(sockets[0].sent[0])).toStrictEqual({ story_document: '# 雨夜\n故事正文', name: '' })
+    expect(input.multiple).toBe(false)
+    expect(wrapper.text()).toContain('原文作为守秘人（KP）的私有材料保存')
+    sockets[0].recv('progress', { stage: 'setup', detail: '准备开局时间' })
+    await flushPromises()
+    expect(wrapper.text()).toContain('提取开局设定：准备开局时间')
     expect(wrapper.text()).toContain('已提交编译请求，等待服务器响应…')
     expect(wrapper.find('button').text()).toBe('编译中…')
 

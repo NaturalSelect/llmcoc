@@ -28,7 +28,7 @@ func sameModelConfig(a, b *models.AgentConfig) bool {
 		*a.ProviderConfigID == *b.ProviderConfigID && a.ModelName == b.ModelName
 }
 
-func configureDirector(cm *ContextManager, gctx GameContext, handles map[models.AgentRole]agentHandle) *directorArchive {
+func configureDirector(cm *ContextManager, gctx GameContext, handles map[models.AgentRole]agentHandle, source *models.StorySource) *directorArchive {
 	role := gctx.DirectorRole
 	director := handles[role]
 	a := &directorArchive{
@@ -49,7 +49,7 @@ func configureDirector(cm *ContextManager, gctx GameContext, handles map[models.
 	if role != models.AgentRoleDirector {
 		opts.Agent = string(role)
 	}
-	cm.Configure(buildKPHead(gctx, director.keeperSystemPrompt(renderKPPersona(gctx.Session))), opts)
+	cm.Configure(buildKPHead(gctx, director.keeperSystemPrompt(renderKPPersona(gctx.Session)), source), opts)
 	return a
 }
 
@@ -63,7 +63,15 @@ func loadSettlementArchive(ctx context.Context, session *models.GameSession, mes
 	cm := LoadContext(session.ID, "director", nil, ContextOptions{})
 	gctx := GameContext{Session: *session, KPFloor: KPFloorResume}
 	gctx.DirectorRole, _ = pickDirectorRole(ctx, gctx, handles, cm.LastAgent())
-	a := configureDirector(cm, gctx, handles)
+	var source *models.StorySource
+	if session.Scenario.SourceBacked {
+		source, err = models.OpenScenarioSource(models.DB, session.ScenarioID)
+		if err != nil {
+			alog.Warn("settlement source unavailable", "session", session.ID, "err", err)
+			return nil
+		}
+	}
+	a := configureDirector(cm, gctx, handles, source)
 	a.prefix = cm.messagesWithHistory(cm.data.Turns)
 	if cm.IsEmpty() {
 		if messages == nil {

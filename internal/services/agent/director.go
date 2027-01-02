@@ -60,11 +60,8 @@ func renderKPHandbook(session models.GameSession) string {
 	return "<keeper_handbook>\n" + handbook + "</keeper_handbook>"
 }
 
-// buildKPHead 构造该会话内每次调用都稳定不变的前缀：system(Erica 人设) + user(守秘人手册) + user(<scenario>)。
-// 渲染只依赖gctx.Session与systemPrompt，不依赖任何跨调用状态，同一局游戏里
-// 多次调用必须产出逐字节相同的结果——这是ContextManager在head末尾打prompt cache
-// 断点的前提(NPC Stats/Skills已在A1改为按key排序的确定性渲染)。
-func buildKPHead(gctx GameContext, systemPrompt string) []llm.ChatMessage {
+// NOTE: 剧本是缓存断点，目录只取发布时生成的固定索引，不随本局进展或模型能力变化。
+func buildKPHead(gctx GameContext, systemPrompt string, source *models.StorySource) []llm.ChatMessage {
 	content := gctx.Session.Scenario.Content.Data
 
 	var msgs []llm.ChatMessage
@@ -75,6 +72,10 @@ func buildKPHead(gctx GameContext, systemPrompt string) []llm.ChatMessage {
 		Role:    "user",
 		Content: renderKPHandbook(gctx.Session),
 	})
+
+	if gctx.Session.Scenario.SourceBacked {
+		return append(msgs, llm.ChatMessage{Role: "user", Content: renderSourceGuide(gctx.Session.Scenario.Name, source)})
+	}
 
 	var scenarioSB strings.Builder
 	scenarioSB.WriteString("<scenario>\n")
@@ -163,6 +164,37 @@ func buildKPHead(gctx GameContext, systemPrompt string) []llm.ChatMessage {
 		Content: scenarioSB.String(),
 	})
 	return msgs
+}
+
+const sourceGuidePrefix = "<scenario>\n<source_guide "
+
+func renderSourceGuide(name string, source *models.StorySource) string {
+	h := source.Header
+	var sb strings.Builder
+	fmt.Fprintf(&sb, sourceGuidePrefix+`name="%s" primary="%s" files="%d">`+"\n", xmlAttr(storyXMLText(name)), storyPathAttr(h.PrimaryPath), len(source.Files))
+	for _, file := range source.Files {
+		if file.Path != h.PrimaryPath {
+			continue
+		}
+		fmt.Fprintf(&sb, "<contents lines=\"%d\">\n", file.LineCount)
+		for _, heading := range file.Headings.Data {
+			fmt.Fprintf(&sb, "%d: %s\n", heading.Line, xmlEscape(storyXMLText(heading.Title)))
+		}
+		sb.WriteString("</contents>\n")
+	}
+	fmt.Fprintf(&sb, "<excerpt>%s</excerpt>\n", xmlEscape(storyXMLText(h.Excerpt)))
+	for _, rule := range h.EndingSAN.Data {
+		sign := "+"
+		if rule.Sign < 0 {
+			sign = "-"
+		}
+		fmt.Fprintf(&sb, "<ending_san name=\"%s\">%s%s</ending_san>\n", xmlAttr(rule.Name), sign, xmlEscape(rule.Expression))
+	}
+	if r := h.Reward.Data; r != nil {
+		fmt.Fprintf(&sb, "<reward>按原文条件用 manage_inventory(add) 发放 %s，item_type=%s。说明：%s。效果：%s。只公开已确认的外观与效果，幕间研读按人物卡规则结算。</reward>\n", xmlEscape(r.Name), rewardItemType(r.Type), xmlEscape(r.Description), xmlEscape(r.MechanicsNote))
+	}
+	sb.WriteString("</source_guide>\n</scenario>\n")
+	return sb.String()
 }
 
 // NOTE: 两条消息按发给模型的原文归档。floor 是发言周期号，不是战斗轮次。

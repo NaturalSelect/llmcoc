@@ -287,6 +287,29 @@ describe('AgentsTab', () => {
     w.unmount()
   })
 
+  test('仅实际主持的两种守秘人有独立的私有图片输入开关，缺省关闭', async () => {
+    routes['GET /api/admin/config/providers'] = [provider(2, 'openai')]
+    routes['GET /api/admin/config/agents'] = [agentRow('director_nsfw', { supports_image_input: true })]
+    routes['PUT /api/admin/config/agents/director'] = {}
+    routes['PUT /api/admin/config/agents/director_nsfw'] = {}
+    const w = mount(AgentsTab)
+    await flushPromises()
+    const field = 'input[name="supports_image_input"]'
+    expect(w.findAll(field)).toHaveLength(2)
+    for (const role of ['director', 'director_nsfw']) {
+      const card = w.findAll('article').find((c) => c.attributes('aria-label') === agentLabel(role))!
+      expect(card.text()).toContain('只有本轮实际主持的守秘人')
+      expect(card.get<HTMLInputElement>(field).element.checked).toBe(role === 'director_nsfw')
+      await card.get(field).setValue(role === 'director')
+      await btn(card, '保存配置').trigger('click')
+      await flushPromises()
+      expect(calls.at(-1)).toMatchObject({
+        path: '/api/admin/config/agents/' + role, body: { supports_image_input: role === 'director' },
+      })
+    }
+    w.unmount()
+  })
+
   test('只有 Architect 和 Compiler 显示 PDF 输入开关，回填已保存的值并能开启或关闭', async () => {
     routes['GET /api/admin/config/providers'] = [provider(2, 'openai')]
     routes['GET /api/admin/config/agents'] = [agentRow('architect', { supports_pdf_input: true }), agentRow('compiler', { id: 3 })]

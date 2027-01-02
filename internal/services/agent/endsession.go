@@ -95,6 +95,31 @@ func resolveEndingSANReward(scenario *models.Scenario, endingName, endSummary st
 	return "", "", 0, false
 }
 
+func legacyEndingSAN(scenario *models.Scenario, name, summary string) models.EndingSAN {
+	matched, expr, sign, ok := resolveEndingSANReward(scenario, name, summary)
+	if !ok {
+		return models.EndingSAN{}
+	}
+	return models.EndingSAN{Name: matched, Sign: sign, Expression: expr}
+}
+
+// NOTE: 原文版只接收已登记的数值规则名，不从结局叙述中猜，也不向玩家展示该名称。
+func (a ActionContext) endingSAN(call ToolCall) (models.EndingSAN, string) {
+	if !a.GCtx.Session.Scenario.SourceBacked {
+		return legacyEndingSAN(&a.GCtx.Session.Scenario, call.EndingName, call.EndSummary), ""
+	}
+	if call.EndingName == "" {
+		return models.EndingSAN{}, ""
+	}
+	for _, rule := range a.source.Header.EndingSAN.Data {
+		if rule.Name == call.EndingName {
+			rule.Name = ""
+			return rule, ""
+		}
+	}
+	return models.EndingSAN{}, "SYSTEM REJECT: ending_name 须与适用的 ending_san 规则名完全一致；没有适用规则就省略。游戏尚未结束。"
+}
+
 // NOTE: 没有结算条目(手动结束)时 score 视为 0，只发基础金币。
 func (s PlayerSettlement) score() int {
 	if s.Score == nil {
@@ -180,10 +205,10 @@ func applySkillGrowth(card *models.CharacterCard, skills []string) []models.Game
 // 返回玩家可见的结算事件（金币、技能成长、数值恢复、疯狂解除、经历改写），结算失败时为空。
 // 调用方保证 session 已预加载 Players 和 CharacterCard。
 func RunEndSession(ctx context.Context, session *models.GameSession, messages []models.Message, win bool, settlement []PlayerSettlement) ([]models.GameEvent, error) {
-	return settleSession(ctx, session, messages, win, settlement, "", "", nil)
+	return settleSession(ctx, session, messages, win, settlement, models.EndingSAN{}, nil)
 }
 
-func settleSession(ctx context.Context, session *models.GameSession, messages []models.Message, win bool, settlement []PlayerSettlement, endingName, endSummary string, archive *directorArchive) ([]models.GameEvent, error) {
+func settleSession(ctx context.Context, session *models.GameSession, messages []models.Message, win bool, settlement []PlayerSettlement, san models.EndingSAN, archive *directorArchive) ([]models.GameEvent, error) {
 	defer deleteCachedAgents(session.ID)
 	// NOTE: 事务里再读 bot ID 会占用 SQLite 的唯一连接。
 	companionID := models.CompanionUserID()
@@ -213,7 +238,10 @@ func settleSession(ctx context.Context, session *models.GameSession, messages []
 		settlementByChar[s.CharacterName] = s
 	}
 
-	endingMatchedName, sanExpr, sanSign, hasEndingSAN := resolveEndingSANReward(&session.Scenario, endingName, endSummary)
+	sanLabel := ""
+	if san.Name != "" {
+		sanLabel = "（" + san.Name + "）"
+	}
 
 	var events []models.GameEvent
 	txErr := models.DB.Transaction(func(tx *gorm.DB) error {
@@ -290,18 +318,18 @@ func settleSession(ctx context.Context, session *models.GameSession, messages []
 				card.Stats.Data.HP = card.Stats.Data.MaxHP
 				card.Stats.Data.MP = card.Stats.Data.MaxMP
 				if card.Stats.Data.SAN > 0 {
-					if hasEndingSAN {
+					if san.Expression != "" {
 						switch {
-						case sanSign > 0:
-							gain := game.RollDiceExpr(sanExpr)
+						case san.Sign > 0:
+							gain := game.RollDiceExpr(san.Expression)
 							card.Stats.Data.SAN = clamp(card.Stats.Data.SAN+gain, card.Stats.Data.SAN, card.Stats.Data.MaxSAN)
-							sanDetail = fmt.Sprintf("结局理智奖励（%s）", endingMatchedName)
-						case sanSign < 0:
-							loss := game.RollDiceExpr(sanExpr)
+							sanDetail = "结局理智奖励" + sanLabel
+						case san.Sign < 0:
+							loss := game.RollDiceExpr(san.Expression)
 							card.Stats.Data.SAN = clamp(card.Stats.Data.SAN-loss, 0, card.Stats.Data.MaxSAN)
-							sanDetail = fmt.Sprintf("结局理智损失（%s）", endingMatchedName)
+							sanDetail = "结局理智损失" + sanLabel
 						default:
-							sanDetail = fmt.Sprintf("结局理智结算（%s）", endingMatchedName)
+							sanDetail = "结局理智结算" + sanLabel
 						}
 					} else {
 						card.Stats.Data.SAN = clamp(card.Stats.Data.SAN+game.RollDiceExpr("3D6"), card.Stats.Data.SAN, card.Stats.Data.MaxSAN)

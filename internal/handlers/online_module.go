@@ -23,6 +23,7 @@ import (
 	"github.com/llmcoc/server/internal/services/agent"
 	"github.com/llmcoc/server/internal/services/onlinemod"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 var onlineLog = logging.For("online_module")
@@ -147,8 +148,10 @@ type onlineBrowseResponse struct {
 // onlineDocRow 带上正文前缀预览，列表和详情不读整篇正文。
 type onlineDocRow struct {
 	models.OnlineModuleDocument
-	Preview   string `gorm:"column:preview" json:"preview"`
-	DirectPDF bool   `json:"direct_pdf"`
+	Preview     string `gorm:"column:preview" json:"preview"`
+	DirectPDF   bool   `json:"direct_pdf"`
+	HasOriginal bool   `json:"has_original"`
+	TextBytes   int    `json:"text_bytes"`
 }
 
 type onlineModuleDetail struct {
@@ -157,14 +160,18 @@ type onlineModuleDetail struct {
 }
 
 type onlineDocFull struct {
-	models.OnlineModuleDocument
+	onlineDocRow
 	Text string `json:"text"`
 }
 
 type onlineCompileReq struct {
-	DocumentID       uint   `json:"document_id" binding:"required"`
-	Name             string `json:"name"`
-	ConfirmPDFReview bool   `json:"confirm_pdf_review"`
+	DocumentID               uint   `json:"document_id" binding:"required"`
+	SupplementaryDocumentIDs []uint `json:"supplementary_document_ids"`
+	ReviewedDocumentIDs      []uint `json:"reviewed_document_ids"`
+	ArchiveSHA256            string `json:"archive_sha256"`
+	ConfirmReview            bool   `json:"confirm_review"`
+	Name                     string `json:"name"`
+	ConfirmPDFReview         bool   `json:"confirm_pdf_review"`
 }
 
 func onlineModuleFromParam(c *gin.Context) (models.OnlineModule, bool) {
@@ -185,10 +192,20 @@ func onlineModuleFromParam(c *gin.Context) (models.OnlineModule, bool) {
 	return m, true
 }
 
+// NOTE: 详情和预览共用同一份元数据，不能为了判断原件是否存在就读取整个二进制列。
+func onlineDocColumns(db *gorm.DB) string {
+	textLength := "octet_length(text)"
+	if db.Dialector.Name() == "sqlite" {
+		textLength = "length(cast(text AS blob))"
+	}
+	return `id, online_module_id, path, kind, runes, candidate, ocr, garbled, truncated, parent_path, page, media_note, license_hits, created_at,
+		coalesce(length(pdf), 0) > 0 AS direct_pdf, (coalesce(length(original_bytes), 0) > 0 OR coalesce(length(pdf), 0) > 0) AS has_original, ` + textLength + ` AS text_bytes`
+}
+
 func loadOnlineDocRows(moduleID uint) ([]onlineDocRow, error) {
 	rows := make([]onlineDocRow, 0)
 	err := models.DB.Model(&models.OnlineModuleDocument{}).
-		Select("id, online_module_id, path, kind, runes, candidate, ocr, garbled, license_hits, created_at, pdf IS NOT NULL AS direct_pdf, substr(text, 1, ?) AS preview", onlinePreviewRunes).
+		Select(onlineDocColumns(models.DB)+", substr(text, 1, ?) AS preview", onlinePreviewRunes).
 		Where("online_module_id = ?", moduleID).
 		Order("runes DESC, id ASC").
 		Find(&rows).Error
@@ -201,6 +218,7 @@ func loadOnlineDocRows(moduleID uint) ([]onlineDocRow, error) {
 }
 
 func respondOnlineDetail(c *gin.Context, m models.OnlineModule) {
+	c.Header("Cache-Control", "no-store")
 	rows, err := loadOnlineDocRows(m.ID)
 	if err != nil {
 		onlineLog.Error("load online module documents failed", "id", m.ID, "err", err)
@@ -299,6 +317,8 @@ func OnlineModuleGet(c *gin.Context) {
 
 // OnlineModuleDocument 返回单篇文档全文。
 func OnlineModuleDocument(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	c.Header("X-Content-Type-Options", "nosniff")
 	m, ok := onlineModuleFromParam(c)
 	if !ok {
 		return
@@ -307,15 +327,15 @@ func OnlineModuleDocument(c *gin.Context) {
 	if query == nil {
 		return
 	}
-	var doc models.OnlineModuleDocument
-	if err := query.Omit("pdf").First(&doc).Error; err != nil {
+	var doc onlineDocRow
+	if err := query.Model(&models.OnlineModuleDocument{}).Select(onlineDocColumns(query) + ", text").First(&doc).Error; err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "文档不存在"})
 		return
 	}
 	if doc.LicenseHits.Data == nil {
 		doc.LicenseHits.Data = []string{}
 	}
-	c.JSON(http.StatusOK, onlineDocFull{OnlineModuleDocument: doc, Text: doc.Text})
+	c.JSON(http.StatusOK, onlineDocFull{onlineDocRow: doc, Text: doc.Text})
 }
 
 func onlineDocumentQuery(c *gin.Context, moduleID uint) *gorm.DB {
@@ -328,6 +348,16 @@ func onlineDocumentQuery(c *gin.Context, moduleID uint) *gorm.DB {
 }
 
 func OnlineModulePDF(c *gin.Context) {
+	serveOnlineOriginal(c, true)
+}
+
+func OnlineModuleOriginal(c *gin.Context) {
+	serveOnlineOriginal(c, false)
+}
+
+func serveOnlineOriginal(c *gin.Context, directOnly bool) {
+	c.Header("Cache-Control", "no-store")
+	c.Header("X-Content-Type-Options", "nosniff")
 	m, ok := onlineModuleFromParam(c)
 	if !ok {
 		return
@@ -337,21 +367,54 @@ func OnlineModulePDF(c *gin.Context) {
 		return
 	}
 	var doc models.OnlineModuleDocument
-	if err := query.Select("id", "path", "pdf").Where("pdf IS NOT NULL").First(&doc).Error; err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": "PDF 原件不存在"})
+	if err := query.Select("path", "kind", "pdf", "original_bytes").First(&doc).Error; err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "文档不存在"})
 		return
 	}
-	c.Header("Cache-Control", "no-store")
-	c.Header("X-Content-Type-Options", "nosniff")
+	data := doc.Original()
+	if len(data) == 0 || directOnly && len(doc.PDF) == 0 {
+		c.JSON(http.StatusNotFound, gin.H{"error": "原件不存在，请重新提取"})
+		return
+	}
+	contentType := "application/octet-stream"
+	switch doc.Kind {
+	case "pdf":
+		contentType = "application/pdf"
+	case "png", "jpeg":
+		contentType = "image/" + doc.Kind
+	case "docx":
+		contentType = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+	case "txt":
+		contentType = "text/plain"
+	case "md":
+		contentType = "text/markdown"
+	}
 	c.Header("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": path.Base(doc.Path)}))
-	c.Data(http.StatusOK, "application/pdf", doc.PDF)
+	c.Data(http.StatusOK, contentType, data)
 }
 
-// claimOnlineModule 用条件 UPDATE 抢占下载状态：已有进行中的任务（且未超时）时返回 false。
-// 抢到时同时写入初始阶段和开始时间。
-func claimOnlineModule(id uint, stage, note string) (bool, error) {
+var errOnlineClaimLost = errors.New("任务已被接管或原件已更新，请刷新后重新确认")
+
+// NOTE: PostgreSQL 会截断时间精度，必须以数据库实际保存的开始时间标识任务，不能用写入前的 time.Now()。
+type onlineClaim struct {
+	module models.OnlineModule
+}
+
+func (claim onlineClaim) current(db *gorm.DB) *gorm.DB {
+	m := claim.module
+	q := db.Model(&models.OnlineModule{}).Where("id = ? AND status = ?", m.ID, models.OnlineModuleStatusDownloading).
+		Where(map[string]any{"task_started_at": m.TaskStartedAt}).
+		Where("coalesce(archive_sha256, '') = ?", m.ArchiveSHA256)
+	if m.Stage == models.OnlineStageCompile {
+		return q.Where("stage = ?", models.OnlineStageCompile)
+	}
+	return q.Where("coalesce(stage, '') <> ?", models.OnlineStageCompile)
+}
+
+func claimOnlineModule(db *gorm.DB, id uint, stage, note string) (onlineClaim, error) {
 	cutoff := time.Now().Add(-onlineDownloadStaleAfter)
-	res := models.DB.Model(&models.OnlineModule{}).
+	var claim onlineClaim
+	res := db.Model(&claim.module).Clauses(clause.Returning{}).
 		Where("id = ? AND (status <> ? OR updated_at < ?)", id, models.OnlineModuleStatusDownloading, cutoff).
 		Updates(map[string]any{
 			"status":          models.OnlineModuleStatusDownloading,
@@ -360,7 +423,13 @@ func claimOnlineModule(id uint, stage, note string) (bool, error) {
 			"stage_note":      note,
 			"task_started_at": time.Now(),
 		})
-	return res.RowsAffected == 1, res.Error
+	if res.Error != nil {
+		return onlineClaim{}, res.Error
+	}
+	if res.RowsAffected != 1 || claim.module.TaskStartedAt == nil {
+		return onlineClaim{}, errOnlineClaimLost
+	}
+	return claim, nil
 }
 
 // onlineDownloadFailureMessage 是自动下载失败的提示：失败的条目会被移除，没有手动上传的入口，所以文案只指向重新下载。
@@ -383,7 +452,7 @@ func onlineFailureMessage(err error) string {
 	case errors.Is(err, onlinemod.ErrUnsupportedArchive):
 		return "不支持 rar / 7z 压缩包，请解压后重新打包成 zip 再上传"
 	case errors.Is(err, onlinemod.ErrNoDocument):
-		return "压缩包里没有可提取的文档（支持 docx、pdf、txt、md）"
+		return "压缩包里没有可提取的文档（支持 docx、pdf、txt、md、png、jpeg）"
 	case errors.Is(err, context.DeadlineExceeded):
 		return "下载超时，请稍后重试或手动下载后上传"
 	case errors.Is(err, context.Canceled), errors.Is(err, errOnlineShuttingDown):
@@ -393,14 +462,14 @@ func onlineFailureMessage(err error) string {
 	}
 }
 
-// ingestOnlineArchive 提取压缩包正文、做版权筛查，并在一个事务里替换该条目的全部文档。
-// 内容变了，之前的版权放行记录一并清空。配置了 OCR 时，本地抽不出可用文字的 PDF 会被送去识别。
-func ingestOnlineArchive(ctx context.Context, id uint, name string, data []byte) error {
+// NOTE: 原件和版权筛查结果一起替换，变更后必须重新放行。直传 PDF 不参加 OCR。
+func ingestOnlineArchive(ctx context.Context, claim onlineClaim, name string, data []byte) error {
+	id := claim.module.ID
 	ctx, cancel := context.WithTimeout(ctx, onlineOCRTimeout)
 	defer cancel()
 	var ocr onlinemod.OCR
 	if onlineOCR != nil {
-		ocr = stageOCR{inner: onlineOCR, id: id}
+		ocr = stageOCR{inner: onlineOCR, claim: claim}
 	}
 	docs, err := onlinemod.ExtractDocuments(ctx, data, name, onlinemod.ExtractOptions{
 		OCR: ocr, MaxDirectPDFSize: agent.CompileStoryPDFLimit(),
@@ -414,6 +483,9 @@ func ingestOnlineArchive(ctx context.Context, id uint, name string, data []byte)
 		if hits == nil {
 			hits = []string{}
 		}
+		if len(d.PDF) > 0 {
+			d.OriginalBytes = nil
+		}
 		rows = append(rows, models.OnlineModuleDocument{
 			OnlineModuleID: id,
 			Path:           d.Path,
@@ -423,21 +495,20 @@ func ingestOnlineArchive(ctx context.Context, id uint, name string, data []byte)
 			OCR:            d.OCR,
 			Garbled:        d.Garbled,
 			Text:           d.Text,
+			OriginalBytes:  d.OriginalBytes,
 			PDF:            d.PDF,
+			Truncated:      d.Truncated,
+			ParentPath:     d.ParentPath,
+			Page:           d.Page,
+			PageLines:      models.JSONField[[]int]{Data: d.PageLines},
+			MediaNote:      d.MediaNote,
 			LicenseHits:    models.JSONField[[]string]{Data: hits},
 		})
 	}
 	sum := sha256.Sum256(data)
 	return models.DB.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Where("online_module_id = ?", id).Delete(&models.OnlineModuleDocument{}).Error; err != nil {
-			return err
-		}
-		if len(rows) > 0 {
-			if err := tx.CreateInBatches(rows, 20).Error; err != nil {
-				return err
-			}
-		}
-		res := tx.Model(&models.OnlineModule{}).Where("id = ?", id).Updates(map[string]any{
+		// NOTE: 先锁定并校验任务归属，再替换子表。任何一步失败，旧文件和原审核状态一起保留。
+		res := claim.current(tx).Updates(map[string]any{
 			"status":              models.OnlineModuleStatusExtracted,
 			"error":               "",
 			"stage":               "",
@@ -453,47 +524,40 @@ func ingestOnlineArchive(ctx context.Context, id uint, name string, data []byte)
 			return res.Error
 		}
 		if res.RowsAffected == 0 {
-			return errors.New("线上模组记录已被删除")
+			return errOnlineClaimLost
 		}
-		return nil
+		if err := tx.Where("online_module_id = ?", id).Delete(&models.OnlineModuleDocument{}).Error; err != nil {
+			return err
+		}
+		return tx.CreateInBatches(rows, 8).Error
 	})
 }
 
-// upsertOnlineModule 按来源站条目 id 创建或刷新展示信息，不动下载状态。
-func upsertOnlineModule(req onlineDownloadReq) (models.OnlineModule, error) {
-	meta := models.JSONField[models.OnlineModuleMeta]{Data: req.meta()}
-	author := strings.TrimSpace(req.Article)
-	for attempt := 0; attempt < 2; attempt++ {
-		var m models.OnlineModule
-		err := models.DB.Where("source = ? AND source_key = ?", models.OnlineModuleSourceCnmods, string(req.KeyID)).First(&m).Error
-		if err == nil {
-			// NOTE: 用 UpdateColumns 不刷新 updated_at：抢占下载状态时要靠它判断下载是否超时。
-			err = models.DB.Model(&m).UpdateColumns(map[string]any{
-				"title":     req.Title,
-				"author":    author,
-				"share_url": req.URL,
-				"meta":      meta,
-			}).Error
-			return m, err
-		}
-		if !errors.Is(err, gorm.ErrRecordNotFound) {
-			return models.OnlineModule{}, err
-		}
-		m = models.OnlineModule{
-			Source:    models.OnlineModuleSourceCnmods,
-			SourceKey: string(req.KeyID),
-			Title:     req.Title,
-			Author:    author,
-			ShareURL:  req.URL,
-			Meta:      meta,
-			Status:    models.OnlineModuleStatusPending,
-		}
-		if err := models.DB.Create(&m).Error; err == nil {
-			return m, nil
-		}
-		// NOTE: 并发创建同一条目会撞唯一索引，重查一次即可拿到对方创建的行。
+// NOTE: 认领失败时连同来源信息一起回滚，否则并发下载即使被拒绝也能覆盖正在处理的标题和链接。
+func claimOnlineDownload(req onlineDownloadReq) (onlineClaim, error) {
+	m := models.OnlineModule{
+		Source:    models.OnlineModuleSourceCnmods,
+		SourceKey: string(req.KeyID),
+		Title:     req.Title,
+		Author:    strings.TrimSpace(req.Article),
+		ShareURL:  req.URL,
+		Meta:      models.JSONField[models.OnlineModuleMeta]{Data: req.meta()},
+		Status:    models.OnlineModuleStatusPending,
 	}
-	return models.OnlineModule{}, errors.New("创建线上模组记录失败")
+	var claim onlineClaim
+	err := models.DB.Transaction(func(tx *gorm.DB) error {
+		onConflict := clause.OnConflict{
+			Columns:   []clause.Column{{Name: "source"}, {Name: "source_key"}},
+			DoUpdates: clause.AssignmentColumns([]string{"title", "author", "share_url", "meta"}),
+		}
+		if err := tx.Clauses(onConflict, clause.Returning{Columns: []clause.Column{{Name: "id"}}}).Create(&m).Error; err != nil {
+			return err
+		}
+		var err error
+		claim, err = claimOnlineModule(tx, m.ID, models.OnlineStageResolve, "")
+		return err
+	})
+	return claim, err
 }
 
 // OnlineModuleDownload 抢占下载状态后立即返回 202，「解析分享页 → 下载 → 提取 → 版权筛查 → 存档」在后台完成。
@@ -514,28 +578,22 @@ func OnlineModuleDownload(c *gin.Context) {
 		return
 	}
 
-	m, err := upsertOnlineModule(req)
-	if err != nil {
-		onlineLog.Error("upsert online module failed", "key", req.KeyID, "err", err)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "保存线上模组记录失败"})
+	claim, err := claimOnlineDownload(req)
+	if errors.Is(err, errOnlineClaimLost) {
+		c.JSON(http.StatusConflict, gin.H{"error": "该模组正在处理中"})
 		return
 	}
-	claimed, err := claimOnlineModule(m.ID, models.OnlineStageResolve, "")
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "更新下载状态失败"})
 		return
 	}
-	if !claimed {
-		c.JSON(http.StatusConflict, gin.H{"error": "该模组正在下载中"})
-		return
-	}
 
-	id, shareURL := m.ID, m.ShareURL
+	id := claim.module.ID
 	err = onlineRunner.startWithFailure(id,
-		func(err error) { rollbackOnlineDownload(id, onlineDownloadFailureMessage(err)) },
-		func(ctx context.Context) error { return runOnlineDownload(ctx, id, shareURL) })
+		func(err error) { rollbackOnlineDownload(claim, onlineDownloadFailureMessage(err)) },
+		func(ctx context.Context) error { return runOnlineDownload(ctx, claim) })
 	if err != nil {
-		rollbackOnlineDownload(id, onlineFailureMessage(err))
+		rollbackOnlineDownload(claim, onlineFailureMessage(err))
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "服务正在关闭，请稍后重试"})
 		return
 	}
@@ -559,14 +617,16 @@ func respondOnlineAccepted(c *gin.Context, id uint) {
 	c.JSON(http.StatusAccepted, fresh)
 }
 
-func runOnlineDownload(ctx context.Context, id uint, shareURL string) error {
+func runOnlineDownload(ctx context.Context, claim onlineClaim) error {
 	dctx, cancel := context.WithTimeout(ctx, onlineDownloadTimeout)
 	defer cancel()
-	direct, filename, err := onlineClient.ResolveLanzou(dctx, shareURL)
+	direct, filename, err := onlineClient.ResolveLanzou(dctx, claim.module.ShareURL)
 	if err != nil {
 		return err
 	}
-	setOnlineStage(id, models.OnlineStageDownload, "")
+	if !setOnlineStage(claim, models.OnlineStageDownload, "") {
+		return errOnlineClaimLost
+	}
 	data, err := onlineClient.Download(dctx, direct, onlineArchiveMaxBytes)
 	if err != nil {
 		return err
@@ -574,8 +634,10 @@ func runOnlineDownload(ctx context.Context, id uint, shareURL string) error {
 	if strings.TrimSpace(filename) == "" {
 		filename = "download.zip"
 	}
-	setOnlineStage(id, models.OnlineStageExtract, "")
-	return ingestOnlineArchive(ctx, id, filename, data)
+	if !setOnlineStage(claim, models.OnlineStageExtract, "") {
+		return errOnlineClaimLost
+	}
+	return ingestOnlineArchive(ctx, claim, filename, data)
 }
 
 // OnlineModuleUploadArchive 是自动下载失败后的兜底：管理员手动下载压缩包后上传，走同一套提取流程。
@@ -589,6 +651,17 @@ func OnlineModuleUploadArchive(c *gin.Context) {
 	fh, err := c.FormFile("file")
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "请上传压缩包或文档(字段名 file)，大小不超过 50MB"})
+		return
+	}
+	// NOTE: multipart 已对 fh.Filename 取过主机文件名，路径校验必须使用原始字段。
+	_, params, err := mime.ParseMediaType(fh.Header.Get("Content-Disposition"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "上传文件名无效"})
+		return
+	}
+	name, err := models.NormalizeSourcePath(params["filename"])
+	if err != nil || len([]rune(name)) > 300 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "上传文件名须为不超过 300 字的包内相对路径"})
 		return
 	}
 	if fh.Size > onlineArchiveMaxBytes {
@@ -607,27 +680,28 @@ func OnlineModuleUploadArchive(c *gin.Context) {
 		return
 	}
 
-	claimed, err := claimOnlineModule(m.ID, models.OnlineStageExtract, "")
+	claim, err := claimOnlineModule(models.DB, m.ID, models.OnlineStageExtract, "")
+	if errors.Is(err, errOnlineClaimLost) {
+		c.JSON(http.StatusConflict, gin.H{"error": "该模组正在处理中"})
+		return
+	}
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "更新下载状态失败"})
 		return
 	}
-	if !claimed {
-		c.JSON(http.StatusConflict, gin.H{"error": "该模组正在下载中"})
-		return
-	}
 
 	// NOTE: 失败时恢复认领前的状态，之前已提取的内容不受影响；失败原因写在 error 里。
-	// 认领前是超时的 downloading（僵死任务）时没有可恢复的内容，按 failed 处理。
 	restore := m.Status
-	if restore == models.OnlineModuleStatusDownloading {
+	if claim.module.ArchiveSHA256 != "" {
+		restore = models.OnlineModuleStatusExtracted
+	} else if restore == models.OnlineModuleStatusDownloading {
 		restore = models.OnlineModuleStatusFailed
 	}
-	id, name := m.ID, fh.Filename
-	if err := onlineRunner.start(id, restore, func(ctx context.Context) error {
-		return ingestOnlineArchive(ctx, id, name, data)
+	id := m.ID
+	if err := onlineRunner.start(claim, restore, func(ctx context.Context) error {
+		return ingestOnlineArchive(ctx, claim, name, data)
 	}); err != nil {
-		finishOnlineTask(id, restore, onlineFailureMessage(err))
+		finishOnlineTask(claim, restore, onlineFailureMessage(err))
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "服务正在关闭，请稍后重试"})
 		return
 	}
@@ -663,9 +737,15 @@ func OnlineModuleLicenseOverride(c *gin.Context) {
 
 	now := time.Now()
 	uid := c.GetUint("user_id")
-	if err := models.DB.Model(&models.OnlineModule{}).Where("id = ?", m.ID).
-		Updates(map[string]any{"license_override_by": uid, "license_override_at": now}).Error; err != nil {
+	res := models.DB.Model(&models.OnlineModule{}).
+		Where("id = ? AND status = ? AND archive_sha256 = ? AND updated_at = ?", m.ID, m.Status, m.ArchiveSHA256, m.UpdatedAt).
+		Updates(map[string]any{"license_override_by": uid, "license_override_at": now})
+	if res.Error != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "记录放行失败"})
+		return
+	}
+	if res.RowsAffected == 0 {
+		c.JSON(http.StatusConflict, gin.H{"error": "线上模组已更新，请重新审阅"})
 		return
 	}
 	onlineLog.Info("online module license override", "id", m.ID, "title", m.Title, "user_id", uid)
@@ -679,56 +759,33 @@ func OnlineModuleLicenseOverride(c *gin.Context) {
 	c.JSON(http.StatusOK, fresh)
 }
 
-// OnlineModuleCompile 把选中的一篇正文交给故事编译流水线：抢占任务后立即返回 202，编译在后台完成。
-// 进度、日志和结果经 WebSocket 推送，日志也可以经 compile-log 补拉；编译失败时条目回到 extracted 并带上原因。
+// NOTE: 在同一个事务中认领任务并复制已审核的文件，后台编译不回读可替换的暂存文档。
 func OnlineModuleCompile(c *gin.Context) {
 	m, ok := onlineModuleFromParam(c)
 	if !ok {
 		return
 	}
 	var req onlineCompileReq
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 32<<10)
 	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "请选择一份主文档并提交有效的审核信息"})
 		return
 	}
 	if m.Status != models.OnlineModuleStatusExtracted {
 		c.JSON(http.StatusConflict, gin.H{"error": "尚未提取正文"})
 		return
 	}
-	var doc models.OnlineModuleDocument
-	if err := models.DB.Where("id = ? AND online_module_id = ?", req.DocumentID, m.ID).First(&doc).Error; err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": "文档不存在"})
-		return
-	}
-	if doc.Garbled {
-		c.JSON(http.StatusConflict, gin.H{"error": "所选文档的文字提取结果是乱码，无法编译；请换用 docx 或文本版本重新上传"})
-		return
-	}
-	if len(doc.LicenseHits.Data) > 0 && m.LicenseOverrideAt == nil {
-		c.JSON(http.StatusConflict, gin.H{"error": "所选文档命中版权声明筛查，需管理员确认放行后才能编译"})
-		return
-	}
-	if len(doc.PDF) > 0 {
-		if len(doc.PDF) > agent.CompileStoryPDFLimit() {
-			c.JSON(http.StatusConflict, gin.H{"error": "当前编译 Agent 无法接收此 PDF，请启用 PDF 输入或重新上传以提取文字"})
-			return
-		}
-		if !req.ConfirmPDFReview {
-			c.JSON(http.StatusConflict, gin.H{"error": "PDF 未做自动版权筛查，请先查阅原件并确认可以发送给模型"})
-			return
-		}
-	}
-	if len(doc.Text) > onlineCompileMaxBytes {
-		c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "正文超过 500KB，无法编译"})
+	if err := req.validateReview(m); err != nil {
+		c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
 		return
 	}
 
 	name := strings.TrimSpace(req.Name)
 	if name == "" {
-		name = m.Title
+		name = strings.TrimSpace(m.Title)
 	}
-	if len([]rune(name)) > 200 {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "模组名称过长"})
+	if err := validateScenarioName(name); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
 	var dup int64
@@ -741,42 +798,39 @@ func OnlineModuleCompile(c *gin.Context) {
 		return
 	}
 
-	author := strings.TrimSpace(m.Author)
+	job, err := claimOnlineCompile(m.ID, name, req)
+	if err != nil {
+		var invalid *onlineReviewError
+		switch {
+		case errors.Is(err, errOnlineClaimLost):
+			c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+		case errors.As(err, &invalid):
+			c.JSON(invalid.status, gin.H{"error": invalid.Error()})
+		default:
+			onlineLog.Error("认领线上模组编译任务失败", "id", m.ID, "err", err)
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "读取文档或更新编译状态失败"})
+		}
+		return
+	}
+	onlineLog.Info("线上模组原件审核已确认", "id", m.ID, "user_id", c.GetUint("user_id"), "document_id", req.DocumentID, "reviewed", req.ReviewedDocumentIDs, "pdf_review", req.ConfirmPDFReview)
+	author := strings.TrimSpace(job.claim.module.Author)
 	if author == "" {
 		author = "cnmods"
 	} else {
 		author += "（cnmods）"
 	}
-	moduleID := m.ID
-	claimed, err := claimOnlineModule(moduleID, models.OnlineStageCompile, "准备编译")
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "更新编译状态失败"})
-		return
-	}
-	if !claimed {
-		c.JSON(http.StatusConflict, gin.H{"error": "该模组正在处理中"})
-		return
-	}
-
-	story := agent.CompileStoryRequest{StoryDocument: doc.Text, Name: name}
-	if len(doc.PDF) > 0 {
-		story.PDF = doc.PDF
-		story.PDFName = path.Base(doc.Path)
-		onlineLog.Info("online module PDF review confirmed", "id", moduleID, "document_id", doc.ID, "user_id", c.GetUint("user_id"))
-	}
-	docPath := doc.Path
 	prepare := func(s *models.Scenario) {
 		s.Name = name
 		s.Author = author
 	}
-	if err := onlineRunner.startDescribed(moduleID, models.OnlineModuleStatusExtracted, compileFailureHandler(moduleID), func(ctx context.Context) error {
-		return runOnlineCompile(ctx, moduleID, story, docPath, prepare)
+	if err := onlineRunner.startWithFailure(m.ID, job.fail, func(ctx context.Context) error {
+		return job.run(ctx, prepare)
 	}); err != nil {
-		finishOnlineTask(moduleID, models.OnlineModuleStatusExtracted, compileFailureMessage(err))
+		job.fail(err)
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "服务正在关闭，请稍后重试"})
 		return
 	}
-	respondOnlineAccepted(c, moduleID)
+	respondOnlineAccepted(c, m.ID)
 }
 
 // OnlineModuleDelete 删除条目和提取出的文档，不影响已编译入库的模组。
@@ -785,16 +839,23 @@ func OnlineModuleDelete(c *gin.Context) {
 	if !ok {
 		return
 	}
-	if m.Status == models.OnlineModuleStatusDownloading && time.Since(m.UpdatedAt) < onlineDownloadStaleAfter {
-		c.JSON(http.StatusConflict, gin.H{"error": "该模组正在下载中，暂时不能删除"})
-		return
-	}
 	err := models.DB.Transaction(func(tx *gorm.DB) error {
+		var current models.OnlineModule
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&current, m.ID).Error; err != nil {
+			return err
+		}
+		if current.Status == models.OnlineModuleStatusDownloading && time.Since(current.UpdatedAt) < onlineDownloadStaleAfter {
+			return errOnlineClaimLost
+		}
 		if err := tx.Where("online_module_id = ?", m.ID).Delete(&models.OnlineModuleDocument{}).Error; err != nil {
 			return err
 		}
 		return tx.Delete(&models.OnlineModule{}, m.ID).Error
 	})
+	if errors.Is(err, errOnlineClaimLost) {
+		c.JSON(http.StatusConflict, gin.H{"error": "该模组正在处理中，暂时不能删除"})
+		return
+	}
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "删除线上模组失败"})
 		return

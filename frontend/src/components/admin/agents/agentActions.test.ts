@@ -28,6 +28,7 @@ function form(over: Partial<AgentFormState> = {}): AgentFormState {
     responses_fast: false,
     responses_continuation: false,
     supports_pdf_input: false,
+    supports_image_input: false,
     image_via_chat: false,
     diffusion_mode: false,
     with_jailbreak: false,
@@ -118,6 +119,15 @@ describe('Responses 开关', () => {
 })
 
 describe('buildSavePayload', () => {
+  test('仅两种守秘人保存图片输入开关，隐藏字段即使为真也不提交', () => {
+    for (const role of ['director', 'director_nsfw']) {
+      expect(buildSavePayload(form({ role, supports_image_input: true }), providers).supports_image_input).toBe(true)
+    }
+    for (const role of ['companion', 'compiler', 'architect', 'painter']) {
+      expect(buildSavePayload(form({ role, supports_image_input: true }), providers)).not.toHaveProperty('supports_image_input')
+    }
+  })
+
   test('未绑定提供商（空串）提交 null，缺省数值归零，字符串原样提交', () => {
     const p = buildSavePayload(form({ provider_config_id: '', context_window: '', thinking_budget_tokens: '' }), providers)
     expect(p).toStrictEqual({
@@ -130,6 +140,7 @@ describe('buildSavePayload', () => {
       responses_fast: false,
       responses_continuation: false,
       supports_pdf_input: false,
+      supports_image_input: false,
       image_via_chat: false,
       diffusion_mode: false,
       with_jailbreak: false,

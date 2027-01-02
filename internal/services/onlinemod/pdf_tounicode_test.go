@@ -190,6 +190,10 @@ func TestExtractPDFSameFontNameDifferentMapPerPage(t *testing.T) {
 	if !strings.Contains(text, "汉汉汉") || !strings.Contains(text, "字字字") {
 		t.Fatalf("两页应各用各自的映射，得到 %q", text)
 	}
+	lines := docs[0].PageLines
+	if len(lines) != 2 || lines[0] != 1 || lines[1] != strings.Count(text[:strings.Index(text, "字字字")], "\n")+1 || lines[1] <= 1 {
+		t.Fatalf("页码应对齐规范化后的正文：%v，%q", lines, text)
+	}
 	if strings.Contains(text, "\uFFFD") {
 		t.Fatalf("不应出现替换字符: %q", text)
 	}

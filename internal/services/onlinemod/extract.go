@@ -1,5 +1,4 @@
-// NOTE: extract.go 把下载到的文件（zip 压缩包、单个 docx / pdf / txt / md）抽取成纯文本文档。
-// 输入来自公网，所以对条目数、单条体积、总体积都设了上限，并且按实际读到的字节数计量而不信任 zip 头部声明的大小。
+// NOTE: 保留文档原件、本地提取的正文和内嵌图片。所有层级共用解压预算，以实际读取量为准。
 package onlinemod
 
 import (
@@ -17,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/ledongthuc/pdf"
+	"github.com/llmcoc/server/internal/models"
 	"golang.org/x/text/encoding/simplifiedchinese"
 	"golang.org/x/text/encoding/unicode"
 )
@@ -28,22 +28,27 @@ var (
 	ErrNoDocument = errors.New("压缩包里没有可提取的文档")
 
 	errArchiveLimit = errors.New("压缩包超出解压限制")
+	errSourcePath   = errors.New("文档路径无效或重复")
 	// errEmptyText 表示文件能解析但没有任何文字（例如只有图片的 docx）。
 	errEmptyText = errors.New("文件没有文字内容")
 )
 
 // NOTE: 这三个上限是包级变量只是为了让测试能调小；生产代码不要修改。
 var (
-	maxZipEntries         = 200
+	maxZipEntries         = MaxDocuments
 	maxEntryBytes   int64 = 30 << 20
-	maxArchiveBytes int64 = 200 << 20
+	maxArchiveBytes int64 = MaxExpandedBytes
 )
 
 const (
-	// maxTextBytes 是单篇正文的上限，超出按 rune 边界截断。
-	maxTextBytes = 2 << 20
-	// maxPDFTextBytes 限制 PDF 抽取阶段读入内存的文本量，之后仍会按 maxTextBytes 截断。
+	// NOTE: 认领编译任务时用相同的上限复核暂存文件。
+	MaxDocuments     = 200
+	MaxExpandedBytes = 200 << 20
+	MaxTextBytes     = 2 << 20
+	// maxPDFTextBytes 限制 PDF 抽取阶段读入内存的文本量，之后仍会按 MaxTextBytes 截断。
 	maxPDFTextBytes = 16 << 20
+	maxPDFPages     = 10000
+	maxDerivedBytes = MaxExpandedBytes
 	truncatedNote   = "\n\n[正文超过 2MB，已截断]"
 
 	// 候选正文的判定阈值（skill 规则）：原文件大于 2000 字节且正文超过 3000 字。
@@ -58,12 +63,19 @@ const (
 type Document struct {
 	// Path 对 zip 条目是（解码后的）包内路径，对单文件输入是 filename。
 	Path string
-	// Kind 是 "docx" | "pdf" | "txt" | "md"。
+	// NOTE: 图片类型由内容决定，不依赖扩展名。
 	Kind string
 	// Runes 是正文的 rune 数（不含截断说明）。
-	Runes int
-	Text  string
-	PDF   []byte
+	Runes         int
+	Text          string
+	OriginalBytes []byte `json:"-"`
+	// NOTE: 只有符合直传条件的 PDF 才填 PDF，不能根据有无原件推断直传。
+	PDF        []byte `json:"-"`
+	Truncated  bool
+	ParentPath string
+	Page       int
+	PageLines  []int
+	MediaNote  string
 	// Candidate 表示它像一篇完整的模组正文：原文件字节数 > 2000 且 Runes > 3000。
 	Candidate bool
 	// OCR 表示正文来自 OCR 服务：PDF 本地抽取为空或乱码，且 OCR 成功。
@@ -95,7 +107,14 @@ type ExtractOptions struct {
 }
 
 func ExtractDocuments(ctx context.Context, data []byte, filename string, options ExtractOptions) ([]Document, error) {
-	ex := &extractor{ctx: ctx, ocr: options.OCR, maxDirectPDFSize: options.MaxDirectPDFSize}
+	ex := &extractor{ctx: ctx, ocr: options.OCR, maxDirectPDFSize: options.MaxDirectPDFSize, paths: make(map[string]bool)}
+	if filename != "" {
+		name, err := sourceName(filename)
+		if err != nil {
+			return nil, err
+		}
+		filename = name
+	}
 	switch {
 	case bytes.HasPrefix(data, magicZip):
 		zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
@@ -108,6 +127,10 @@ func ExtractDocuments(ctx context.Context, data []byte, filename string, options
 		return ex.zipDocs(zr)
 	case bytes.HasPrefix(data, magicPDF):
 		return ex.single(data, "pdf", filename)
+	case bytes.HasPrefix(data, []byte("\x89PNG\r\n\x1a\n")):
+		return ex.single(data, "png", filename)
+	case bytes.HasPrefix(data, []byte("\xff\xd8\xff")):
+		return ex.single(data, "jpeg", filename)
 	case bytes.HasPrefix(data, magicRar), bytes.HasPrefix(data, magic7z):
 		return nil, ErrUnsupportedArchive
 	}
@@ -129,13 +152,17 @@ func kindByName(name string) string {
 	return ""
 }
 
-// kindByEntry 用于 zip 条目，额外认 docx 和 pdf。
+// NOTE: zip 内只读取支持的文件类型，不递归解压其他压缩包。
 func kindByEntry(name string) string {
 	switch strings.ToLower(path.Ext(name)) {
 	case ".docx":
 		return "docx"
 	case ".pdf":
 		return "pdf"
+	case ".png":
+		return "png"
+	case ".jpg", ".jpeg":
+		return "jpeg"
 	}
 	return kindByName(name)
 }
@@ -144,8 +171,10 @@ type extractor struct {
 	ctx              context.Context
 	ocr              OCR
 	maxDirectPDFSize int
-	// total 是已经从压缩包里解出的字节数，包含 docx 内部的 document.xml。
-	total int64
+	entries          int
+	total            int64
+	derived          int64
+	paths            map[string]bool
 	// ocrCalls 是已经送去 OCR 的次数（含失败）。
 	ocrCalls int
 }
@@ -155,23 +184,30 @@ func (ex *extractor) single(data []byte, kind, filename string) ([]Document, err
 	if name == "" {
 		name = "document." + kind
 	}
-	doc, err := ex.document(data, kind, name)
+	ex.entries = 1
+	docs, err := ex.document(data, kind, name)
 	if errors.Is(err, errEmptyText) {
 		return nil, fmt.Errorf("%w: %s", ErrNoDocument, name)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("提取 %s 失败: %w", name, err)
 	}
-	return []Document{doc}, nil
+	return docs, nil
 }
 
 func (ex *extractor) zipDocs(zr *zip.Reader) ([]Document, error) {
-	if len(zr.File) > maxZipEntries {
-		return nil, fmt.Errorf("%w: 包含 %d 个条目，上限 %d", errArchiveLimit, len(zr.File), maxZipEntries)
+	if err := ex.countEntries(len(zr.File)); err != nil {
+		return nil, err
 	}
 	var docs []Document
 	for _, f := range zr.File {
-		name := entryName(f)
+		if f.FileInfo().IsDir() {
+			continue
+		}
+		name, err := sourceName(entryName(f))
+		if err != nil {
+			return nil, err
+		}
 		if skipEntry(name) {
 			continue
 		}
@@ -187,15 +223,15 @@ func (ex *extractor) zipDocs(zr *zip.Reader) ([]Document, error) {
 			log.Warn("skip zip entry: read failed", "entry", name, "err", err)
 			continue
 		}
-		doc, err := ex.document(body, kind, name)
-		if errors.Is(err, errArchiveLimit) {
+		group, err := ex.document(body, kind, name)
+		if errors.Is(err, errArchiveLimit) || errors.Is(err, errSourcePath) {
 			return nil, fmt.Errorf("%w（条目 %s）", err, name)
 		}
 		if err != nil {
 			log.Warn("skip zip entry: extract failed", "entry", name, "kind", kind, "err", err)
 			continue
 		}
-		docs = append(docs, doc)
+		docs = append(docs, group...)
 	}
 	if len(docs) == 0 {
 		return nil, ErrNoDocument
@@ -208,26 +244,35 @@ func sortDocs(docs []Document) {
 	sort.SliceStable(docs, func(i, j int) bool { return docs[i].Runes > docs[j].Runes })
 }
 
-// readFile 读出一个 zip 条目。用 LimitReader 按实际字节数限制单条和总量，不信任头部声明的大小。
+func (ex *extractor) countEntries(n int) error {
+	ex.entries += n
+	if ex.entries > maxZipEntries {
+		return fmt.Errorf("%w: 含嵌入资源共 %d 个条目，上限 %d", errArchiveLimit, ex.entries, maxZipEntries)
+	}
+	return nil
+}
+
+// NOTE: 解压失败前已经读到的字节也计入总量。
 func (ex *extractor) readFile(f *zip.File) ([]byte, error) {
 	rc, err := f.Open()
 	if err != nil {
 		return nil, err
 	}
 	defer rc.Close()
-	allowed := min(maxEntryBytes, maxArchiveBytes-ex.total)
-	data, err := io.ReadAll(io.LimitReader(rc, allowed+1))
-	if err != nil {
-		return nil, err
-	}
+	return ex.readExpanded(rc, maxEntryBytes)
+}
+
+func (ex *extractor) readExpanded(r io.Reader, limit int64) ([]byte, error) {
+	allowed := min(maxEntryBytes, maxArchiveBytes-ex.total, limit)
+	data, err := io.ReadAll(io.LimitReader(r, allowed+1))
+	ex.total += int64(len(data))
 	switch {
 	case int64(len(data)) > maxEntryBytes:
 		return nil, fmt.Errorf("%w: 单个文件解压后超过 %d 字节", errArchiveLimit, maxEntryBytes)
-	case int64(len(data)) > allowed:
+	case ex.total > maxArchiveBytes:
 		return nil, fmt.Errorf("%w: 解压总量超过 %d 字节", errArchiveLimit, maxArchiveBytes)
 	}
-	ex.total += int64(len(data))
-	return data, nil
+	return data, err
 }
 
 // entryName 返回解码后的包内路径。
@@ -237,13 +282,21 @@ func (ex *extractor) readFile(f *zip.File) ([]byte, error) {
 func entryName(f *zip.File) string {
 	name := f.Name
 	if !utf8.ValidString(name) {
-		if dec, err := simplifiedchinese.GB18030.NewDecoder().String(name); err == nil {
-			name = dec
+		dec, err := simplifiedchinese.GB18030.NewDecoder().String(name)
+		if err != nil || strings.ContainsRune(dec, utf8.RuneError) {
+			return ""
 		}
-		name = strings.ToValidUTF8(name, "")
+		name = dec
 	}
-	name = strings.ReplaceAll(name, "\\", "/")
-	return strings.TrimLeft(name, "/")
+	return strings.ReplaceAll(name, "\\", "/")
+}
+
+func sourceName(raw string) (string, error) {
+	name, err := models.NormalizeSourcePath(raw)
+	if err != nil {
+		return "", fmt.Errorf("%w: %v", errSourcePath, err)
+	}
+	return name, nil
 }
 
 // skipEntry 跳过目录、__MACOSX、点开头的文件和 Office 的 ~$ 锁文件。
@@ -268,50 +321,63 @@ func findEntry(zr *zip.Reader, name string) *zip.File {
 	return nil
 }
 
-// document 抽取一份已读入内存的文件，raw 是原文件字节。
-func (ex *extractor) document(raw []byte, kind, name string) (Document, error) {
-	var text string
+func (ex *extractor) document(raw []byte, kind, name string) ([]Document, error) {
+	doc := Document{Path: name, Kind: kind, OriginalBytes: raw}
+	var children []Document
 	var err error
-	var ocred, garbled bool
 	switch kind {
 	case "docx":
-		text, err = ex.docxText(raw)
+		children, err = ex.docx(&doc)
 	case "pdf":
 		if len(raw) <= ex.maxDirectPDFSize && bytes.HasPrefix(raw, magicPDF) {
-			return Document{Path: name, Kind: kind, PDF: raw}, nil
+			doc.PDF = raw
 		}
-		text, err = pdfText(raw)
-		if err == nil && needsOCR(text) {
+		err = doc.readPDFText()
+		if err != nil && doc.PDF == nil {
+			return nil, err
+		}
+		// NOTE: 直传模式仅在本地提取，不把原件发送给 OCR。OCR 给的是整篇文本，没有可靠页码。
+		if err == nil && doc.PDF == nil && needsOCR(doc.Text) {
 			if better, ok := ex.ocrText(raw, name); ok {
-				text, ocred = better, true
-			} else {
-				garbled = looksGarbled(text)
+				doc.Text, doc.OCR, doc.PageLines, doc.Truncated = better, true, nil, false
 			}
 		}
+		children, err = ex.pdfImages(&doc)
 	case "txt", "md":
-		text = decodeText(raw)
+		doc.Text = decodeText(raw)
+	case "png", "jpeg":
+		doc.Kind, err = models.CheckSourceImage(raw)
 	default:
-		return Document{}, fmt.Errorf("未知类型 %q", kind)
+		return nil, fmt.Errorf("未知类型 %q", kind)
 	}
 	if err != nil {
-		return Document{}, err
+		return nil, err
 	}
-	text, runes := finalizeText(text)
-	// NOTE: 放在 finalizeText 之后：先清掉非法 UTF-8，strings.Map 才不会把它们变成替换字符。
-	// 部首字符和对应汉字都是 3 字节、1 个 rune，所以截断位置和 runes 都不受影响。
-	text = normalizeRadicals(text)
-	if strings.TrimSpace(text) == "" {
-		return Document{}, errEmptyText
+	if doc.Kind != "png" && doc.Kind != "jpeg" {
+		doc.finalizeText()
+		if strings.TrimSpace(doc.Text) == "" {
+			if kind == "txt" || kind == "md" {
+				return nil, errEmptyText
+			}
+			doc.Text, doc.Runes, doc.PageLines = "", 0, nil
+			doc.MediaNote += "未提取到可读文字，不能作为主文档。"
+		}
 	}
-	return Document{
-		Path:      name,
-		Kind:      kind,
-		Runes:     runes,
-		Text:      text,
-		Candidate: !garbled && len(raw) > candidateMinFileBytes && runes > candidateMinRunes,
-		OCR:       ocred,
-		Garbled:   garbled,
-	}, nil
+	docs := append([]Document{doc}, children...)
+	for _, d := range docs {
+		if ex.paths[d.Path] {
+			return nil, fmt.Errorf("%w: %s", errSourcePath, d.Path)
+		}
+		ex.paths[d.Path] = true
+		ex.derived += int64(len(d.Text))
+		if d.ParentPath != "" {
+			ex.derived += int64(len(d.OriginalBytes))
+		}
+		if ex.derived > maxDerivedBytes {
+			return nil, fmt.Errorf("%w: 提取的正文和图片总量超限", errArchiveLimit)
+		}
+	}
+	return docs, nil
 }
 
 // ocrText 把本地抽不出可用文字的 PDF 交给 OCR；返回的文字仍不可用时视为失败。
@@ -332,19 +398,29 @@ func (ex *extractor) ocrText(raw []byte, name string) (string, bool) {
 	return text, true
 }
 
-// finalizeText 清掉非法 UTF-8 和 NUL，超过上限时按 rune 边界截断并追加说明；返回的 runes 不含说明。
-func finalizeText(text string) (string, int) {
-	text = strings.ToValidUTF8(text, "")
+// NOTE: 先清理非法编码再替换部首，字数不含额外的截断提示。
+func (d *Document) finalizeText() {
+	text := strings.ToValidUTF8(d.Text, "")
 	text = strings.ReplaceAll(text, "\x00", "")
-	if len(text) > maxTextBytes {
-		cut := maxTextBytes
+	tooLong := len(text) > MaxTextBytes
+	if tooLong {
+		cut := MaxTextBytes
 		for cut > 0 && !utf8.RuneStart(text[cut]) {
 			cut--
 		}
 		text = text[:cut]
-		return text + truncatedNote, utf8.RuneCountInString(text)
+		d.Truncated = true
 	}
-	return text, utf8.RuneCountInString(text)
+	d.Text = normalizeRadicals(text)
+	d.Runes = utf8.RuneCountInString(text)
+	d.Garbled = looksGarbled(d.Text)
+	d.Candidate = !d.Garbled && !d.Truncated && len(d.OriginalBytes) > candidateMinFileBytes && d.Runes > candidateMinRunes
+	if d.Truncated {
+		d.PageLines = nil
+		if tooLong {
+			d.Text += truncatedNote
+		}
+	}
 }
 
 // decodeText 解码 txt / md：去 UTF-8 BOM，认 UTF-16 BOM，其余非法 UTF-8 按 GB18030 处理，并统一换行符。
@@ -375,19 +451,23 @@ var (
 	reManyNL   = regexp.MustCompile(`\n{3,}`)
 )
 
-// docxText 照 skill 文档 convert.md 的 docx_text：只读 word/document.xml，把段落、表格、换行还原成文本。
-func (ex *extractor) docxText(data []byte) (string, error) {
+// NOTE: DOCX 正文只取 word/document.xml，图片只读本包，不解析指向外部的关系。
+func (ex *extractor) docx(doc *Document) ([]Document, error) {
+	data := doc.OriginalBytes
 	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 	if err != nil {
-		return "", fmt.Errorf("不是有效的 docx: %w", err)
+		return nil, fmt.Errorf("不是有效的 docx: %w", err)
+	}
+	if err := ex.countEntries(len(zr.File)); err != nil {
+		return nil, err
 	}
 	f := findEntry(zr, docxMainPart)
 	if f == nil {
-		return "", fmt.Errorf("docx 缺少 %s", docxMainPart)
+		return nil, fmt.Errorf("docx 缺少 %s", docxMainPart)
 	}
 	xml, err := ex.readFile(f)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	s := reDocxMark.ReplaceAllStringFunc(string(xml), func(m string) string {
 		switch {
@@ -402,33 +482,45 @@ func (ex *extractor) docxText(data []byte) (string, error) {
 	s = html.UnescapeString(s)
 	s = reSpaceNL.ReplaceAllString(s, "\n")
 	s = reManyNL.ReplaceAllString(s, "\n\n")
-	return strings.TrimSpace(s), nil
+	doc.Text = strings.TrimSpace(s)
+	return ex.docxImages(doc, zr)
 }
 
-// pdfText 用纯 Go 库抽取 PDF 文本。畸形 PDF 会让库 panic，这里统一转成错误。
 // NOTE: 不用 Reader.GetPlainText：它按字体资源名（F9、C2_0 这类）跨页缓存解码表，只认第一次见到的那份。
 // 很多 PDF 每页的子集字体都叫同一个名字但字形映射不同，整本提取时后面的页会用错解码表，全变成 U+FFFD。
-// 逐页独立提取（不传字体缓存）解码是对的。单页失败只丢这一页，整本都失败才报错。
-func pdfText(data []byte) (text string, err error) {
+// NOTE: 逐页独立提取并在页间补换行，按还原后的正文记行号，不能按原始流的行数推断。
+func (d *Document) readPDFText() (err error) {
+	data := d.OriginalBytes
 	defer func() {
 		if r := recover(); r != nil {
-			text, err = "", fmt.Errorf("PDF 解析失败: %v", r)
+			err = fmt.Errorf("PDF 解析失败: %v", r)
 		}
 	}()
 	r, err := pdf.NewReader(bytes.NewReader(data), int64(len(data)))
 	if isUnsupportedEncryption(err) {
 		dec, derr := decryptPDF(data)
 		if derr != nil {
-			return "", fmt.Errorf("PDF 解析失败: %w（用空密码解密也失败: %v）", err, derr)
+			return fmt.Errorf("PDF 解析失败: %w（用空密码解密也失败: %v）", err, derr)
 		}
 		r, err = pdf.NewReader(bytes.NewReader(dec), int64(len(dec)))
 	}
 	if err != nil {
-		return "", fmt.Errorf("PDF 解析失败: %w", err)
+		return fmt.Errorf("PDF 解析失败: %w", err)
 	}
 	var sb strings.Builder
 	var firstErr error
-	for i := 1; i <= r.NumPage() && sb.Len() < maxPDFTextBytes; i++ {
+	line := 1
+	var starts []int
+	for i, count := 1, r.NumPage(); i <= count; i++ {
+		if i > maxPDFPages || sb.Len() >= maxPDFTextBytes {
+			d.Truncated = true
+			break
+		}
+		if i > 1 {
+			sb.WriteByte('\n')
+			line++
+		}
+		starts = append(starts, line)
 		page, perr := pdfPageText(r, i)
 		if perr != nil {
 			if firstErr == nil {
@@ -437,12 +529,23 @@ func pdfText(data []byte) (text string, err error) {
 			log.Warn("skip pdf page: extract failed", "page", i, "err", perr)
 			continue
 		}
+		if len(page) > maxPDFTextBytes-sb.Len() {
+			page = page[:maxPDFTextBytes-sb.Len()]
+			d.Truncated = true
+		}
+		page = strings.Trim(joinVerticalLines(page), "\r\n")
 		sb.WriteString(page)
+		line += strings.Count(page, "\n")
 	}
-	if sb.Len() == 0 && firstErr != nil {
-		return "", fmt.Errorf("PDF 解析失败: %w", firstErr)
+	if firstErr != nil {
+		if strings.TrimSpace(sb.String()) == "" {
+			return fmt.Errorf("PDF 解析失败: %w", firstErr)
+		}
+		d.Truncated = true
+		d.MediaNote = "部分页面文字提取失败。"
 	}
-	return joinVerticalLines(sb.String()), nil
+	d.Text, d.PageLines = sb.String(), starts
+	return nil
 }
 
 func pdfPageText(r *pdf.Reader, i int) (text string, err error) {

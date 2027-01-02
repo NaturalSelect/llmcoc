@@ -224,6 +224,11 @@ func AdminUpdateAgent(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "PDF 输入必须使用布尔值"})
 		return
 	}
+	supportsImageInput, validImageInput := agentSettingBool(raw, "supports_image_input")
+	if !validImageInput || (supportsImageInput && role != "director" && role != "director_nsfw") {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "图片输入必须使用布尔值，且只能为主持开启"})
+		return
+	}
 	if responsesFast || responsesContinuation {
 		var provider models.LLMProviderConfig
 		if providerConfigID != nil {
@@ -302,6 +307,7 @@ func AdminUpdateAgent(c *gin.Context) {
 		"responses_fast":         responsesFast,
 		"responses_continuation": responsesContinuation,
 		"supports_pdf_input":     supportsPDFInput,
+		"supports_image_input":   supportsImageInput,
 		"image_via_chat":         imageViaChat,
 		"diffusion_mode":         diffusionMode,
 		"with_jailbreak":         withJailbreak,
@@ -331,6 +337,7 @@ func AdminUpdateAgent(c *gin.Context) {
 			ResponsesFast:         responsesFast,
 			ResponsesContinuation: responsesContinuation,
 			SupportsPDFInput:      supportsPDFInput,
+			SupportsImageInput:    supportsImageInput,
 			ImageViaChat:          imageViaChat,
 			DiffusionMode:         diffusionMode,
 			WithJailbreak:         withJailbreak,

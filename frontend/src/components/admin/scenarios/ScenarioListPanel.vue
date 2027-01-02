@@ -47,6 +47,7 @@ const emit = defineEmits<{
       <li v-for="s in items" :key="s.id" class="flex flex-col gap-3 rounded-lg bg-surface-2 px-3 py-2 md:flex-row md:items-center">
         <div class="min-w-0 flex-1">
           <p class="truncate text-sm text-fg">{{ s.name }}</p>
+          <p v-if="s.source_backed" class="mt-0.5 text-xs text-accent">原文模组 · 不支持结构化编辑或另存新版</p>
           <p class="mt-0.5 text-xs tabular-nums text-fg-subtle">{{ scenarioMeta(s) }}</p>
         </div>
         <div class="flex shrink-0 flex-wrap items-center gap-2">
@@ -54,7 +55,7 @@ const emit = defineEmits<{
             <Eye :size="16" :stroke-width="1.75" />
             查看
           </BaseButton>
-          <BaseButton variant="ghost" size="sm" @click="emit('edit', s)">
+          <BaseButton variant="ghost" size="sm" :disabled="s.source_backed" @click="emit('edit', s)">
             <Pencil :size="16" :stroke-width="1.75" />
             编辑
           </BaseButton>

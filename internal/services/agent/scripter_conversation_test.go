@@ -1,6 +1,6 @@
 // scripter_conversation_test.go 覆盖 scripterConversation 消息链复用原语的核心行为：
 // append/markDraft/supersedePriorDrafts 对历史成稿的原地替换、runeLen 统计、reset
-// 降级重建、branch 的三索引切片隔离，以及 record 只把新增消息写入生成日志。
+// 降级重建、branch 的三索引切片隔离，以及续接时只统计新增消息。
 package agent
 
 import (
@@ -124,32 +124,34 @@ func TestRoomConversationIsolationAndEviction(t *testing.T) {
 	}
 }
 
-// TestScripterConversation_Record 验证 record 只把相对上次记录新增的消息写入生成
-// 日志，并推进 logged 游标，避免同一条链被多次调用复用时把历史消息重复记入日志。
+// NOTE: 通过真实循环验证对话续接时只记录新增消息数，不记录内容。
 func TestScripterConversation_Record(t *testing.T) {
-	logbook := newScripterGenerationLog("sess", ScenarioCreationRequest{})
+	logbook := newScripterGenerationLog("sess")
 	ctx := contextWithScripterGenerationLog(context.Background(), logbook)
 
 	c := newScripterConversation(
 		llm.ChatMessage{Role: "system", Content: "system prompt"},
 		llm.ChatMessage{Role: "user", Content: "first user turn"},
 	)
-	c.record(ctx, nil, "stage_one", "assistant reply one")
-	if c.logged != 2 {
-		t.Fatalf("logged应推进到2, got %d", c.logged)
-	}
-
-	c.append(llm.ChatMessage{Role: "user", Content: "second user turn"})
-	c.record(ctx, nil, "stage_two", "assistant reply two")
-	if c.logged != 3 {
-		t.Fatalf("logged应推进到3, got %d", c.logged)
+	fake := &sequentialFakeProvider{toolResponses: []llm.ToolChatResult{{Content: "第一版私稿"}, {Content: "修订私稿"}}}
+	for i, stage := range []string{"stage_one", "stage_two"} {
+		if i == 1 {
+			c.append(llm.ChatMessage{Role: "user", Content: "second user turn"})
+		}
+		_, err := runToolLoop(ctx, toolLoopOptions{
+			handle: agentHandle{provider: fake}, conv: c, stage: stage, maxRounds: 1,
+			onPlainText: func(string) (bool, string) { return true, "" },
+		})
+		if err != nil || c.logged != len(c.msgs) {
+			t.Fatalf("记录调用失败：%v，计数游标 %d", err, c.logged)
+		}
 	}
 
 	text := logbook.text()
-	if strings.Count(text, "first user turn") != 1 {
-		t.Errorf("第一轮已记录的消息不应在第二次record时重复写入日志, got text = %q", text)
+	if !strings.Contains(text, "stage_one_round_1，新增消息 2 条") || !strings.Contains(text, "stage_two_round_1，新增消息 1 条") {
+		t.Error("两轮应分别记录两条和一条新增消息")
 	}
-	if !strings.Contains(text, "second user turn") {
-		t.Error("第二轮新增消息应写入生成日志")
+	if strings.Contains(text, "user turn") || strings.Contains(text, "私稿") {
+		t.Error("日志不得保存输入或输出正文")
 	}
 }

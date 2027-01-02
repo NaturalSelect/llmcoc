@@ -227,8 +227,10 @@ docker compose exec postgres psql -U llmcoc -d llmcoc -c "UPDATE users SET role=
   - `GET /scenarios/template`
   - `POST /scenarios`（管理员）
   - `GET /scenarios/generate/ws`（管理员，WebSocket：连接后发一帧 JSON 请求，推送生成进度）
-  - `GET /scenarios/compile-story/ws`（管理员，WebSocket：上传故事文档并编译，协议同上）
-  - `POST /scenarios/upload`（管理员）
+  - `GET /scenarios/compile-story/ws`（管理员，WebSocket：导入一篇不超过 512 KiB 的故事，协议同上）
+  - `POST /scenarios/upload`（管理员：导入手工编写的结构化 JSON，不接收原件）
+  - 新生成或导入的故事以原文版发布。模型只提取开团信息、明确的结局理智规则和奖励概念。已有模组和房间不转换；换版请用新名称重新导入原件。
+  - 线上模组须审核主文档和选中的附件。发布的私有副本随模组回收，不随线上条目删除。主持可查阅原文；要查看图片，需为实际使用的主持模型开启「图片输入」。开启后所选图片会发给该模型，不会自动展示给玩家。
   - `DELETE /scenarios/:id`（管理员）
 - 房间与会话：
   - `GET /sessions`

@@ -68,7 +68,7 @@ func main() {
 	handlers.SeedScenarios("scenarios")
 	handlers.SeedDebugScenario()
 
-	// NOTE: 只有配置了 MINERU_TOKEN 才会把本地提取失败的 PDF 发到 MinerU；没配置时不会有任何 PDF 离开本机。
+	// NOTE: MinerU 仅用于非直传 PDF 的文字识别，与审核后发送主文档给开团模型的设置无关。
 	if mu := onlinemod.NewMinerU(os.Getenv("MINERU_TOKEN")); mu.Configured() {
 		handlers.ConfigureOnlineOCR(mu)
 		log.Info("online module PDF OCR fallback enabled", "provider", "mineru")
@@ -305,6 +305,7 @@ func main() {
 		admin.GET("/online-modules/:id", handlers.OnlineModuleGet)
 		admin.GET("/online-modules/:id/documents/:docId", handlers.OnlineModuleDocument)
 		admin.GET("/online-modules/:id/documents/:docId/pdf", handlers.OnlineModulePDF)
+		admin.GET("/online-modules/:id/documents/:docId/original", handlers.OnlineModuleOriginal)
 		admin.GET("/online-modules/:id/compile-log", handlers.OnlineModuleCompileLog)
 		admin.POST("/online-modules/:id/archive", handlers.OnlineModuleUploadArchive)
 		admin.POST("/online-modules/:id/license-override", handlers.OnlineModuleLicenseOverride)

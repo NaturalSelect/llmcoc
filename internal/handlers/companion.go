@@ -269,6 +269,9 @@ func (e *companionEnv) View() (agent.CompanionView, error) {
 		Combat:        session.CombatState.Data,
 		Chase:         session.ChaseState.Data,
 	}
+	if session.Scenario.SourceBacked {
+		view.ScenarioIntro = session.Scenario.Content.Data.Setting
+	}
 	seated := false
 	for _, p := range session.Players {
 		if p.UserID == e.botID {

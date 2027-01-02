@@ -83,12 +83,14 @@ describe('ScenarioCreateCard', () => {
     expect(FakeWS.all[0].closed).toBe(true)
   })
 
-  test('导入页签：选文件后上传，成功提示并刷新列表', async () => {
+  test('手动 JSON 仍单独上传原文件，不经过故事编译，成功后刷新列表', async () => {
+    const bodies: unknown[] = []
     const calls: Array<{ url: string; method?: string }> = []
     vi.stubGlobal(
       'fetch',
       vi.fn(async (url: string, init: RequestInit = {}) => {
         calls.push({ url, method: init.method })
+        bodies.push(init.body)
         return { ok: true, status: 200, json: async () => ({}) } as Response
       }),
     )
@@ -108,6 +110,10 @@ describe('ScenarioCreateCard', () => {
     await flushPromises()
 
     expect(calls).toStrictEqual([{ url: '/api/scenarios/upload', method: 'POST' }])
+    expect(bodies[0]).toBeInstanceOf(FormData)
+    const file = (bodies[0] as FormData).get('file') as File
+    expect(file.name).toBe('m.json')
+    expect(await file.text()).toBe('{}')
     expect(useUiStore().toasts.map((t) => [t.message, t.type])).toStrictEqual([['模组导入成功', 'success']])
     expect(reload).toHaveBeenCalledTimes(1)
     wrapper.unmount()

@@ -1,7 +1,4 @@
-// NOTE: scripter_title_test.go 验证取标题环节：确定性判据 validateScenarioTitle、
-// runTitleAgent 的重写重试与"判据用尽也不阻塞管线"的兜底纪律，以及 compileAndFinalize
-// 的接入点（req.Name 非空时整段跳过）。取标题走纯文本 JsonChat，通过 sequentialFakeProvider
-// 的 jsonResponses 序列驱动。禁止真实网络/真实LLM。
+// NOTE: 验证标题判据、重试和标题黑名单。
 package agent
 
 import (
@@ -100,7 +97,7 @@ func TestRunTitleAgent_RejectedThenRetried(t *testing.T) {
 		},
 	}
 	room := newTitleTestRoom("test-session-title-retry", fake, nil)
-	draft := compileFixtureDraft
+	draft := ScenarioDraft{Name: "农场的羊圈", Content: models.ScenarioContent{Setting: "布里格斯农场"}}
 
 	title, err := runTitleAgent(context.Background(), room, &draft)
 	if err != nil {
@@ -120,9 +117,8 @@ func TestRunTitleAgent_RejectedThenRetried(t *testing.T) {
 	}
 }
 
-// TestRunTitleAgent_NeverBlocksPipeline 验证连续不合格时不返回 error，而是采用最后一个
-// 非空候选——标题不合格是质量问题，不得中断已跑了几十分钟的生成管线。
-func TestRunTitleAgent_NeverBlocksPipeline(t *testing.T) {
+// NOTE: 重试用尽后不采用不合格标题，由开团设置保留原题。
+func TestRunTitleAgent_RejectsInvalidCandidates(t *testing.T) {
 	fake := &sequentialFakeProvider{
 		callerName: "architect",
 		jsonResponses: []string{
@@ -132,24 +128,21 @@ func TestRunTitleAgent_NeverBlocksPipeline(t *testing.T) {
 		},
 	}
 	room := newTitleTestRoom("test-session-title-exhausted", fake, nil)
-	draft := compileFixtureDraft
+	draft := ScenarioDraft{Name: "农场的羊圈", Content: models.ScenarioContent{Setting: "布里格斯农场"}}
 
 	title, err := runTitleAgent(context.Background(), room, &draft)
-	if err != nil {
-		t.Fatalf("重试用尽不应返回错误, got %v", err)
-	}
-	if title != "码头失踪事件" {
-		t.Errorf("title = %q, want 最后一个非空候选", title)
+	if err == nil || title != "" {
+		t.Error("重试用尽后不应采用无效候选")
 	}
 	if got := countTitleCalls(fake); got != maxTitleRetries {
 		t.Errorf("取标题调用次数 got %d, want %d", got, maxTitleRetries)
 	}
 }
 
-// TestRunTitleAgent_NoProviderAvailable 验证无可用 provider 时返回错误，由调用方保留编译标题。
+// NOTE: 无可用模型时返回错误，由调用方保留原题。
 func TestRunTitleAgent_NoProviderAvailable(t *testing.T) {
 	room := &scripterRoom{sessionID: "test-session-title-noprovider"}
-	draft := compileFixtureDraft
+	draft := ScenarioDraft{Name: "农场的羊圈", Content: models.ScenarioContent{Setting: "布里格斯农场"}}
 	if _, err := runTitleAgent(context.Background(), room, &draft); err == nil {
 		t.Fatal("architect/compiler 均不可用时应返回错误")
 	}
@@ -166,7 +159,7 @@ func TestRunTitleAgent_BlacklistInjected(t *testing.T) {
 		},
 	}
 	room := newTitleTestRoom("test-session-title-blacklist", fake, []string{"马什家的账本"})
-	draft := compileFixtureDraft
+	draft := ScenarioDraft{Name: "农场的羊圈", Content: models.ScenarioContent{Setting: "布里格斯农场"}}
 
 	title, err := runTitleAgent(context.Background(), room, &draft)
 	if err != nil {
@@ -178,80 +171,5 @@ func TestRunTitleAgent_BlacklistInjected(t *testing.T) {
 	firstUserMsg := fake.recordedMessages[0][1].Content
 	if !strings.Contains(firstUserMsg, "<scenario_title_blacklist>") || !strings.Contains(firstUserMsg, "马什家的账本") {
 		t.Errorf("取标题提示词未注入标题黑名单, got %q", firstUserMsg)
-	}
-}
-
-// TestCompileAndFinalize_TitleStageSkippedWhenNameSpecified 验证用户已指定标题时整段跳过
-// 取标题环节——后续 applyGuardrails 会强制覆盖，调用纯属浪费。
-func TestCompileAndFinalize_TitleStageSkippedWhenNameSpecified(t *testing.T) {
-	fake := &sequentialFakeProvider{
-		callerName:    "compiler",
-		toolResponses: compileToolResponses(compileFixtureDraft, compileFixtureConcept),
-		jsonResponses: []string{titleJSON("布里格斯农场的羊圈")},
-	}
-	room := &scripterRoom{
-		sessionID: "test-session-title-skip",
-		req:       ScenarioCreationRequest{Name: "管理员指定标题"},
-		compiler: agentHandle{
-			provider: fake,
-			config:   &models.AgentConfig{Role: models.AgentRoleCompiler, IsActive: true},
-			enabled:  true,
-		},
-	}
-
-	draft, _, err := room.compileAndFinalize(context.Background(), compileTestStory(), ScripterConstraints{})
-	if err != nil {
-		t.Fatalf("compileAndFinalize failed: %v", err)
-	}
-	if got := countTitleCalls(fake); got != 0 {
-		t.Errorf("req.Name 非空时取标题环节调用次数 got %d, want 0", got)
-	}
-	if draft.Name != "管理员指定标题" {
-		t.Errorf("draft.Name = %q, want 用户指定标题", draft.Name)
-	}
-}
-
-// TestCompileAndFinalize_TitleStageOverridesCompiledName 验证未指定标题时取标题环节生效，
-// 其产出覆盖 compiler 照抄来的标题。
-func TestCompileAndFinalize_TitleStageOverridesCompiledName(t *testing.T) {
-	fake := &sequentialFakeProvider{
-		callerName:    "compiler",
-		toolResponses: compileToolResponses(compileFixtureDraft, compileFixtureConcept),
-		jsonResponses: []string{titleJSON("布里格斯农场的羊圈")},
-	}
-	room := &scripterRoom{
-		sessionID: "test-session-title-override",
-		compiler: agentHandle{
-			provider: fake,
-			config:   &models.AgentConfig{Role: models.AgentRoleCompiler, IsActive: true},
-			enabled:  true,
-		},
-	}
-
-	draft, _, err := room.compileAndFinalize(context.Background(), compileTestStory(), ScripterConstraints{})
-	if err != nil {
-		t.Fatalf("compileAndFinalize failed: %v", err)
-	}
-	if got := countTitleCalls(fake); got != 1 {
-		t.Fatalf("取标题环节调用次数 got %d, want 1", got)
-	}
-	if draft.Name != "布里格斯农场的羊圈" {
-		t.Errorf("draft.Name = %q, want 取标题环节的产出", draft.Name)
-	}
-}
-
-// TestNormalizeOneshotDraft_StripsTitlePunctuation 验证归一化作用到产出标题上：
-// 模型习惯给标题加书名号，此前这层清洗只用于黑名单样本，书名号会原样入库。
-func TestNormalizeOneshotDraft_StripsTitlePunctuation(t *testing.T) {
-	draft := ScenarioDraft{Name: "《深井》"}
-	normalizeOneshotDraft(&draft, ScenarioCreationRequest{}, "tester", ScripterConstraints{}, nil, "test-session-normalize-title")
-	if draft.Name != "深井" {
-		t.Errorf("draft.Name = %q, want 深井（书名号应被剥离）", draft.Name)
-	}
-
-	empty := ScenarioDraft{Name: "  "}
-	normalizeOneshotDraft(&empty, ScenarioCreationRequest{}, "tester", ScripterConstraints{}, nil, "test-session-normalize-empty")
-	if empty.Name != "未命名剧本" {
-		t.Errorf("空标题 draft.Name = %q, want 未命名剧本", empty.Name)
 	}
 }

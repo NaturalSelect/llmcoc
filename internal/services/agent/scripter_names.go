@@ -152,10 +152,7 @@ func pickFallbackNames(culture, gender string, count int, used map[string]bool) 
 	return picked, nil
 }
 
-// pickDeterministicNPCNames 是不依赖LLM的确定性取名路径：western 用 gofakeit +
-// 性别名字池，chinese/japanese 用静态兜底姓名池。供 generate_npc_name 工具的
-// western 分支、LLM 生成失败时的兜底、以及 normalizeOneshotDraft 的空姓名兜底
-// 共用。
+// NOTE: 不调用模型，西式姓名用 gofakeit 和名字池，中日文使用静态姓名池。
 func pickDeterministicNPCNames(culture, gender string, count int, used map[string]bool) ([]string, error) {
 	culture = strings.ToLower(strings.TrimSpace(culture))
 	gender = strings.ToLower(strings.TrimSpace(gender))
@@ -172,9 +169,7 @@ func pickDeterministicNPCNames(culture, gender string, count int, used map[strin
 	return pickFallbackNames(culture, gender, count, used)
 }
 
-// pickRandomNPCName 是 pickDeterministicNPCNames 的单个姓名版本，供代码内部
-// 直接调用（如 normalizeOneshotDraft 填充空姓名兜底），不经过工具调用协议、
-// 不涉及LLM。
+// NOTE: 陪玩卡池取名失败时也可直接使用静态姓名池。
 func pickRandomNPCName(culture, gender string, used map[string]bool) (string, error) {
 	names, err := pickDeterministicNPCNames(culture, gender, 1, used)
 	if err != nil {
@@ -235,7 +230,7 @@ func generateLocalizedNPCName(ctx context.Context, handle agentHandle, sessionID
 	}
 	name := sanitizeLLMName(resp)
 	if name == "" {
-		return "", fmt.Errorf("LLM未返回可用姓名，原始输出：%q", resp)
+		return "", fmt.Errorf("模型未返回可用姓名")
 	}
 	return name, nil
 }
@@ -255,7 +250,7 @@ func generateLocalizedNPCNames(ctx context.Context, handle agentHandle, sessionI
 		for attempt := 0; attempt < maxLLMNameAttempts; attempt++ {
 			candidate, err := generateLocalizedNPCName(ctx, handle, sessionID, culture, gender)
 			if err != nil {
-				alog.Warn("npc name generation attempt failed", "tag", "generate_npc_name", "session", sessionID, "culture", culture, "gender", gender, "attempt", attempt+1, "err", err)
+				alog.Warn("npc name generation attempt failed", "tag", "generate_npc_name", "session", sessionID, "culture", culture, "gender", gender, "attempt", attempt+1)
 				continue
 			}
 			key := strings.ToLower(candidate)
@@ -353,9 +348,7 @@ func formatNPCNamesXML(names []string) string {
 	return sb.String()
 }
 
-// dispatchGenerateNPCName 是 generate_npc_name 工具的通用执行逻辑，供 Story
-// Architect 与 Oneshot Architect 两个工具循环共用：解析参数、取名、登记到
-// room.usedNPCNames、格式化为工具结果文案。
+// NOTE: 创作和修复在同一房间内登记已用姓名，避免重复发放。
 func dispatchGenerateNPCName(ctx context.Context, room *scripterRoom, call llm.ToolCall) toolOutcome {
 	var args generateNPCNameArgs
 	if err := json.Unmarshal([]byte(call.Arguments), &args); err != nil {

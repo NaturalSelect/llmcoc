@@ -110,7 +110,7 @@ func searchLawyerCache(ctx context.Context, query string, topK int) []CacheMatch
 		return lawyerCache.Search(query, topK)
 	}
 	for _, m := range matches {
-		alog.Debug("lawyer cache vector match", "query", query, "key", m.Key, "similarity", m.Similarity)
+		alog.Debug("lawyer cache vector match", "similarity", m.Similarity)
 	}
 
 	seen := make(map[string]bool, len(matches))

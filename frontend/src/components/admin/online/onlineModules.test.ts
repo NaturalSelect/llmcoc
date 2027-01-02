@@ -2,7 +2,7 @@ import { describe, expect, test } from 'vitest'
 import type { BrowseItem, OnlineModuleDocument, OnlineStatus } from '@/api/adminTypesOnline'
 import {
   MAX_COMPILE_BYTES,
-  bytesAmbiguous,
+  canSupplement,
   clipForDisplay,
   cnmodsByline,
   cnmodsMetaLine,
@@ -21,7 +21,6 @@ import {
   statusTone,
   taskElapsedMs,
   toCnmodsItem,
-  utf8Bytes,
   validateArchiveFile,
 } from './onlineModules'
 
@@ -31,6 +30,9 @@ const doc = (over: Partial<OnlineModuleDocument> = {}): OnlineModuleDocument => 
   path: 'a.docx',
   kind: 'docx',
   runes: 1000,
+  text_bytes: 3000,
+  has_original: true,
+  truncated: false,
   candidate: true,
   ocr: false,
   garbled: false,
@@ -120,7 +122,7 @@ describe('defaultDocument', () => {
 
   test('原始 PDF 排在候选正文之后、非候选正文之前，不看 PDF 的候选标记和字数', () => {
     const other = doc({ id: 1, runes: 9000, candidate: false })
-    const pdf = doc({ id: 2, runes: 0, direct_pdf: true, candidate: false })
+    const pdf = doc({ id: 2, runes: 100, direct_pdf: true, candidate: false })
     const secondPdf = doc({ id: 3, runes: 1000, direct_pdf: true, candidate: true })
     const candidate = doc({ id: 4, runes: 100 })
     expect(defaultDocument([other, pdf, secondPdf, candidate])).toBe(candidate)
@@ -139,7 +141,7 @@ describe('compileBlockReason', () => {
   test('未提取：模组不是 extracted 或没有文档', () => {
     expect(compileBlockReason({ status: 'failed', license_override_at: null }, doc())).toBe('未提取')
     expect(compileBlockReason({ status: 'downloading', license_override_at: null }, doc())).toBe('未提取')
-    expect(compileBlockReason(ok, null)).toBe('未提取')
+    expect(compileBlockReason(ok, null)).toBe('请选择一份可读的主文档')
     expect(compileBlockReason(null, doc())).toBe('未提取')
   })
 
@@ -164,9 +166,11 @@ describe('compileBlockReason', () => {
     )
   })
 
-  test('原始 PDF 不受文字提取结果和正文大小限制，但仍遵守已有的版权命中门槛', () => {
-    const pdf = doc({ direct_pdf: true, garbled: true, runes: MAX_COMPILE_BYTES + 1 })
-    expect(compileBlockReason(ok, pdf, MAX_COMPILE_BYTES + 1)).toBeNull()
+  test('原始 PDF 要有原件，不按文字大小限制，仍遵守版权命中门槛', () => {
+    const pdf = doc({ direct_pdf: true, runes: 100, text_bytes: MAX_COMPILE_BYTES + 1 })
+    expect(compileBlockReason(ok, { ...pdf, runes: 0, text_bytes: 0 })).toBe('没有可读正文')
+    expect(compileBlockReason(ok, pdf)).toBeNull()
+    expect(compileBlockReason(ok, { ...pdf, has_original: false })).toBe('缺少原件，请重新下载或上传')
     expect(compileBlockReason(ok, { ...pdf, license_hits: ['禁止投喂AI'] })).toBe('所选文档命中版权筛查，需先放行')
   })
 
@@ -174,41 +178,37 @@ describe('compileBlockReason', () => {
     expect(compileBlockReason(ok, doc({ ocr: true }))).toBeNull()
   })
 
-  test('未加载全文：字数已超 500KB 必然超限，其余不拦', () => {
-    expect(compileBlockReason(ok, doc({ runes: MAX_COMPILE_BYTES + 1 }))).toBe('正文超过 500KB')
-    expect(compileBlockReason(ok, doc({ runes: MAX_COMPILE_BYTES }))).toBeNull()
-    expect(compileBlockReason(ok, doc({ runes: 300_000 }))).toBeNull()
+  test('只有主文档提取正文受 512 KiB 限制，以实际字节数为准', () => {
+    const allowed = doc({ runes: 300_000, text_bytes: MAX_COMPILE_BYTES })
+    const big = doc({ runes: 180_000, text_bytes: MAX_COMPILE_BYTES + 1 })
+    expect(compileBlockReason(ok, allowed, [big])).toBeNull()
+    expect(compileBlockReason(ok, big)).toBe('正文超过 512 KiB')
+    expect(defaultDocument([big, allowed])).toBe(allowed)
   })
 
-  test('已加载全文：按实际字节数判断，与字数无关', () => {
-    expect(compileBlockReason(ok, doc({ runes: 300_000 }), MAX_COMPILE_BYTES)).toBeNull()
-    expect(compileBlockReason(ok, doc({ runes: 300_000 }), MAX_COMPILE_BYTES + 1)).toBe('正文超过 500KB')
-    expect(compileBlockReason(ok, doc({ runes: 10 }), 0)).toBeNull()
-  })
-
-  test('原因按优先级：未提取 > 版权 > 体积', () => {
-    const big = doc({ runes: MAX_COMPILE_BYTES + 1, license_hits: ['x'] })
-    expect(compileBlockReason(ok, big)).toBe('所选文档命中版权筛查，需先放行')
-    expect(compileBlockReason({ status: 'pending', license_override_at: null }, big)).toBe('未提取')
+  test('审阅范围内任何材料命中筛查都需放行，未选材料不参与', () => {
+    const hit = doc({ id: 2, license_hits: ['禁止投喂AI'] })
+    expect(compileBlockReason(ok, doc(), [hit])).toContain('需先放行')
+    expect(compileBlockReason({ ...ok, license_override_at: '已放行' }, doc(), [hit])).toBeNull()
   })
 })
 
-describe('bytesAmbiguous', () => {
-  test('只有 runes * 3 超限且 runes 本身不超限时需要看真实字节数', () => {
-    expect(bytesAmbiguous({ runes: 1000 })).toBe(false)
-    expect(bytesAmbiguous({ runes: Math.floor(MAX_COMPILE_BYTES / 3) })).toBe(false)
-    expect(bytesAmbiguous({ runes: Math.floor(MAX_COMPILE_BYTES / 3) + 1 })).toBe(true)
-    expect(bytesAmbiguous({ runes: Math.floor(MAX_COMPILE_BYTES / 3) + 1, direct_pdf: true })).toBe(false)
-    expect(bytesAmbiguous({ runes: MAX_COMPILE_BYTES })).toBe(true)
-    expect(bytesAmbiguous({ runes: MAX_COMPILE_BYTES + 1 })).toBe(false)
+describe('材料可用性', () => {
+  test('图片、缺失的原始 PDF、空白、乱码或已截断的正文不能当主文档', () => {
+    expect(defaultDocument([
+      doc({ kind: 'png' }), doc({ kind: 'jpeg' }), doc({ direct_pdf: true, has_original: false }),
+      doc({ runes: 0 }), doc({ text_bytes: 0 }), doc({ truncated: true }), doc({ garbled: true }),
+    ])).toBeNull()
   })
-})
 
-describe('utf8Bytes', () => {
-  test('按 UTF-8 字节计数', () => {
-    expect(utf8Bytes('abc')).toBe(3)
-    expect(utf8Bytes('雨夜')).toBe(6)
-    expect(utf8Bytes('')).toBe(0)
+  test('不能发布缺原件的旧档，嵌入图不能手选', () => {
+    const old = doc({ has_original: false })
+    expect(defaultDocument([old])).toBeNull()
+    expect(canSupplement(old)).toBe(false)
+    expect(canSupplement(doc({ kind: 'png' }))).toBe(true)
+    expect(canSupplement(doc({ kind: 'jpeg', parent_path: '正文.pdf' }))).toBe(false)
+    expect(canSupplement(doc({ kind: 'jpeg', has_original: false }))).toBe(false)
+    expect(canSupplement(doc({ direct_pdf: true, has_original: false }))).toBe(false)
   })
 })
 
@@ -316,12 +316,12 @@ describe('safeUrl', () => {
 
 describe('validateArchiveFile', () => {
   test('扩展名、空文件与体积上限', () => {
-    expect(validateArchiveFile({ name: 'a.ZIP', size: 10 })).toBeNull()
-    expect(validateArchiveFile({ name: 'a.docx', size: 10 })).toBeNull()
-    expect(validateArchiveFile({ name: 'a.pdf', size: 10 })).toBeNull()
-    expect(validateArchiveFile({ name: 'a.rar', size: 10 })).toBe('仅支持 .zip / .docx / .pdf 格式')
+    for (const ext of ['ZIP', 'docx', 'pdf', 'txt', 'md', 'markdown', 'png', 'jpg', 'JPEG']) {
+      expect(validateArchiveFile({ name: `资料.${ext}`, size: 10 })).toBeNull()
+    }
+    expect(validateArchiveFile({ name: 'a.rar', size: 10 })).toContain('仅支持 .zip')
     expect(validateArchiveFile({ name: 'a.zip', size: 0 })).toBe('文件内容为空')
-    expect(validateArchiveFile({ name: 'a.zip', size: 50 * 1024 * 1024 + 1 })).toBe('文件过大（最大 50MB）')
+    expect(validateArchiveFile({ name: 'a.zip', size: 50 * 1024 * 1024 + 1 })).toBe('文件过大（最大 50 MiB）')
   })
 })
 

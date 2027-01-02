@@ -34,6 +34,10 @@ function onRevisionSaved() {
   return run(reloadFirstPage)
 }
 
+function edit(s: AdminScenario) {
+  if (!s.source_backed) editing.value = s
+}
+
 function view(s: AdminScenario) {
   viewing.value = s
   detailOpen.value = true
@@ -98,7 +102,7 @@ async function clearAll() {
       @page-size="(n) => run(() => list.changePageSize(n))"
       @clear="clearAll"
       @view="view"
-      @edit="editing = $event"
+      @edit="edit"
       @log="viewLog"
       @delete="remove"
     />

@@ -565,6 +565,7 @@ func anthropicReasoningMetadata(pm fantasy.ProviderMetadata) *anthropic.Reasonin
 
 // streamResult 是 consumeStream 聚合出的一次完整响应。
 type streamResult struct {
+	started      bool
 	content      string
 	reasoning    string
 	blocks       []ReasoningBlock
@@ -602,6 +603,12 @@ func (p *fantasyProvider) consumeStream(stream fantasy.StreamResponse, onText fu
 
 	var streamErr error
 	for part := range stream {
+		// NOTE: 推理签名或工具参数还没收齐时，最终聚合结果可能为空，仍不能重放。
+		switch part.Type {
+		case fantasy.StreamPartTypeWarnings, fantasy.StreamPartTypeKeepalive, fantasy.StreamPartTypeError:
+		default:
+			res.started = true
+		}
 		switch part.Type {
 		case fantasy.StreamPartTypeTextDelta:
 			if part.Delta == "" {
@@ -713,6 +720,7 @@ func (p *fantasyProvider) chat(ctx context.Context, cacheKey string, messages []
 
 	call := p.buildCall(ctx, cacheKey, messages, jsonMode, tools)
 	lm := p.chatModel(jsonMode)
+	singleAttempt := ctx.Value(singleToolAttemptKey{}) == true
 
 	var res streamResult
 	for attempt := 0; attempt < maxRetries; attempt++ {
@@ -725,7 +733,7 @@ func (p *fantasyProvider) chat(ctx context.Context, cacheKey string, messages []
 		log.Debug("chat attempt done", "model", p.model, "attempt", attempt+1,
 			"elapsed_ms", float64(time.Since(attemptStart).Microseconds())/1000)
 		// NOTE: WS 请求可能已经送达；只有 Fantasy 能判断何时可以安全地重新发送。
-		if err == nil || (!jsonMode && p.responsesSocketLM != nil) || !isRetryableFantasyError(err) {
+		if err == nil || singleAttempt || (!jsonMode && p.responsesSocketLM != nil) || !isRetryableFantasyError(err) {
 			break
 		}
 		log.Warn("chat attempt failed, retrying", "attempt", attempt+1, "max_retries", maxRetries, "err", err)
@@ -737,21 +745,20 @@ func (p *fantasyProvider) chat(ctx context.Context, cacheKey string, messages []
 		}
 	}
 	if err != nil {
+		if singleAttempt && res.started {
+			err = fmt.Errorf("%w: %w", ErrPartialToolResponse, err)
+		}
 		err = fmt.Errorf("LLM chat error: %w", err)
 		return "", "", nil, nil, Usage{}, err
 	}
 
-	if res.reasoning != "" {
-		log.Debug("llm reasoning", "session", sessionIDFromContext(ctx), "model", p.model,
-			"len", len([]rune(res.reasoning)), "reasoning", truncateForLog(res.reasoning, 2000))
-	}
 	recordUsage(role, p.model, "chat", res.usage)
 	logUsage(role, p.model, res.usage)
 	if sink := usageSinkFromContext(ctx); sink != nil {
 		sink(res.usage)
 	}
 	log.Debug("chat done", "role", role, "model", p.model, "elapsed_ms", float64(time.Since(start).Microseconds())/1000,
-		"response_len", len([]rune(res.content)), "tool_calls", len(res.toolCalls), "finish_reason", res.finishReason, "usage", res.usage)
+		"response_len", len([]rune(res.content)), "reasoning_len", len([]rune(res.reasoning)), "tool_calls", len(res.toolCalls), "finish_reason", res.finishReason, "usage", res.usage)
 	return res.content, res.reasoning, res.blocks, res.toolCalls, res.usage, nil
 }
 
@@ -794,19 +801,20 @@ func (p *fantasyProvider) JsonChat(ctx context.Context, cacheKey string, message
 // 视为空响应；HTTP 最多尝试 3 次，WebSocket 只尝试一次。
 func (p *fantasyProvider) ChatWithTools(ctx context.Context, cacheKey string, messages []ChatMessage, tools []ToolDefinition) (ToolChatResult, error) {
 	var lastErr error
+	singleAttempt := p.responsesSocketLM != nil || ctx.Value(singleToolAttemptKey{}) == true
 	for i := 0; i < 3; i++ {
 		content, reasoning, blocks, toolCalls, usage, err := p.chat(ctx, cacheKey, messages, false, tools)
 		if err != nil {
 			log.Error("chat with tools error", "err", err)
 			lastErr = err
-			if p.responsesSocketLM != nil {
+			if singleAttempt {
 				break
 			}
 			continue
 		}
 		if content == "" && len(toolCalls) == 0 {
 			lastErr = nil
-			if p.responsesSocketLM != nil {
+			if singleAttempt {
 				break
 			}
 			continue
@@ -880,12 +888,6 @@ func (p *fantasyProvider) ChatStream(ctx context.Context, cacheKey string, messa
 				case <-ctx.Done():
 					errCh <- ctx.Err()
 					return true
-				}
-			case fantasy.StreamPartTypeReasoningDelta:
-				// NOTE: 捕获流式 reasoning 增量用于审计，纯日志，不影响返回值。
-				if part.Delta != "" {
-					log.Debug("llm reasoning stream token", "session", sessionIDFromContext(ctx), "model", p.model,
-						"token_len", len([]rune(part.Delta)), "token", part.Delta)
 				}
 			case fantasy.StreamPartTypeError:
 				recordLatency(role, p.model, "stream", time.Since(start), part.Error)

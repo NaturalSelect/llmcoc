@@ -49,14 +49,15 @@ interface DebriefResponse {
   evaluation: { players?: DebriefEvalPlayer[] } | null
   dice_stats: DebriefDiceStat[]
   clues_found: number
-  total_clues: number
+  source_backed?: boolean
+  total_clues: number | null
   truth: {
     core_truth?: string
     antagonist_dossier?: string
     mythos_core?: string
-    endings: ScenarioEnding[]
-    clues: ScenarioClue[]
-    npcs: DebriefNPC[]
+    endings?: ScenarioEnding[] | null
+    clues?: ScenarioClue[] | null
+    npcs?: DebriefNPC[] | null
     clocks?: SessionClock[]
     hallucinations?: DebriefHallucination[]
   }
@@ -73,6 +74,7 @@ const data = ref<DebriefResponse | null>(null)
 
 async function loadDebrief() {
   if (!props.sessionId) return
+  data.value = null
   loading.value = true
   try {
     data.value = await api<DebriefResponse>('GET', `/api/sessions/${props.sessionId}/debrief`)
@@ -93,6 +95,7 @@ watch(
     }
     void loadDebrief()
   },
+  { immediate: true },
 )
 
 function successRate(st: DebriefDiceStat): string {
@@ -139,7 +142,10 @@ function successRate(st: DebriefDiceStat): string {
             <span class="font-medium text-fg">{{ data.scenario_name || data.session_name }}</span>
           </div>
           <div class="tabular-nums text-fg-muted">
-            线索收集：<span class="font-medium text-accent">{{ data.clues_found }}</span> / {{ data.total_clues }}
+            <template v-if="data.source_backed || data.total_clues == null">
+              已发现线索：<span class="font-medium text-accent">{{ data.clues_found }}</span> 条
+            </template>
+            <template v-else>线索收集：<span class="font-medium text-accent">{{ data.clues_found }}</span> / {{ data.total_clues }}</template>
           </div>
         </div>
 
@@ -207,15 +213,16 @@ function successRate(st: DebriefDiceStat): string {
       <div v-else class="space-y-5">
         <div v-if="!truthRevealed" class="space-y-3 rounded-xl border border-line bg-surface-2/80 p-5 text-center">
           <ShieldAlert :size="28" :stroke-width="1.75" class="mx-auto text-warning" />
-          <p class="text-sm font-medium text-fg">以下内容包含模组完整真相、全部结局与未发现线索</p>
+          <p v-if="data.source_backed" class="text-sm font-medium text-fg">仅复盘本局记录，不公开模组原文或未揭示的线索。</p>
+          <p v-else class="text-sm font-medium text-fg">以下内容包含模组完整真相、全部结局与未发现线索</p>
           <p class="text-xs text-fg-subtle">如果你还打算以玩家身份重跑同一模组，请谨慎掀开底牌。</p>
           <div class="pt-1">
-            <BaseButton @click="truthRevealed = true">确认揭晓模组真相与全部结局</BaseButton>
+            <BaseButton @click="truthRevealed = true">{{ data.source_backed ? '确认查看本局记录' : '确认揭晓模组真相与全部结局' }}</BaseButton>
           </div>
         </div>
 
         <template v-else>
-          <section v-if="data.truth.core_truth || data.truth.antagonist_dossier || data.truth.mythos_core" class="space-y-3">
+          <section v-if="!data.source_backed && (data.truth.core_truth || data.truth.antagonist_dossier || data.truth.mythos_core)" class="space-y-3">
             <h3 class="text-sm font-semibold text-fg">模组核心真相</h3>
             <div v-if="data.truth.core_truth" class="rounded-lg border border-line bg-surface-2/60 p-3">
               <p class="mb-1 text-xs font-medium text-accent">事件全貌</p>
@@ -274,7 +281,7 @@ function successRate(st: DebriefDiceStat): string {
             </div>
           </section>
 
-          <section v-if="data.truth.endings.length" class="space-y-2.5">
+          <section v-if="!data.source_backed && data.truth.endings?.length" class="space-y-2.5">
             <h3 class="text-sm font-semibold text-fg">全部结局分支</h3>
             <div class="space-y-2">
               <article
@@ -293,8 +300,8 @@ function successRate(st: DebriefDiceStat): string {
             </div>
           </section>
 
-          <section v-if="data.truth.clues.length" class="space-y-2.5">
-            <h3 class="text-sm font-semibold text-fg">模组全量线索</h3>
+          <section v-if="data.truth.clues?.length" class="space-y-2.5">
+            <h3 class="text-sm font-semibold text-fg">{{ data.source_backed ? '本局 KP 已揭示的线索' : '模组全量线索' }}</h3>
             <div class="space-y-2">
               <article
                 v-for="(c, idx) in data.truth.clues"
@@ -302,7 +309,7 @@ function successRate(st: DebriefDiceStat): string {
                 class="rounded-lg border border-line bg-surface-2/60 p-3"
               >
                 <div class="flex flex-wrap items-center gap-2 text-xs">
-                  <StampBadge :tone="clueNatureTone(c.nature)">{{ clueNatureLabel(c.nature) }}</StampBadge>
+                  <StampBadge v-if="!data.source_backed || c.nature" :tone="clueNatureTone(c.nature)">{{ clueNatureLabel(c.nature) }}</StampBadge>
                   <span v-if="c.source" class="text-fg-subtle">来源：{{ c.source }}</span>
                   <span v-if="c.skill_check" class="text-accent">检定：{{ c.skill_check }}</span>
                 </div>
@@ -312,7 +319,9 @@ function successRate(st: DebriefDiceStat): string {
             </div>
           </section>
 
-          <section v-if="data.truth.npcs.length" class="space-y-2.5">
+          <p v-else-if="data.source_backed" class="text-sm text-fg-subtle">本局暂无 KP 揭示的线索记录。</p>
+
+          <section v-if="!data.source_backed && data.truth.npcs?.length" class="space-y-2.5">
             <h3 class="text-sm font-semibold text-fg">模组 NPC 档案</h3>
             <div class="grid gap-2 sm:grid-cols-2">
               <article

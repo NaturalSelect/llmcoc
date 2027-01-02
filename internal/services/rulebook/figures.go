@@ -1,20 +1,18 @@
 package rulebook
 
 import (
-	"bytes"
 	"errors"
-	"image"
-	_ "image/jpeg"
-	_ "image/png"
 	"io"
 	"os"
 	"regexp"
 	"strings"
+
+	"github.com/llmcoc/server/internal/referenceimage"
 )
 
 const (
-	maxFigureBytes = 4 * 1024 * 1024
-	maxFigureSide  = 4096
+	maxFigureBytes = referenceimage.MaxBytes
+	maxFigureSide  = referenceimage.MaxSide
 )
 
 var figureLink = regexp.MustCompile(`^!\[([^\]]*)\]\(([a-z-]+)/([a-zA-Z0-9._-]+\.(?:jpe?g|png))\)$`)
@@ -46,12 +44,9 @@ func (books FS) ReadFigure(path string, line int) (Figure, error) {
 	if err != nil {
 		return Figure{}, err
 	}
-	config, format, err := image.DecodeConfig(bytes.NewReader(data))
-	if err != nil || (format != "jpeg" && format != "png") {
-		return Figure{}, errors.New("图版不是有效的 JPEG 或 PNG")
-	}
-	if config.Width > maxFigureSide || config.Height > maxFigureSide {
-		return Figure{}, errors.New("图版尺寸超过读取上限")
+	format, err := referenceimage.Check(data)
+	if err != nil {
+		return Figure{}, err
 	}
 	return Figure{Caption: link[1], MediaType: "image/" + format, Data: data}, nil
 }

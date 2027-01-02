@@ -36,7 +36,7 @@ export const ROLE_DEFAULTS: Record<string, RoleDefaults> = {
   architect: { max_tokens: 4000, temperature: 0.7 },
   qa_guard: { max_tokens: 2000, temperature: 0.3 },
   parser: { max_tokens: 4000, temperature: 0.1 },
-  // NOTE: compiler 用字段级工具逐块把故事文本编译进模组草稿，低温度减少擅自发挥。
+  // NOTE: 提取开局设定时用低温度减少擅自发挥。
   compiler: { max_tokens: 4000, temperature: 0.15 },
   // NOTE: embedding 给 Lawyer 规则缓存做语义检索，只走嵌入接口，不用 token 上限和温度；默认关闭，未启用时缓存退回标签匹配。
   embedding: { max_tokens: 0, temperature: 0, model_name: 'text-embedding-3-small', thinking_level: 'none', is_active: false },
@@ -48,6 +48,10 @@ export const ROLE_DEFAULTS: Record<string, RoleDefaults> = {
 
 // NOTE: Writer 只下线配置，保留历史用量供管理员对照。
 const RETIRED_ROLES = new Set(['scripter', 'npc', 'npc_nsfw', 'dramaturg'])
+
+export function isKeeperRole(role: string): boolean {
+  return role === 'director' || role === 'director_nsfw'
+}
 
 export function hasRoleStats(role: string): boolean {
   return !RETIRED_ROLES.has(role)
@@ -89,11 +93,10 @@ const ROLE_DESCS: Record<string, string> = {
   painter_nsfw: '成人向画图 — 标记为 nsfw=true 的配图请求只路由到它；未启用时这类配图请求会被直接拒绝，不回落默认 Painter（默认关闭）',
   painter_hq: '持久画图 — 生成调查员立绘等长期保存的图片，如 gpt-image-1；开启扩散模式时需要同时启用 diffusion_translator；未启用时立绘生成直接报错，不回落默认 Painter（默认关闭）',
   diffusion_translator: '扩散提示词翻译 — Painter 开启扩散模型模式时，把自然语言画面描述翻译成标签式提示词；未启用时扩散模式的配图会失败',
-  architect: '模组设计 — 生成大纲并转化为完整JSON模组',
+  architect: '模组设计 — 创作故事原文，供守秘人主持时查阅',
   qa_guard: '质量审查 — 审查模组可玩性、规则合规与线索设计',
   parser: 'JSON修复 — 低温度结构化输出，修复其他Agent的JSON格式错误',
-  // NOTE: compiler — 只做故事文本到结构化模组的忠实转换，无权改写剧情事实
-  compiler: '模组编译 — 用工具调用逐块把故事文本忠实编译为结构化模组，需绑定支持 function calling 的模型；建议配置低温度模型',
+  compiler: '模组编译 — 从主文档提取开局设定，故事原文保留给守秘人查阅；建议配置低温度模型',
   embedding: '语义检索 — Lawyer 规则缓存的向量检索；只支持 OpenAI 兼容的 /embeddings 接口（Anthropic 类型不支持），如 text-embedding-3-small；未启用时退回标签匹配；换模型后已有缓存向量会在后台重算（默认关闭）',
   systemone: '输入分类 — 由 System One 分类器（TypeSafe 的 Jev，或经 new-api 网关转发的 gemini-decision-1）承担两项分类：玩家提交前判断是否在自称作者或管理员、索要谜底或注入提示词，命中则拒收该输入；Director 运行前判断本周期是否可能涉及色情内容，用于切换到 director_nsfw；玩家行动、KP 的公开发言和调查员已装备物品会发送给第三方；未启用时不分类，调用失败时输入放行、Director 沿用上个周期的角色（默认关闭）。直连 TypeSafe：API Key 填 TypeSafe 的 Key，Base URL 留空，模型填 jev-latest；经 new-api 网关：API Key 填网关令牌，Base URL 填网关根地址，末尾的 /v1 会被自动去掉，所以可以和聊天角色共用同一个 Provider（http 也可以，但 Key 和玩家输入会明文传输，只应在内网使用），模型填 gemini-decision-1',
   companion: 'AI 陪玩 — 房主可以从 AI 卡池里挑一张卡加入房间，KP 点到它时由这个角色在 ReAct 循环里查看房间并提交回应；必须绑定支持 function calling 的模型；未启用时房间里不能添加 AI，已在房间里的 AI 则每次自动提交一条兜底行动（默认关闭）',
@@ -126,6 +129,7 @@ function rowToForm(r: AgentConfigRow): AgentFormState {
     responses_fast: r.responses_fast ?? false,
     responses_continuation: r.responses_continuation ?? false,
     supports_pdf_input: r.supports_pdf_input ?? false,
+    supports_image_input: isKeeperRole(r.role) && (r.supports_image_input ?? false),
     image_via_chat: r.image_via_chat,
     diffusion_mode: r.diffusion_mode,
     with_jailbreak: r.with_jailbreak,
@@ -149,6 +153,7 @@ function defaultsToForm(role: string): AgentFormState {
     responses_fast: false,
     responses_continuation: false,
     supports_pdf_input: false,
+    supports_image_input: false,
     image_via_chat: d.image_via_chat || false,
     diffusion_mode: d.diffusion_mode || false,
     with_jailbreak: d.with_jailbreak || false,

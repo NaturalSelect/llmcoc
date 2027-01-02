@@ -23,16 +23,6 @@ import (
 
 var log = logging.For("llm")
 
-// truncateForLog 截断超长文本用于日志，避免 slog 的 TextHandler 把长文本转义成
-// 单行巨长字符串刷屏（换行会被转成 \n 并整体加引号）。
-func truncateForLog(s string, maxRunes int) string {
-	runes := []rune(s)
-	if len(runes) <= maxRunes {
-		return s
-	}
-	return string(runes[:maxRunes]) + fmt.Sprintf("...(truncated, total %d runes)", len(runes))
-}
-
 // statKey 是延迟统计的聚合维度。
 type statKey struct {
 	Role   string

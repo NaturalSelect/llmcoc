@@ -1,20 +1,12 @@
-// scripter_conversation.go — 消息链复用原语：把一次 Scripter 生成/修复调用积累的
-// 完整对话历史（system/user/assistant/tool 全部消息）在同一 agentHandle、同一职责
-// 角色的连续调用之间保留下来，供 QA 修复轮次续接同一条对话而不是每轮重建，
-// 详见 repairStoryDocument 和 compileSession.fix。
+// NOTE: 故事修复重用作者对话，开团设置另起对话。
 package agent
 
-import (
-	"context"
-
-	"github.com/llmcoc/server/internal/services/llm"
-)
+import "github.com/llmcoc/server/internal/services/llm"
 
 // scripterConversation 持有一条可能跨越多次生成/修复调用的消息链。draftIdxs 记录
 // 历次"成稿"（story 文档全文）在 msgs 中的下标，供
 // supersedePriorDrafts 把除最新一版外的历史正文原地替换为占位符，避免每轮修复都把
-// 整份历史正文重新叠进上下文。logged 是 recordScripterLLMExchange 已经写入生成日志
-// 的消息前缀长度，避免同一条链被多次调用复用时把历史消息重复记入生成日志。
+// 整份历史正文重新叠进上下文。logged 是已统计的前缀长度，避免续接时重复计数。
 type scripterConversation struct {
 	msgs         []llm.ChatMessage
 	logged       int
@@ -86,13 +78,4 @@ func (c *scripterConversation) reset(msgs ...llm.ChatMessage) {
 func (c *scripterConversation) branch() *scripterConversation {
 	n := len(c.msgs)
 	return &scripterConversation{msgs: c.msgs[:n:n], logged: c.logged}
-}
-
-// record 把本轮请求（链中相对上次记录新增的消息）与响应写入生成日志，并推进 logged
-// 游标；供不经过 runToolLoop 的纯 JsonChat 调用点（如 runOneshotSubmitPhase）复用与
-// runToolLoop 一致的"只记新增消息"语义。
-func (c *scripterConversation) record(ctx context.Context, room *scripterRoom, stage string, response string) {
-	newMessages := append([]llm.ChatMessage(nil), c.msgs[c.logged:]...)
-	recordScripterLLMExchange(ctx, room, stage, newMessages, response)
-	c.logged = len(c.msgs)
 }

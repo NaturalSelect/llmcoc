@@ -109,6 +109,10 @@ func sceneBody(content string) string {
 func (f *floorRun) callRound(round int, provider llm.Provider, key string, msgs []llm.ChatMessage, tools []llm.ToolDefinition) (llm.ToolChatResult, string, error) {
 	scene := f.gctx.pendingScene
 	if scene == nil {
+		if len(f.images.pending) > 0 {
+			result, err := f.callWithStoryImages(provider, key, msgs, tools)
+			return result, "", err
+		}
 		result, err := provider.ChatWithTools(f.ctx, key, msgs, tools)
 		return result, "", err
 	}

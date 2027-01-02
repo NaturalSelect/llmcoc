@@ -6,8 +6,7 @@ import type {
   GenProgressInfo,
 } from '@/api/adminTypesContent'
 
-// NOTE: 模组生成与故事编译两条 SSE 流的纯逻辑：事件 → 日志行、流结束后的汇总提示。
-// 文案与旧 admin.js 逐字一致；这里不碰 DOM、不发请求，方便单测
+// NOTE: 模组生成与故事编译的 WebSocket 事件共用日志格式和汇总提示。
 
 export interface StreamOutcome {
   logs: string[]
@@ -25,6 +24,10 @@ export function formatLogLine(line: string, now: Date = new Date()): string {
 export function progressLine(info: unknown): string {
   if (!info || typeof info !== 'object') return String(info || '')
   const p = info as GenProgressInfo
+  if (p.stage === 'setup') {
+    const detail = p.detail || p.status
+    return detail ? '提取开局设定：' + detail : '提取开局设定'
+  }
   if (p.stage === 'exchange') {
     return '· LLM 交互 [' + (p.status || '') + '] ' + (p.detail || '')
   }
@@ -179,6 +182,6 @@ export const MAX_STORY_BYTES = 512 * 1024
 
 export function validateStoryFile(file: { name: string; size: number }): string | null {
   if (!/\.(md|markdown|txt)$/i.test(file.name)) return '仅支持 .md / .markdown / .txt 格式'
-  if (file.size > MAX_STORY_BYTES) return '文件过大（最大 500KB）'
+  if (file.size > MAX_STORY_BYTES) return '文件过大（最大 512 KiB）'
   return null
 }

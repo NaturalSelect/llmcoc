@@ -30,12 +30,13 @@ const (
 var ErrLoopDetected = errors.New("director repeated identical tool calls too many times")
 
 // guardCacheable 是可以在「状态未变」时复用上次结果的只读工具。
-// NOTE: roll_dice 和 generate_npc_name 的结果随机，永不复用。
+// NOTE: 掷骰和取名的结果随机；read_story_image 的回执不含临时附件，也不能复用。
 var guardCacheable = map[ToolCallType]bool{
 	ToolQueryClues:           true,
 	ToolQueryCharacter:       true,
 	ToolQueryRelationHistory: true,
 	ToolQueryNPCCard:         true,
+	ToolListStoryFiles:       true,
 	ToolGrepStory:            true,
 	ToolReadStory:            true,
 	ToolCheckRule:            true,
@@ -43,10 +44,12 @@ var guardCacheable = map[ToolCallType]bool{
 
 // guardSigWithResult 是签名里需要带上结果的工具：它们的结果变化代表有新信息，不算空转。
 var guardSigWithResult = map[ToolCallType]bool{
+	ToolReadStoryImage:       true,
 	ToolQueryClues:           true,
 	ToolQueryCharacter:       true,
 	ToolQueryRelationHistory: true,
 	ToolQueryNPCCard:         true,
+	ToolListStoryFiles:       true,
 	ToolGrepStory:            true,
 	ToolReadStory:            true,
 	ToolCheckRule:            true,

@@ -135,7 +135,7 @@ async function submit() {
           >
             <span class="min-w-0">
               <span class="block text-sm text-fg">{{ scenarioOptionLabel(s) }}</span>
-              <span class="mt-0.5 block text-xs text-fg-subtle">{{ difficultyLabel(s.difficulty) }}</span>
+              <span class="mt-0.5 block text-xs text-fg-subtle">{{ difficultyLabel(s.difficulty) }}{{ s.source_backed ? ' · 原文模组' : '' }}</span>
             </span>
             <Check v-if="form.scenario_id === s.id" :size="16" :stroke-width="1.75" class="shrink-0 text-accent" />
           </button>

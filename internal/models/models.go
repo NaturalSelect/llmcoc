@@ -325,9 +325,10 @@ type Scenario struct {
 	Data     JSONField[json.RawMessage] `gorm:"column:content;type:text;not null" json:"data"`
 	IsActive bool                       `gorm:"default:true" json:"is_active"`
 	// NOTE: AdminOnly 的模组只有管理员能创建/加入房间，对普通用户不出现在模组列表和房间列表里（调试模组使用）。
-	AdminOnly bool      `gorm:"not null;default:false" json:"admin_only"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	AdminOnly    bool      `gorm:"not null;default:false" json:"admin_only"`
+	SourceBacked bool      `gorm:"not null;default:false" json:"source_backed"`
+	CreatedAt    time.Time `json:"created_at"`
+	UpdatedAt    time.Time `json:"updated_at"`
 
 	// Derived fields are decoded from Data for API compatibility.
 	Description       string                     `gorm:"-" json:"description"`
@@ -907,9 +908,7 @@ const (
 	// 仅在 Painter/Painter NSFW 开启 diffusion_mode 时被调用，未启用时扩散模式的配图直接失败。
 	AgentRoleDiffusionTranslator AgentRole = "diffusion_translator"
 	AgentRoleParser              AgentRole = "parser"
-	// NOTE: AgentRoleCompiler 负责把故事阶段产出的纯文本剧本编译为结构化ScenarioContent：
-	// 在 ReAct 循环里用字段级工具逐块编辑内存草稿，最后 submit_draft 提交；
-	// 只做格式转换和技术字段补充，无权改写故事事实。
+	// NOTE: Compiler 只提取开团信息、明确的数值规则和奖励概念，不预编剧情。
 	AgentRoleCompiler AgentRole = "compiler"
 	// NOTE: AgentRoleCompanion 是 AI 陪玩：被点名时扮演 AI 卡池里的调查员，在 ReAct 循环里通过网页端等价的工具
 	// 查看房间并提交回应。必须绑定支持 function calling 的模型；未启用或未绑定时房间里不能添加 AI，
@@ -946,6 +945,7 @@ type AgentConfig struct {
 	ResponsesFast         bool `gorm:"default:false" json:"responses_fast"`
 	ResponsesContinuation bool `gorm:"default:false" json:"responses_continuation"`
 	SupportsPDFInput      bool `gorm:"default:false" json:"supports_pdf_input"`
+	SupportsImageInput    bool `gorm:"not null;default:false" json:"supports_image_input"`
 	// ImageViaChat 为 true 时画图请求改走 /chat/completions 接口而非专用图片生成接口；
 	// 部分画图模型/中转网关只能通过 Chat 接口调用，图片数据在响应的 delta.images[].image_url.url
 	// 字段中以 data URL 形式返回（仅 Painter 角色使用）。

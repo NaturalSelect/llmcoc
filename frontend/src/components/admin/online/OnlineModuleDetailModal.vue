@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { Download, ExternalLink, FileText, Hammer, RefreshCw, ShieldAlert, ShieldCheck, TriangleAlert, Upload } from '@lucide/vue'
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
-import type { OnlineModule, OnlineModuleDetail, OnlineModuleDocumentFull } from '@/api/adminTypesOnline'
+import type { OnlineCompileRequest, OnlineModule, OnlineModuleDetail, OnlineModuleDocumentFull } from '@/api/adminTypesOnline'
 import { api, getBlob, postForm } from '@/api/client'
 import { errMsg } from '@/components/admin/shared/errMsg'
 import StreamLogBox from '@/components/admin/scenarios/StreamLogBox.vue'
@@ -18,22 +18,26 @@ import { useOnlineTasksStore } from '@/stores/onlineTasks'
 import OnlineTaskProgress from './OnlineTaskProgress.vue'
 import { useNow } from './useNow'
 import {
+  ARCHIVE_EXTENSIONS,
   DOWNLOAD_FAILED_HINT,
+  OCR_NOTICE,
   PREVIEW_RUNES,
-  bytesAmbiguous,
+  canSupplement,
   clipForDisplay,
   compileBlockReason,
   defaultDocument,
   formatBytes,
   formatTime,
+  groupDocuments,
   isCompiling,
+  isImageDocument,
   moduleMetaLine,
   opinionText,
+  primaryBlockReason,
   safeUrl,
   splitByHits,
   statusLabel,
   statusTone,
-  utf8Bytes,
   validateArchiveFile,
 } from './onlineModules'
 
@@ -47,18 +51,21 @@ const tasks = useOnlineTasksStore()
 const detail = ref<OnlineModuleDetail | null>(null)
 const loading = ref(false)
 const loadError = ref('')
-const selectedId = ref<number | null>(null)
+const documentsHash = ref('')
+const primaryId = ref<number | null>(null)
+const supplementaryIds = ref<number[]>([])
+const reviewed = ref(false)
 
-// 全文缓存：编译体积判断和「查看全文」共用，换文档或重新上传后按文档 id 清理
+// NOTE: 阅读材料不应改变已选主文档或把预览过的材料自动加入模组。
+const previewId = ref<number | null>(null)
 const texts = reactive<Record<number, string>>({})
-const byteCounts = reactive<Record<number, number>>({})
 const loadingDocId = ref<number | null>(null)
 const textError = ref('')
 const showFull = ref(false)
 
 const overriding = ref(false)
 const uploading = ref(false)
-const downloadingPdf = ref(false)
+const downloading = ref(false)
 // NOTE: 从点击（含 PDF 确认）到 POST 返回期间防重复提交；后台是否正在编译由模组状态决定。
 const compileSubmitting = ref(false)
 const compileName = ref('')
@@ -76,13 +83,30 @@ const mod = computed<OnlineModule | null>(() => {
   return live && Date.parse(live.updated_at) >= Date.parse(d.updated_at) ? live : d
 })
 const docs = computed(() => detail.value?.documents ?? [])
-const selected = computed(() => docs.value.find((d) => d.id === selectedId.value) ?? null)
-const loadedBytes = computed(() => (selected.value ? byteCounts[selected.value.id] : undefined))
-const textLoading = computed(() => selected.value != null && loadingDocId.value === selected.value.id)
+const groups = computed(() => groupDocuments(docs.value))
+const preview = computed(() => docs.value.find((d) => d.id === previewId.value))
+const textLoading = computed(() => loadingDocId.value === preview.value?.id)
+const archiveChanged = computed(() => mod.value?.archive_sha256 !== documentsHash.value)
+
+// NOTE: 审阅清单和请求出自同一份选择。嵌入图随父文档一起审阅，但不单独提交 ID。
+const selection = computed(() => {
+  const main = groups.value.find(({ doc }) => doc.id === primaryId.value)
+  const ids = new Set(supplementaryIds.value)
+  const supplements = groups.value.filter(({ doc }) => ids.has(doc.id) && doc.id !== primaryId.value)
+  const selected = main ? [main, ...supplements] : supplements
+  const materials = selected.flatMap(({ doc, children }) => [doc, ...children])
+  return {
+    primary: main?.doc ?? null,
+    supplementaryIds: supplements.map(({ doc }) => doc.id),
+    materials,
+    pdfs: materials.filter((d) => d.direct_pdf),
+    hits: materials.filter((d) => d.license_hits?.length),
+    archiveHash: documentsHash.value,
+  }
+})
 const shareUrl = computed(() => safeUrl(mod.value?.share_url))
 const opinion = computed(() => opinionText(mod.value?.meta?.opinion))
 const metaLine = computed(() => moduleMetaLine(mod.value?.meta))
-const hits = computed(() => selected.value?.license_hits ?? [])
 const overridden = computed(() => mod.value?.license_override_at != null)
 // NOTE: 后台任务进行中（下载、上传后的提取、编译的 status 都是 downloading）：此时不能再上传或编译，耗时靠 now 每秒刷新（只在任务进行时才有定时器）
 const taskRunning = computed(() => mod.value?.status === 'downloading')
@@ -90,22 +114,21 @@ const compiling = computed(() => isCompiling(mod.value?.status, mod.value?.stage
 const now = useNow(taskRunning)
 // NOTE: 日志在 store 里，关掉弹窗、切换条目再回来都还在；必须经 computed 读取，compileLines 内部读了响应式版本号，新行到达时才会重算
 const logLines = computed(() => (mod.value ? tasks.compileLines(mod.value.id) : []))
-const showOverride = computed(() => mod.value?.status === 'extracted' && hits.value.length > 0 && !overridden.value)
+const showOverride = computed(() => mod.value?.status === 'extracted' && !archiveChanged.value && !overridden.value)
 
-// 字数落在「按 3 字节估算会超、按字数不会超」的区间时，必须看到全文才能确定是否超过 500KB
-const sizeUnknown = computed(() => !!selected.value && loadedBytes.value === undefined && bytesAmbiguous(selected.value))
+// NOTE: 即使先换选再换回，也不能复用之前的审阅或尚未完成的 PDF 确认。
+watch([selection, archiveChanged, taskRunning, uploading], () => { reviewed.value = false }, { flush: 'sync' })
 
 const blockReason = computed(() => {
-  // 编译期间模组的 status 是 downloading，但正文早已提取，不能显示「未提取」
   if (compiling.value) return null
-  const base = compileBlockReason(mod.value, selected.value, loadedBytes.value)
-  if (base) return base
-  if (sizeUnknown.value) return textError.value ? '无法确认正文大小：' + textError.value : '正在确认正文大小…'
-  return null
+  if (archiveChanged.value) return '文件已更换，请刷新详情后重新审阅'
+  if (mod.value?.status === 'extracted' && !documentsHash.value) return '缺少归档校验值，请重新上传'
+  const { primary, materials } = selection.value
+  return compileBlockReason(mod.value, primary, materials)
 })
 
 const display = computed(() => {
-  const d = selected.value
+  const d = preview.value
   if (!d) return { segments: [], clipped: false, isPreview: true }
   const full = showFull.value ? texts[d.id] : undefined
   const clip = clipForDisplay(full ?? d.preview ?? '')
@@ -118,29 +141,37 @@ function isCurrent(id: number): boolean {
 
 function resetState() {
   detail.value = null
-  selectedId.value = null
+  primaryId.value = null
+  supplementaryIds.value = []
+  previewId.value = null
+  documentsHash.value = ''
   loadError.value = ''
   textError.value = ''
   showFull.value = false
   loadingDocId.value = null
   compileName.value = ''
   for (const k of Object.keys(texts)) delete texts[Number(k)]
-  for (const k of Object.keys(byteCounts)) delete byteCounts[Number(k)]
 }
 
-// 重新上传会替换全部文档（id 全变），缓存里不再存在的文档要清掉
+// NOTE: WebSocket 仅更新模组状态，不带文档。必须保留详情响应里的哈希，不能拿新归档的哈希提交旧清单。
 function applyDetail(d: OnlineModuleDetail, keepSelection: boolean) {
   const documents = d.documents || []
+  const keep = keepSelection && documentsHash.value === d.module.archive_sha256
   detail.value = { module: d.module, documents }
-  const keep = keepSelection && documents.some((x) => x.id === selectedId.value)
-  if (!keep) {
-    selectedId.value = defaultDocument(documents)?.id ?? null
+  documentsHash.value = d.module.archive_sha256
+  const main = documents.find((doc) => doc.id === primaryId.value)
+  if (!keep || !main || primaryBlockReason(main)) primaryId.value = defaultDocument(documents)?.id ?? null
+  const validSupplements = new Set(documents.filter(canSupplement).map((doc) => doc.id))
+  supplementaryIds.value = keep
+    ? supplementaryIds.value.filter((id) => id !== primaryId.value && validSupplements.has(id))
+    : []
+  if (!keep || !preview.value) {
+    previewId.value = primaryId.value ?? documents[0]?.id ?? null
     showFull.value = false
     textError.value = ''
   }
   const alive = new Set(documents.map((x) => x.id))
-  for (const k of Object.keys(texts)) if (!alive.has(Number(k))) delete texts[Number(k)]
-  for (const k of Object.keys(byteCounts)) if (!alive.has(Number(k))) delete byteCounts[Number(k)]
+  for (const k of Object.keys(texts)) if (!keep || !alive.has(Number(k))) delete texts[Number(k)]
 }
 
 async function loadDetail(id: number, keepSelection: boolean): Promise<void> {
@@ -193,29 +224,17 @@ async function loadText(docId: number): Promise<void> {
   textError.value = ''
   try {
     const full = await api<OnlineModuleDocumentFull>('GET', `${BASE}/${m.id}/documents/${docId}`)
-    if (!isCurrent(m.id)) return
-    const text = full.text ?? ''
-    texts[docId] = text
-    byteCounts[docId] = utf8Bytes(text)
+    if (isCurrent(m.id) && documentsHash.value === m.archive_sha256) texts[docId] = full.text ?? ''
   } catch (e) {
-    if (isCurrent(m.id)) textError.value = errMsg(e)
+    if (isCurrent(m.id) && previewId.value === docId) textError.value = errMsg(e)
   } finally {
     if (loadingDocId.value === docId) loadingDocId.value = null
   }
 }
 
-watch(
-  selected,
-  (d) => {
-    textError.value = ''
-    if (d && bytesAmbiguous(d)) void loadText(d.id)
-  },
-  { immediate: true },
-)
-
 async function toggleFull() {
-  const d = selected.value
-  if (!d || d.direct_pdf) return
+  const d = preview.value
+  if (!d || isImageDocument(d)) return
   if (showFull.value) {
     showFull.value = false
     return
@@ -224,43 +243,52 @@ async function toggleFull() {
   await loadText(d.id)
 }
 
-async function downloadPdf() {
+async function downloadOriginal() {
   const m = mod.value
-  const d = selected.value
-  if (!m || !d?.direct_pdf || downloadingPdf.value) return
-  downloadingPdf.value = true
+  const d = preview.value
+  if (!m || !d?.has_original || downloading.value || archiveChanged.value) return
+  downloading.value = true
   try {
-    const pdf = await getBlob(`${BASE}/${m.id}/documents/${d.id}/pdf`)
-    const url = URL.createObjectURL(pdf)
+    const blob = await getBlob(`${BASE}/${m.id}/documents/${d.id}/original`)
+    const url = URL.createObjectURL(blob)
     const link = document.createElement('a')
     link.href = url
-    link.download = d.path.split(/[/\\]/).pop() || `document-${d.id}.pdf`
+    link.download = d.path.split(/[/\\]/).pop() || `document-${d.id}.${d.kind}`
     document.body.appendChild(link)
     link.click()
     link.remove()
     setTimeout(() => URL.revokeObjectURL(url), 0)
   } catch (e) {
-    ui.toast('PDF 下载失败：' + errMsg(e), 'error')
+    ui.toast('原件下载失败：' + errMsg(e), 'error')
   } finally {
-    downloadingPdf.value = false
+    downloading.value = false
   }
 }
 
-function select(id: number) {
-  if (id === selectedId.value) return
-  selectedId.value = id
+function showPreview(id: number) {
+  if (id === previewId.value) return
+  previewId.value = id
+  textError.value = ''
   showFull.value = false
+}
+
+function choosePrimary(id: number) {
+  primaryId.value = id
+  supplementaryIds.value = supplementaryIds.value.filter((other) => other !== id)
+  showPreview(id)
 }
 
 async function override() {
   const m = mod.value
-  const d = selected.value
-  if (!m || !d || overriding.value) return
+  const current = selection.value
+  const seq = loadSeq
+  if (!m || !current.hits.length || !showOverride.value || overriding.value) return
+  const hits = current.hits.map((d) => `「${d.path}」（${d.license_hits.join('、')}）`).join('、')
   const ok = await ui.confirm(
-    `「${d.path}」命中了版权声明筛查（${d.license_hits.join('、')}）。你确认已阅读原文并认为可以编译？放行会记录你的账号和时间。`,
+    `${hits}命中了版权声明筛查。你确认已阅读原文并认为可以编译？放行对整个归档生效，会记录你的账号和时间。`,
     { danger: true, confirmText: '放行' },
   )
-  if (!ok) return
+  if (!ok || seq !== loadSeq || current !== selection.value || !showOverride.value) return
   overriding.value = true
   try {
     const updated = await api<OnlineModule>('POST', `${BASE}/${m.id}/license-override`)
@@ -278,10 +306,10 @@ async function override() {
 // 进度和结果经 WebSocket 推送，所以这里不能当详情用，等任务结束再重新加载详情
 async function upload() {
   const m = mod.value
-  if (!m || uploading.value) return
+  if (!m || uploading.value || compileSubmitting.value || taskRunning.value) return
   const file = fileInput.value?.file()
   if (!file) {
-    ui.toast('请选择一个 .zip / .docx / .pdf 文件', 'error')
+    ui.toast('请选择要上传的文件', 'error')
     return
   }
   const invalid = validateArchiveFile(file)
@@ -335,8 +363,12 @@ async function reloadAfterSettle(module: OnlineModule) {
 const offChange = tasks.onChange(({ module }) => {
   const cur = detail.value?.module
   if (!props.open || !detail.value || !cur || cur.id !== module.id) return
-  if (cur.status === 'downloading' && cur.stage !== 'compile' && module.status !== 'downloading') void reloadAfterSettle({ ...module })
-  else detail.value.module = { ...module }
+  const extracted = cur.status === 'downloading' && cur.stage !== 'compile'
+  if (module.status !== 'downloading' && (extracted || module.archive_sha256 !== documentsHash.value)) {
+    void reloadAfterSettle({ ...module })
+  } else {
+    detail.value.module = { ...module }
+  }
 })
 
 onBeforeUnmount(() => {
@@ -358,26 +390,36 @@ watch(
 // 关掉弹窗不会中断编译，也不会丢日志。完成提示由 store 在看到 downloading → 非 downloading 时统一弹，这里不重复弹
 async function compile() {
   const m = mod.value
-  const d = selected.value
-  if (!m || !d || compiling.value || compileSubmitting.value || blockReason.value) return
+  const current = selection.value
+  const { primary, pdfs, archiveHash } = current
+  if (!m || !primary || !reviewed.value || taskRunning.value || uploading.value || compileSubmitting.value || blockReason.value) return
 
   compileSubmitting.value = true
   const name = compileName.value.trim()
   try {
-    if (d.direct_pdf) {
+    if (pdfs.length) {
       const seq = loadSeq
+      const paths = pdfs.map((d) => `「${d.path}」`).join('、')
+      const consent = primary.direct_pdf
+        ? `确认已审阅原始文件，并有权将整份 PDF 发送给配置的模型提供商作为主文档：${primary.path}？`
+        : '确认已审阅补充材料并有权用于主持查阅？'
       const confirmed = await ui.confirm(
-        `原始 PDF「${d.path}」未经自动版权筛查。你确认已审阅原始文件，并有权将整份 PDF 发送给配置的模型提供商进行编译吗？`,
-        { danger: true, confirmText: '确认发送并编译' },
+        `原始 PDF ${paths} 的文字筛查不能代替原件审核。补充材料不随开团信息提取请求发送。${consent}`,
+        { danger: true, confirmText: primary.direct_pdf ? '确认发送并编译' : '确认审核并编译' },
       )
-      // NOTE: 确认只对打开确认框时选中的文档有效。
-      if (!confirmed || seq !== loadSeq || selected.value?.id !== d.id || compiling.value || blockReason.value) return
+      if (!confirmed || seq !== loadSeq || current !== selection.value || !reviewed.value || blockReason.value) return
     }
-    const next = await api<OnlineModule>('POST', `${BASE}/${m.id}/compile`, {
-      document_id: d.id,
+    const request: OnlineCompileRequest = {
+      document_id: primary.id,
+      supplementary_document_ids: current.supplementaryIds,
+      reviewed_document_ids: [primary.id, ...current.supplementaryIds],
+      archive_sha256: archiveHash,
+      confirm_review: true,
       ...(name ? { name } : {}),
-      ...(d.direct_pdf ? { confirm_pdf_review: true } : {}),
-    })
+      ...(pdfs.length ? { confirm_pdf_review: true } : {}),
+    }
+    reviewed.value = false
+    const next = await api<OnlineModule>('POST', `${BASE}/${m.id}/compile`, request)
     // NOTE: 先提示「已开始」再写 store：任务很快时结束帧可能先于 202 到达，store 会在 upsertModule 里补「完成」提示，顺序才对
     ui.toast('已开始编译，进度显示在下方，也可在「任务进度」页查看')
     // NOTE: 此时 store 里已经有更新的状态，upsertModule 会拒绝套用 202 里的 downloading，
@@ -462,49 +504,88 @@ async function compile() {
       </section>
 
       <section v-if="docs.length > 0" class="space-y-3">
-        <SectionHeading :count="docs.length">{{ docs.some((d) => d.direct_pdf) ? '模组文档' : '提取出的文档' }}</SectionHeading>
-        <ul class="max-h-56 space-y-1.5 overflow-y-auto" aria-label="文档列表">
-          <li v-for="d in docs" :key="d.id">
+        <SectionHeading :count="docs.length">模组材料</SectionHeading>
+        <p class="text-sm text-fg-muted">
+          选一份有可读正文的主文档交给模型提取开团信息（文字最多 512 KiB，直传 PDF 最多 20 MiB）。补充材料默认不选，嵌入图随所属文档自动纳入。点击文件名可单独审阅。
+        </p>
+        <ul class="max-h-80 space-y-2 overflow-y-auto" aria-label="文档列表">
+          <li v-for="{ doc: d, children, primaryIssue } in groups" :key="d.id" class="space-y-2 rounded-lg bg-surface-2 p-3">
             <button
               type="button"
-              :aria-pressed="d.id === selectedId"
-              class="flex w-full flex-wrap items-center gap-2 rounded-lg border px-3 py-2 text-left transition"
-              :class="d.id === selectedId ? 'border-accent bg-surface-3' : 'border-transparent bg-surface-2 hover:bg-surface-3'"
-              @click="select(d.id)"
+              :aria-pressed="d.id === previewId"
+              class="flex w-full flex-wrap items-center gap-2 text-left text-sm hover:text-accent"
+              :class="d.id === previewId ? 'text-accent' : 'text-fg'"
+              @click="showPreview(d.id)"
             >
-              <FileText :size="16" :stroke-width="1.75" class="shrink-0 text-fg-subtle" />
-              <span class="min-w-0 flex-1 truncate text-sm text-fg">{{ d.path }}</span>
+              <FileText :size="16" :stroke-width="1.75" class="shrink-0" />
+              <span class="min-w-0 flex-1 break-all">{{ d.path }}</span>
               <StampBadge v-if="d.direct_pdf" tone="ledger">原始 PDF</StampBadge>
-              <template v-else>
-                <StampBadge>{{ d.kind }}</StampBadge>
-                <span class="text-xs tabular-nums text-fg-muted">{{ d.runes }} 字</span>
+              <StampBadge v-else>{{ d.kind }}</StampBadge>
+              <template v-if="!isImageDocument(d)">
+                <span class="text-xs tabular-nums text-fg-muted">{{ d.runes }} 字 · {{ formatBytes(d.text_bytes) }}</span>
                 <StampBadge v-if="d.candidate" tone="seal">候选正文</StampBadge>
                 <StampBadge v-if="d.ocr" tone="ledger">OCR 识别</StampBadge>
                 <StampBadge v-if="d.garbled" tone="danger">疑似乱码</StampBadge>
+                <StampBadge v-if="d.truncated" tone="danger">已截断</StampBadge>
               </template>
+              <StampBadge v-if="!d.has_original" tone="faint">无原件</StampBadge>
               <StampBadge v-if="d.license_hits?.length" tone="danger">命中版权筛查</StampBadge>
             </button>
+            <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-fg-muted">
+              <label class="flex items-center gap-1.5">
+                <input
+                  type="radio" name="document_id" :value="d.id" :checked="primaryId === d.id" :aria-label="'主文档：' + d.path"
+                  :disabled="!!primaryIssue" class="accent-accent" @change="choosePrimary(d.id)"
+                />
+                主文档
+              </label>
+              <label class="flex items-center gap-1.5">
+                <input
+                  v-model="supplementaryIds" type="checkbox" name="supplementary_document_ids" :value="d.id"
+                  :aria-label="'补充材料：' + d.path" :disabled="primaryId === d.id || !canSupplement(d)" class="accent-accent"
+                />
+                补充材料
+              </label>
+              <span v-if="primaryIssue" class="text-xs text-fg-subtle">{{ primaryIssue }}</span>
+            </div>
+            <p v-if="d.media_note" class="text-xs break-words text-warning">{{ d.media_note }}</p>
+            <ul v-if="children.length" class="ml-2 space-y-1 border-l border-line pl-3">
+              <li v-for="image in children" :key="image.id">
+                <button
+                  type="button" :aria-pressed="previewId === image.id" class="text-left text-xs break-all hover:text-accent"
+                  :class="previewId === image.id ? 'text-accent' : 'text-fg-muted'" @click="showPreview(image.id)"
+                >
+                  嵌入图<span v-if="image.page"> · 第 {{ image.page }} 页</span>：{{ image.path }}
+                  <span v-if="!image.has_original">（无原件）</span>
+                  <span v-if="image.media_note" class="text-warning">{{ image.media_note }}</span>
+                </button>
+              </li>
+            </ul>
           </li>
         </ul>
 
-        <div v-if="selected?.direct_pdf" class="flex flex-wrap items-center justify-between gap-2">
-          <p class="text-sm text-fg-muted">原始 PDF 不提供文字预览，也不做自动版权筛查。请先下载并审阅原件。</p>
-          <BaseButton variant="secondary" size="sm" :loading="downloadingPdf" @click="downloadPdf">
-            <Download v-if="!downloadingPdf" :size="16" :stroke-width="1.75" />
-            下载 PDF
+        <div v-if="preview" class="flex flex-wrap items-center justify-between gap-2 text-sm text-fg-muted">
+          <span class="break-all">审阅：{{ preview.path }}</span>
+          <BaseButton v-if="preview.has_original" variant="secondary" size="sm" :loading="downloading" :disabled="archiveChanged" @click="downloadOriginal">
+            <Download v-if="!downloading" :size="16" :stroke-width="1.75" />
+            下载原件
           </BaseButton>
+          <span v-else class="text-warning">未保存原件，无法下载。{{ preview.runes ? '仅有提取文字。' : '' }}</span>
         </div>
-        <div v-else-if="selected" class="space-y-2">
+        <p v-if="preview && isImageDocument(preview)" class="text-sm text-fg-muted">
+          图片不做自动版权筛查，请下载原件审阅。
+        </p>
+        <div v-else-if="preview" class="space-y-2">
           <div class="flex items-center justify-between gap-2">
-            <span class="text-sm text-fg-muted">{{ display.isPreview ? '预览' : '全文' }}</span>
+            <span class="text-sm text-fg-muted">{{ display.isPreview ? '预览' : '提取文字' }}</span>
             <BaseButton
-              v-if="selected.runes > PREVIEW_RUNES"
+              v-if="preview.runes > PREVIEW_RUNES"
               variant="ghost"
               size="sm"
               :loading="textLoading"
               @click="toggleFull"
             >
-              {{ showFull ? '收起全文' : '查看全文' }}
+              {{ showFull ? '收起' : preview.truncated ? '查看提取片段' : '查看全文' }}
             </BaseButton>
           </div>
           <p v-if="showFull && textError" class="text-xs text-danger" role="alert">全文加载失败：{{ textError }}</p>
@@ -518,12 +599,12 @@ async function compile() {
             </template>
             <span v-if="display.segments.length === 0" class="text-fg-subtle">（没有可预览的内容）</span>
           </div>
-          <p v-if="display.clipped" class="text-xs text-fg-subtle">全文过长，这里只显示前 20 万字；编译使用完整正文。</p>
+          <p v-if="display.clipped" class="text-xs text-fg-subtle">提取文字过长，这里只显示前 20 万字。请核对完整材料后再确认。</p>
         </div>
       </section>
 
       <section
-        v-if="selected && hits.length > 0"
+        v-if="selection.hits.length"
         class="rounded-lg border border-warning/40 bg-warning/10 p-3"
         :aria-label="'版权命中片段'"
       >
@@ -533,7 +614,9 @@ async function compile() {
         </p>
         <p class="mt-1 text-xs text-fg-muted">下面是命中的片段，请先阅读原文确认作者是否允许 AI 改编，再决定是否放行。</p>
         <ul class="mt-2 flex flex-wrap gap-2">
-          <li v-for="(h, i) in hits" :key="i" class="rounded-md bg-surface-3 px-2 py-1 text-xs break-words text-fg">{{ h }}</li>
+          <li v-for="doc in selection.hits" :key="doc.id" class="rounded-md bg-surface-3 px-2 py-1 text-xs break-all text-fg">
+            {{ doc.path }}：{{ doc.license_hits.join('、') }}
+          </li>
         </ul>
         <div class="mt-3 flex flex-wrap items-center gap-3">
           <BaseButton v-if="showOverride" variant="danger" size="sm" :loading="overriding" @click="override">
@@ -550,16 +633,18 @@ async function compile() {
       <section class="space-y-2">
         <SectionHeading>手动上传</SectionHeading>
         <p class="text-xs text-fg-subtle">
-          自动下载失败，或想换一份文件时，可以在自己的浏览器里下载压缩包后上传（.zip / .docx / .pdf，≤50MB）。上传会替换已提取的文档，并清除放行记录。
+          支持 {{ ARCHIVE_EXTENSIONS.join('、') }}，最大 50 MiB。提取成功后会替换全部暂存材料并清除放行记录，不影响已发布的模组。
+          图片不能作为主文档。如需附图，请将图片和主文档一起打包成 ZIP 上传。
         </p>
+        <p class="text-xs text-fg-muted">{{ OCR_NOTICE }}</p>
         <div class="flex flex-wrap items-center gap-2">
           <BaseFileInput
             ref="fileInput"
-            accept=".zip,.docx,.pdf"
-            aria-label="选择要上传的压缩包"
+            :accept="ARCHIVE_EXTENSIONS.join(',')"
+            aria-label="选择要上传的模组文件"
             class="flex-1"
           />
-          <BaseButton variant="secondary" :loading="uploading" :disabled="taskRunning" @click="upload">
+          <BaseButton variant="secondary" :loading="uploading" :disabled="taskRunning || compileSubmitting" @click="upload">
             <Upload v-if="!uploading" :size="16" :stroke-width="1.75" />
             {{ uploading ? '上传中…' : '上传' }}
           </BaseButton>
@@ -571,8 +656,24 @@ async function compile() {
         <FormField label="模组名称（可选）">
           <BaseInput v-model="compileName" type="text" :placeholder="'留空使用「' + mod.title + '」'" />
         </FormField>
+        <p class="text-sm text-fg-muted">
+          发布后，所选材料仅供守秘人（KP）私下查阅，不向玩家开放原件。只有本轮主持的模型支持并已启用图片输入时才能看图，否则只能参考可用文字和文件信息，看不到图像内容。
+        </p>
+        <ul v-if="selection.materials.length" aria-label="本次审阅清单" class="space-y-1 rounded-lg bg-surface-2 p-3 text-sm text-fg">
+          <li v-for="d in selection.materials" :key="d.id" class="break-all">
+            {{ d.parent_path ? '随附嵌入图' : d.id === primaryId ? '主文档' : '补充材料' }}：{{ d.path }}
+            <span v-if="!d.has_original" class="text-warning">（无原件）</span>
+            <span v-if="d.truncated" class="text-warning">（文字已截断）</span>
+            <span v-if="d.garbled" class="text-warning">（疑似乱码）</span>
+          </li>
+        </ul>
+        <p v-if="selection.materials.length" class="text-xs text-fg-subtle">自动筛查只检查提取文字，未命中不代表已获授权。原始 PDF 和图片请自行核对。</p>
+        <label v-if="selection.primary" class="flex items-start gap-2 text-sm text-fg">
+          <input v-model="reviewed" type="checkbox" name="confirm_review" :disabled="!!blockReason || taskRunning || uploading || compileSubmitting" class="mt-1 accent-accent" />
+          我已审阅上述全部材料（含嵌入图），确认有权交由配置的模型提供商处理。
+        </label>
         <div class="flex flex-wrap items-center gap-3">
-          <BaseButton :loading="compiling || compileSubmitting" :disabled="!!blockReason" @click="compile">
+          <BaseButton :loading="compiling || compileSubmitting" :disabled="!!blockReason || !reviewed" @click="compile">
             <Hammer v-if="!compiling && !compileSubmitting" :size="16" :stroke-width="1.75" />
             {{ compiling || compileSubmitting ? '编译中…' : mod.scenario_id != null ? '重新编译' : '编译' }}
           </BaseButton>

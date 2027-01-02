@@ -18,6 +18,7 @@ import (
 	"github.com/llmcoc/server/internal/models"
 	"github.com/llmcoc/server/internal/services/onlinemod"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 const (
@@ -248,13 +249,10 @@ var onlineRunner = newOnlineTaskRunner()
 
 // start 在后台协程里执行 fn。失败时把条目置为 failStatus 并写入失败原因，成功时 fn 自己已经落好状态，这里只负责推送。
 // 调用方必须已经用 claimOnlineModule 抢到了下载状态。
-func (r *onlineTaskRunner) start(id uint, failStatus string, fn func(ctx context.Context) error) error {
-	return r.startDescribed(id, failStatus, onlineFailureMessage, fn)
-}
-
-// startDescribed 与 start 相同，但失败原因由 describe 生成，编译任务的错误文案和下载不同。
-func (r *onlineTaskRunner) startDescribed(id uint, failStatus string, describe func(error) string, fn func(ctx context.Context) error) error {
-	return r.startWithFailure(id, func(err error) { finishOnlineTask(id, failStatus, describe(err)) }, fn)
+func (r *onlineTaskRunner) start(claim onlineClaim, failStatus string, fn func(ctx context.Context) error) error {
+	return r.startWithFailure(claim.module.ID, func(err error) {
+		finishOnlineTask(claim, failStatus, onlineFailureMessage(err))
+	}, fn)
 }
 
 // startWithFailure 在 fn 失败时调用 onFail 收尾；成功时 fn 自己已经落好状态，这里只负责推送。
@@ -314,45 +312,51 @@ func StopOnlineTasks(wait time.Duration) { onlineRunner.stop(wait) }
 
 // setOnlineStage 更新进行中任务的阶段并推送。条目已不在下载状态（被别的任务接管或已结束）时不动它。
 // NOTE: 这里用 Updates 而不是 UpdateColumns：刷新 updated_at 相当于任务心跳，抢占判断靠它识别僵死任务。
-func setOnlineStage(id uint, stage, note string) {
+func setOnlineStage(claim onlineClaim, stage, note string) bool {
 	if r := []rune(note); len(r) > onlineStageNoteRunes {
 		note = string(r[:onlineStageNoteRunes])
 	}
-	err := models.DB.Model(&models.OnlineModule{}).
-		Where("id = ? AND status = ?", id, models.OnlineModuleStatusDownloading).
-		Updates(map[string]any{"stage": stage, "stage_note": note}).Error
-	if err != nil {
-		onlineLog.Error("update online module stage failed", "id", id, "stage", stage, "err", err)
-		return
+	res := claim.current(models.DB).Updates(map[string]any{"stage": stage, "stage_note": note})
+	if res.Error != nil {
+		onlineLog.Error("update online module stage failed", "id", claim.module.ID, "stage", stage, "err", res.Error)
+		return false
 	}
-	publishOnlineModuleID(id)
+	if res.RowsAffected == 0 {
+		return false
+	}
+	publishOnlineModuleID(claim.module.ID)
+	return true
 }
 
 // finishOnlineTask 结束进行中的任务：写最终状态和说明，清掉阶段字段并推送。只作用于仍在下载状态的条目。
-func finishOnlineTask(id uint, status, message string) {
-	err := models.DB.Model(&models.OnlineModule{}).
-		Where("id = ? AND status = ?", id, models.OnlineModuleStatusDownloading).
-		Updates(map[string]any{
-			"status":          status,
-			"error":           message,
-			"stage":           "",
-			"stage_note":      "",
-			"task_started_at": nil,
-		}).Error
-	if err != nil {
-		onlineLog.Error("finish online module task failed", "id", id, "err", err)
+func finishOnlineTask(claim onlineClaim, status, message string) bool {
+	res := claim.current(models.DB).Updates(map[string]any{
+		"status":          status,
+		"error":           message,
+		"stage":           "",
+		"stage_note":      "",
+		"task_started_at": nil,
+	})
+	if res.Error != nil {
+		onlineLog.Error("finish online module task failed", "id", claim.module.ID, "err", res.Error)
+		return false
 	}
-	publishOnlineModuleID(id)
+	if res.RowsAffected == 0 {
+		return false
+	}
+	publishOnlineModuleID(claim.module.ID)
+	return true
 }
 
 // rollbackOnlineDownload 结束失败的下载任务，不把失败留在库里，方便直接重新下载。
 // 从未提取过正文的条目整条删除，原因只经 download_failed 帧推给在线的管理员；已有正文的条目恢复为 extracted，
 // 正文原样保留，失败原因写在 error 里（与上传提取失败的处理一致）。只作用于仍在下载状态的条目。
-func rollbackOnlineDownload(id uint, message string) {
+func rollbackOnlineDownload(claim onlineClaim, message string) {
+	id := claim.module.ID
 	var removed models.OnlineModule
 	deleted := false
 	err := models.DB.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Where("id = ? AND status = ?", id, models.OnlineModuleStatusDownloading).First(&removed).Error; err != nil {
+		if err := claim.current(tx).Clauses(clause.Locking{Strength: "UPDATE"}).First(&removed).Error; err != nil {
 			return err
 		}
 		var docs int64
@@ -360,7 +364,7 @@ func rollbackOnlineDownload(id uint, message string) {
 			return err
 		}
 		if docs > 0 {
-			return tx.Model(&models.OnlineModule{}).Where("id = ?", id).Updates(map[string]any{
+			return claim.current(tx).Updates(map[string]any{
 				"status":          models.OnlineModuleStatusExtracted,
 				"error":           message,
 				"stage":           "",
@@ -369,7 +373,7 @@ func rollbackOnlineDownload(id uint, message string) {
 			}).Error
 		}
 		deleted = true
-		return tx.Delete(&models.OnlineModule{}, id).Error
+		return claim.current(tx).Delete(&models.OnlineModule{}).Error
 	})
 	switch {
 	case errors.Is(err, gorm.ErrRecordNotFound):
@@ -387,15 +391,15 @@ func rollbackOnlineDownload(id uint, message string) {
 // 编译任务不动文档，一定恢复成 extracted；其余任务按下载失败回滚（有文档的恢复成 extracted，否则条目被移除）。
 func FailOrphanOnlineTasks() {
 	var rows []models.OnlineModule
-	if err := models.DB.Select("id, stage").Where("status = ?", models.OnlineModuleStatusDownloading).Find(&rows).Error; err != nil {
+	if err := models.DB.Select("id, stage, task_started_at, archive_sha256").Where("status = ?", models.OnlineModuleStatusDownloading).Find(&rows).Error; err != nil {
 		onlineLog.Error("list orphan online module tasks failed", "err", err)
 		return
 	}
 	for _, r := range rows {
 		if r.Stage == models.OnlineStageCompile {
-			finishOnlineTask(r.ID, models.OnlineModuleStatusExtracted, onlineCompileInterruptedMessage)
+			finishOnlineTask(onlineClaim{module: r}, models.OnlineModuleStatusExtracted, onlineCompileInterruptedMessage)
 		} else {
-			rollbackOnlineDownload(r.ID, onlineInterruptedMessage)
+			rollbackOnlineDownload(onlineClaim{module: r}, onlineInterruptedMessage)
 		}
 		onlineLog.Warn("online module task interrupted by restart", "id", r.ID, "stage", r.Stage)
 	}
@@ -404,11 +408,13 @@ func FailOrphanOnlineTasks() {
 // stageOCR 包一层 OCR：识别开始时把阶段切到 ocr 并带上文件名，结束后切回 extract。
 type stageOCR struct {
 	inner onlinemod.OCR
-	id    uint
+	claim onlineClaim
 }
 
 func (s stageOCR) ParsePDF(ctx context.Context, name string, data []byte) (string, error) {
-	setOnlineStage(s.id, models.OnlineStageOCR, name)
-	defer setOnlineStage(s.id, models.OnlineStageExtract, "")
+	if !setOnlineStage(s.claim, models.OnlineStageOCR, name) {
+		return "", errOnlineClaimLost
+	}
+	defer setOnlineStage(s.claim, models.OnlineStageExtract, "")
 	return s.inner.ParsePDF(ctx, name, data)
 }

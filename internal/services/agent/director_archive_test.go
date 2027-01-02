@@ -186,7 +186,7 @@ func TestDiaryDraftsSurviveCompactionAndManualSettlement(t *testing.T) {
 	}
 	handles[g.DirectorRole].config.ContextWindow = 1000
 	cm := LoadContext(sid, "director", nil, ContextOptions{})
-	a := configureDirector(cm, g, handles)
+	a := configureDirector(cm, g, handles, nil)
 	summarize := newSummarizer(a.handle, a.cacheKey, a.tools)
 	if cm.MaybeCompact(t.Context(), summarize) || len(nsfw.recordedKeys) != 0 {
 		t.Fatal("空历史不应提取日记")
@@ -196,7 +196,7 @@ func TestDiaryDraftsSurviveCompactionAndManualSettlement(t *testing.T) {
 		t.Fatal("第一次压缩未发生")
 	}
 	cm = LoadContext(sid, "director", nil, ContextOptions{})
-	a = configureDirector(cm, g, handles)
+	a = configureDirector(cm, g, handles, nil)
 	if len(a.drafts) != 1 || a.drafts[card.ID]["海伦"] != "私人草稿" {
 		t.Fatalf("草稿未按卡保存：%v", a.drafts)
 	}

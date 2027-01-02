@@ -136,10 +136,14 @@ func AdminCreateScenarioRevision(c *gin.Context) {
 	}
 
 	var revision models.Scenario
+	sourceConflict := errors.New("原文模组不支持结构化修订，请以新名称重新导入原件")
 	err = models.DB.WithContext(c.Request.Context()).Transaction(func(tx *gorm.DB) error {
 		var source models.Scenario
 		if err := tx.First(&source, id).Error; err != nil {
 			return err
+		}
+		if source.SourceBacked {
+			return sourceConflict
 		}
 		// NOTE: AfterFind 已按性质稳定排序；不能按原始 Data 的顺序挂规则。
 		content := source.Content.Data
@@ -167,6 +171,10 @@ func AdminCreateScenarioRevision(c *gin.Context) {
 		}
 		return copyScenarioStory(tx, source.ID, &revision)
 	})
+	if errors.Is(err, sourceConflict) {
+		c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+		return
+	}
 	if err != nil {
 		respondScenarioWriteError(c, err)
 		return
@@ -215,6 +223,17 @@ func AdminGetScenarioGenerationLog(c *gin.Context) {
 		return
 	}
 
+	if scenario.SourceBacked {
+		source, err := models.OpenScenarioSource(models.DB, scenario.ID)
+		if err == nil {
+			generationLog.StoryDocument, err = source.Text(source.Header.PrimaryPath)
+		}
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "读取模组主文档失败"})
+			return
+		}
+		c.Header("Cache-Control", "no-store")
+	}
 	c.JSON(http.StatusOK, AdminScenarioGenerationLogResponse{
 		ScenarioID:    scenario.ID,
 		ScenarioName:  generationLog.ScenarioName,

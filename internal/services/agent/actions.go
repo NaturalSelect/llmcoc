@@ -21,6 +21,9 @@ type ActionContext struct {
 	archive  *directorArchive
 	TempNPCs *[]models.SessionNPC
 
+	source *models.StorySource
+	images *storyImages
+
 	// 工具执行器写入、调度循环读取的可变状态。
 	HasEnd *bool
 	// Outbox 收集本轮产生玩家可见消息的调用(narrate/ask_players/end_game),
@@ -54,6 +57,8 @@ var noSideEffectActions = map[ToolCallType]bool{
 	ToolQueryCharacter:       true,
 	ToolQueryRelationHistory: true,
 	ToolQueryNPCCard:         true,
+	ToolListStoryFiles:       true,
+	ToolReadStoryImage:       true,
 	ToolGrepStory:            true,
 	ToolReadStory:            true,
 	ToolGenerateNPCName:      true,
@@ -110,6 +115,8 @@ var actionRegistry = map[ToolCallType]Action{
 	ToolQueryCharacter:         queryCharacterAction{},
 	ToolQueryRelationHistory:   queryRelationHistoryAction{},
 	ToolQueryNPCCard:           queryNPCCardAction{},
+	ToolListStoryFiles:         listStoryFilesAction{},
+	ToolReadStoryImage:         readStoryImageAction{},
 	ToolGrepStory:              grepStoryAction{},
 	ToolReadStory:              readStoryAction{},
 	ToolUpdateNPCCard:          updateNPCCardAction{},
@@ -140,11 +147,9 @@ var actionRegistry = map[ToolCallType]Action{
 type checkRuleAction struct{}
 
 func (checkRuleAction) Execute(call ToolCall, actx ActionContext) []ToolResult {
-	debugf("tool", "session=%d check_rule q=%s", actx.Sid, call.Question)
-	doneL := timedDebug("Lawyer", "session=%d question=%s", actx.Sid, call.Question)
+	doneL := timedDebug("Lawyer", "session=%d question_bytes=%d", actx.Sid, len(call.Question))
 	results := runLawyer(actx.Ctx, actx.Handles[models.AgentRoleLawyer], call.Question)
 	doneL()
-	debugf("tool", "session=%d check_rule result=%s", actx.Sid, formatLawyerResults(results))
 	return []ToolResult{{Action: ToolCheckRule, Result: formatLawyerResultsXML(results)}}
 }
 
@@ -171,7 +176,10 @@ func (rollDiceAction) Execute(call ToolCall, actx ActionContext) []ToolResult {
 type createNPCAction struct{}
 
 func (createNPCAction) Execute(call ToolCall, actx ActionContext) []ToolResult {
-	result := createNPC(actx.GCtx.Session.ID, call.CharCard)
+	if call.CharCard == nil {
+		return []ToolResult{{Action: ToolCreateNPC, Result: "SYSTEM REJECT: 缺少 char_card"}}
+	}
+	result := createNPC(actx.GCtx.Session.ID, call.CharCard, actx.GCtx.Session.Scenario.SourceBacked)
 	*actx.TempNPCs = nil
 	models.DB.Where("session_id = ?", actx.GCtx.Session.ID).Find(actx.TempNPCs)
 	return []ToolResult{{Action: ToolCreateNPC, Result: result}}
@@ -639,6 +647,9 @@ func (updateClockAction) Execute(call ToolCall, actx ActionContext) []ToolResult
 			cur.Visible = *call.ClockVisible
 		}
 	} else {
+		if session.Scenario.SourceBacked && (call.ClockMax < 1 || call.ClockMax > 20 || call.ClockVisible == nil) {
+			return reject("原文模组新建时钟须明确填写 max（1 至 20）和 visible。")
+		}
 		maxVal := 6
 		if call.ClockMax > 0 {
 			maxVal = clampMax(call.ClockMax)
@@ -1273,6 +1284,11 @@ func (endGameAction) Execute(call ToolCall, actx ActionContext) []ToolResult {
 		return []ToolResult{{Action: ToolEndGame, Result: reject}}
 	}
 
+	san, reject := actx.endingSAN(call)
+	if reject != "" {
+		return []ToolResult{{Action: ToolEndGame, Result: reject}}
+	}
+
 	var results []ToolResult
 	if call.EndSummary != "" {
 		results = append(results, ToolResult{Action: ToolEndGame, Result: "剧本结局:" + call.EndSummary})
@@ -1290,13 +1306,13 @@ func (endGameAction) Execute(call ToolCall, actx ActionContext) []ToolResult {
 	}
 	// NOTE: 先把结束语放进 outbox，再跑结算；结算失败不影响游戏已经结束这一事实。
 	*actx.Outbox = append(*actx.Outbox, Output{Kind: OutputKP, Text: closing, Ended: true, CallID: call.CallID})
-	debugf("tool", "session=%d end_game summary=%s win=%v", actx.Sid, call.EndSummary, win)
+	debugf("tool", "session=%d end_game win=%v", actx.Sid, win)
 
 	if actx.archive != nil {
 		actx.archive.closing = closing
 	}
 	sessionSnap := actx.GCtx.Session
-	events, err := settleSession(actx.Ctx, &sessionSnap, nil, win, call.Settlement, call.EndingName, call.EndSummary, actx.archive)
+	events, err := settleSession(actx.Ctx, &sessionSnap, nil, win, call.Settlement, san, actx.archive)
 	if err != nil {
 		debugf("tool", "session=%d RunEndSession error: %v", actx.GCtx.Session.ID, err)
 	}
@@ -1317,6 +1333,6 @@ func (a emptyAction) Execute(call ToolCall, actx ActionContext) []ToolResult {
 type reportAction struct{}
 
 func (reportAction) Execute(call ToolCall, actx ActionContext) []ToolResult {
-	debugf("tool", "session=%d report report=%q", actx.Sid, call.Report)
+	debugf("tool", "session=%d report bytes=%d", actx.Sid, len(call.Report))
 	return []ToolResult{{Action: ToolReport, Result: call.Report}}
 }

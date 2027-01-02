@@ -26,7 +26,7 @@ func initAgentTestDB(t *testing.T) {
 		t.Fatalf("get sql db: %v", err)
 	}
 	sqlDB.SetMaxOpenConns(1)
-	if err := db.AutoMigrate(&models.CharacterCard{}, &models.GameSession{}, &models.SessionPlayer{}, &models.SessionNPC{}, &models.SessionClue{}, &models.AgentTranscript{}, &models.AgentTranscriptTurn{}, &models.Message{}); err != nil {
+	if err := db.AutoMigrate(&models.ScenarioSource{}, &models.ScenarioSourceFile{}, &models.CharacterCard{}, &models.GameSession{}, &models.SessionPlayer{}, &models.SessionNPC{}, &models.SessionClue{}, &models.AgentTranscript{}, &models.AgentTranscriptTurn{}, &models.Message{}); err != nil {
 		t.Fatalf("auto-migrate: %v", err)
 	}
 	prev := models.DB
@@ -669,4 +669,3 @@ func TestApplyCharacterUpdate_LuckClamped(t *testing.T) {
 		t.Fatalf("Luck cap = %d, want 99", saved.Stats.Data.Luck)
 	}
 }
-

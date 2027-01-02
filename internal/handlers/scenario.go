@@ -105,10 +105,9 @@ func extractRecommendedSkills(clues []models.ClueData) []string {
 }
 
 func populateScenarioPreview(s *models.Scenario) {
-	if s == nil {
-		return
+	if !s.SourceBacked {
+		s.RecommendedSkills = extractRecommendedSkills(s.Content.Data.Clues)
 	}
-	s.RecommendedSkills = extractRecommendedSkills(s.Content.Data.Clues)
 }
 
 // NOTE: 房间预加载的模组可能共享切片，裁剪只改响应副本。
@@ -265,13 +264,15 @@ func ClearScenarios(c *gin.Context) {
 }
 
 type CreateScenarioReq struct {
-	Name        string                  `json:"name"`
-	Description string                  `json:"description"`
-	Author      string                  `json:"author"`
-	MinPlayers  int                     `json:"min_players"`
-	MaxPlayers  int                     `json:"max_players"`
-	Difficulty  string                  `json:"difficulty"`
-	Content     *models.ScenarioContent `json:"content"`
+	Name         string                  `json:"name"`
+	Description  string                  `json:"description"`
+	Author       string                  `json:"author"`
+	MinPlayers   int                     `json:"min_players"`
+	MaxPlayers   int                     `json:"max_players"`
+	Difficulty   string                  `json:"difficulty"`
+	Content      *models.ScenarioContent `json:"content"`
+	SourceBacked json.RawMessage         `json:"source_backed,omitempty"`
+	Files        json.RawMessage         `json:"files,omitempty"`
 }
 
 type GenerateScenarioReq struct {
@@ -290,9 +291,7 @@ type GenerateScenarioReq struct {
 // maxScenarioGenCount 是单次批量生成的数量上限；生成受全局串行锁限制，数量过大会导致单次请求长时间占用生成槽位。
 const maxScenarioGenCount = 10
 
-// CompileStoryReq 是管理员上传故事直接编译为模组的请求：管理员只提供故事全文（及可选名称），
-// 跳过 Story Architect 生成阶段，神话锚点与奖励概念由 anchor_extract 阶段从文档内容自动识别，
-// 模型只做 ETL（编译为结构化数据）。
+// NOTE: 保留上传原文，模型只提取开团信息与明确的数值规则。
 type CompileStoryReq struct {
 	StoryDocument string `json:"story_document" binding:"required"`
 	Name          string `json:"name"`
@@ -335,6 +334,9 @@ func readScenarioInput(r io.Reader) (*models.Scenario, error) {
 	var req CreateScenarioReq
 	if err := decodeScenarioJSON(r, &req, false); err != nil {
 		return nil, err
+	}
+	if len(req.SourceBacked) != 0 || len(req.Files) != 0 {
+		return nil, errors.New("手工模组不能指定 source_backed 或 files，原文模组须通过故事导入或线上模组审核发布")
 	}
 	req.Name = strings.TrimSpace(req.Name)
 	if err := validateScenarioName(req.Name); err != nil {
@@ -476,46 +478,13 @@ func runScenarioGeneration(req GenerateScenarioReq, count int, emit scenarioEmit
 			}
 		}
 
-		scenario := models.Scenario{
-			Name:        gen.Draft.Name,
-			Description: gen.Draft.Description,
-			Author:      gen.Draft.Author,
-			MinPlayers:  gen.Draft.MinPlayers,
-			MaxPlayers:  gen.Draft.MaxPlayers,
-			Difficulty:  gen.Draft.Difficulty,
-			Content:     models.JSONField[models.ScenarioContent]{Data: gen.Draft.Content},
-			IsActive:    true,
-		}
-
-		if scenario.MinPlayers == 0 {
-			scenario.MinPlayers = 1
-		}
-		if scenario.MaxPlayers == 0 {
-			scenario.MaxPlayers = 4
-		}
-		if scenario.Difficulty == "" {
-			scenario.Difficulty = "normal"
-		}
-
-		if err := models.DB.Create(&scenario).Error; err != nil {
+		scenario, err := publishSourceScenario(context.Background(), gen, storyFiles(gen.StoryDocument), nil, nil)
+		if err != nil {
 			scenarioLog.Error("save generated scenario failed", "err", err)
 			msg := "模组入库失败，请联系管理员查看服务端日志"
 			emit("error", gin.H{"index": index, "message": msg})
 			results = append(results, scenarioBatchResult{Index: index, Error: msg})
 			continue
-		}
-
-		generationLog := models.ScenarioGenerationLog{
-			ScenarioID:    scenario.ID,
-			ScenarioName:  scenario.Name,
-			LogText:       strings.TrimSpace(gen.GenerationLog),
-			StoryDocument: strings.TrimSpace(gen.StoryDocument),
-		}
-		if generationLog.LogText == "" {
-			generationLog.LogText = "本次 AI 生成未捕获到 LLM 对话记录。"
-		}
-		if err := models.DB.Create(&generationLog).Error; err != nil {
-			scenarioLog.Error("save scenario generation log failed", "scenario_id", scenario.ID, "err", err)
 		}
 
 		emit("done", gin.H{"index": index, "scenario_id": scenario.ID, "name": scenario.Name})
@@ -539,9 +508,11 @@ func runScenarioGeneration(req GenerateScenarioReq, count int, emit scenarioEmit
 // NOTE: compileStoryPipeline 是故事编译流水线的入口，测试里替换成假实现，避免真实调用 LLM。
 var compileStoryPipeline = agent.RunCompileStoryWithProgress
 
-// NOTE: compileStoryToScenario 同步跑完故事编译并入库（跳过 Story Architect，模型只做 ETL），与传输方式无关，调用方负责放进后台协程。
-// NOTE: prepare 在入库前调用，可改写即将入库的模组；after 在入库成功之后调用，两者都可为 nil。返回的错误文案可以直接给管理员看。
-func compileStoryToScenario(ctx context.Context, req agent.CompileStoryRequest, prepare func(*models.Scenario), after func(*models.Scenario), progress agent.ScripterProgressFunc) (*models.Scenario, error) {
+func storyFiles(text string) []models.ScenarioSourceFile {
+	return []models.ScenarioSourceFile{{Path: "story.md", Kind: "md", Text: text, OriginalBytes: []byte(text)}}
+}
+
+func compileSourceScenario(ctx context.Context, req agent.CompileStoryRequest, files []models.ScenarioSourceFile, prepare func(*models.Scenario), finalize func(*gorm.DB, uint) error, progress agent.ScripterProgressFunc) (*models.Scenario, error) {
 	gen, err := compileStoryPipeline(ctx, req, progress)
 	if err != nil {
 		scenarioLog.Error("compile story upload failed", "err", err)
@@ -552,58 +523,64 @@ func compileStoryToScenario(ctx context.Context, req agent.CompileStoryRequest, 
 		gen.Draft.Name = "上传故事-" + time.Now().Format("20060102150405")
 	}
 
+	return publishSourceScenario(ctx, gen, files, prepare, finalize)
+}
+
+// NOTE: 首项为审核通过的主文档，原件不取模型回传的副本。后台任务只有在本事务内仍持有发布权才能提交。
+func publishSourceScenario(ctx context.Context, gen agent.ScenarioCreationOutput, files []models.ScenarioSourceFile, prepare func(*models.Scenario), finalize func(*gorm.DB, uint) error) (*models.Scenario, error) {
+	draft := gen.Draft
 	scenario := models.Scenario{
-		Name:        gen.Draft.Name,
-		Description: gen.Draft.Description,
-		Author:      gen.Draft.Author,
-		MinPlayers:  gen.Draft.MinPlayers,
-		MaxPlayers:  gen.Draft.MaxPlayers,
-		Difficulty:  gen.Draft.Difficulty,
-		Content:     models.JSONField[models.ScenarioContent]{Data: gen.Draft.Content},
-		IsActive:    true,
-	}
-	if scenario.MinPlayers == 0 {
-		scenario.MinPlayers = 1
-	}
-	if scenario.MaxPlayers == 0 {
-		scenario.MaxPlayers = 4
-	}
-	if scenario.Difficulty == "" {
-		scenario.Difficulty = "normal"
+		Name: draft.Name, Author: draft.Author, Description: draft.Description,
+		MinPlayers: draft.MinPlayers, MaxPlayers: draft.MaxPlayers, Difficulty: draft.Difficulty,
+		Content:           models.JSONField[models.ScenarioContent]{Data: draft.Content},
+		RecommendedSkills: gen.RecommendedSkills, SourceBacked: true, IsActive: true,
 	}
 	if prepare != nil {
 		prepare(&scenario)
 	}
 
-	if err := models.DB.Create(&scenario).Error; err != nil {
-		scenarioLog.Error("save compiled scenario failed", "err", err)
+	if err := validateScenarioName(scenario.Name); err != nil {
+		return nil, err
+	}
+	err := models.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		res := tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "name"}}, DoNothing: true}).Create(&scenario)
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return errScenarioNameConflict
+		}
+		header := models.ScenarioSource{ScenarioID: scenario.ID, PrimaryPath: files[0].Path, GeneratedAnchor: gen.GeneratedAnchor}
+		header.EndingSAN.Data = gen.EndingSAN
+		header.Reward.Data = gen.Reward
+		if err := models.StoreScenarioSource(tx, header, files); err != nil {
+			return err
+		}
+		log := models.ScenarioGenerationLog{ScenarioID: scenario.ID, ScenarioName: scenario.Name, LogText: strings.TrimSpace(gen.GenerationLog)}
+		if err := tx.Create(&log).Error; err != nil {
+			return err
+		}
+		if finalize != nil {
+			return finalize(tx, scenario.ID)
+		}
+		return nil
+	})
+	if errors.Is(err, errScenarioNameConflict) {
+		return nil, err
+	}
+	if err != nil {
+		scenarioLog.Error("publish scenario failed", "err", err)
 		return nil, errors.New("模组入库失败，请联系管理员查看服务端日志")
-	}
-
-	generationLog := models.ScenarioGenerationLog{
-		ScenarioID:    scenario.ID,
-		ScenarioName:  scenario.Name,
-		LogText:       strings.TrimSpace(gen.GenerationLog),
-		StoryDocument: strings.TrimSpace(gen.StoryDocument),
-	}
-	if generationLog.LogText == "" {
-		generationLog.LogText = "本次编译未捕获到 LLM 对话记录。"
-	}
-	if err := models.DB.Create(&generationLog).Error; err != nil {
-		scenarioLog.Error("save scenario generation log failed", "scenario_id", scenario.ID, "err", err)
-	}
-	if after != nil {
-		after(&scenario)
 	}
 	return &scenario, nil
 }
 
 // NOTE: runCompileStory 是上传故事编译的 WebSocket 用的事件包装：进度、失败和完成都转成事件推出去。
-func runCompileStory(req agent.CompileStoryRequest, prepare func(*models.Scenario), after func(*models.Scenario), emit scenarioEmit) {
+func runCompileStory(req agent.CompileStoryRequest, emit scenarioEmit) {
 	progress := func(stage, status, detail string) {
 		emit("progress", gin.H{"stage": stage, "status": status, "detail": detail})
 	}
-	scenario, err := compileStoryToScenario(context.Background(), req, prepare, after, progress)
+	scenario, err := compileSourceScenario(context.Background(), req, storyFiles(req.StoryDocument), nil, nil, progress)
 	if err != nil {
 		emit("error", gin.H{"index": 1, "message": err.Error()})
 		return

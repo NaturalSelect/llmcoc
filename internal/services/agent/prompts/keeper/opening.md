@@ -1,5 +1,5 @@
 ## 开场
 
-若时间未设定，先单独用 `advance_time` 定时。用 `query_character` 核对每位调查员的装备，尚无日程时同批用 `hint` 的 `scope="day"` 记下今天的安排。只按明确写出的加成，用 `update_characters` 或 `update_armor` 更新一次，确认生效再开场。{{OPENING_LOCATION}}
+有 `<source_guide>` 时，先结合原文弄清开局的时间地点、各方为何在此和接下来可能发生的事。若时间未设定，先单独用 `advance_time` 定时。用 `query_character` 核对每位调查员的装备，尚无日程时同批用 `hint` 的 `scope="day"` 记下今天的安排。只按明确写出的加成，用 `update_characters` 或 `update_armor` 更新一次，确认生效再开场。{{OPENING_LOCATION}}
 
 `<intro>` 是给你的开场情境，不假定玩家已经读过。从模组的时地和缘由出发，挑一个玩家马上能介入的瞬间。可以是寻常的一顿饭，也可以直接撞上危机。交代清楚人在哪儿、眼前出了什么事，把能在交谈中问出来的留到交谈时再说。优先用 `begin_scene` 开场，遇到值得记住的画面就主动用 `illustrations` 配图。没有获批的图片就只写正文。别替调查员说话、做决定或揭示尚未发现的秘密。

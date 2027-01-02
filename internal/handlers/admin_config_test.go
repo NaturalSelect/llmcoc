@@ -740,6 +740,31 @@ func TestAdminUpdateAgent_ResponsesSettings(t *testing.T) {
 	assertFlags("lawyer", false, false)
 }
 
+func TestKeeperImageConsent(t *testing.T) {
+	initTestDB(t)
+	r := adminConfigRouter()
+	for _, tc := range []struct {
+		role   string
+		flag   any
+		status int
+	}{
+		{"director", true, 200}, {"director_nsfw", true, 200}, {"director", false, 200},
+		{"director", "true", 400}, {"compiler", true, 400}, {"painter", true, 400},
+	} {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, jsonReq("PUT", "/admin/config/agents/"+tc.role, map[string]any{"model_name": "test", "supports_image_input": tc.flag}))
+		if w.Code != tc.status {
+			t.Fatalf("%s 的图片输入 %v 返回 %d: %s", tc.role, tc.flag, w.Code, w.Body.String())
+		}
+		if w.Code == 200 {
+			var cfg models.AgentConfig
+			if err := models.DB.Where("role = ?", tc.role).First(&cfg).Error; err != nil || cfg.SupportsImageInput != tc.flag {
+				t.Fatalf("未保存 %s 的图片授权: %v", tc.role, err)
+			}
+		}
+	}
+}
+
 func TestAdminUpdateAgent_SupportsPDFInput(t *testing.T) {
 	initTestDB(t)
 	r := adminConfigRouter()

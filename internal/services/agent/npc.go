@@ -35,8 +35,8 @@ func npcCompactState(npc models.SessionNPC) string {
 	return "alive"
 }
 
-func createNPC(sessionID uint, card *NPCCard) string {
-	if card == nil || strings.TrimSpace(card.Name) == "" {
+func createNPC(sessionID uint, card *NPCCard, sourceBacked bool) string {
+	if strings.TrimSpace(card.Name) == "" {
 		return "创建NPC失败:char_card.name 不能为空"
 	}
 
@@ -57,6 +57,9 @@ func createNPC(sessionID uint, card *NPCCard) string {
 	var existing models.SessionNPC
 	err := models.DB.Where("session_id = ? AND name = ?", sessionID, name).First(&existing).Error
 	if err == nil {
+		if sourceBacked {
+			return "SYSTEM REJECT: 本局已有同名 NPC，请查阅原卡，不能重建或重置其状态。"
+		}
 		existing.Description = desc
 		existing.Race = race
 		existing.Occupation = ""

@@ -1,7 +1,7 @@
 // scripter_toolloop.go — 原生 tool calling 共享驱动器。
 //
 // 把 Scripter 内所有多轮工具循环（reward_agent/story architect/
-// oneshot architect repair）以及单次工具输出（qa_humanize/logic_review/compile）
+// 故事修复）以及单次工具输出（qa_humanize/story_logic_review/setup）
 // 共同的协议机制抽成一个驱动器：发起请求、把助手消息（含 ToolCalls）写入历史、
 // 未知工具名拒绝、"独占一轮"工具的混批拒绝、为每个 tool_call_id 生成对应的
 // tool 消息、连续空 tool_calls 快速失败、轮数耗尽报错。业务判定（参数解码、
@@ -15,6 +15,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
@@ -139,9 +140,7 @@ type toolLoopOptions struct {
 
 // runScripterToolLoop 驱动一次原生工具调用的多轮循环。
 //
-// room 允许为 nil：nil 时 recordScripterLLMExchange 不会经由 room.generationLog/
-// room.progressFn 记录，只落到 ctx 携带的生成日志（与迁移前 chatAndParseJSON 对
-// compile/qa_humanize/logic_review 恒传 nil room 的行为一致）。
+// NOTE: 没有房间时不推送进度，仍可向上下文里的生成日志记录调用次数。
 //
 // 本函数是 runToolLoop 的兼容包装，参数与行为保持逐字不变；按轮次变化的工具集、
 // 非二元的分组互斥策略等能力见 runToolLoop 与 toolLoopOptions。
@@ -208,7 +207,10 @@ func runToolLoop(ctx context.Context, opts toolLoopOptions) ([]llm.ChatMessage, 
 	if handle.provider == nil {
 		return msgs, fmt.Errorf("%s provider unavailable", stage)
 	}
-	sessionID := scripterSessionID(ctx, opts.room)
+	sessionID := sessionIDFromContextValue(ctx)
+	if opts.room != nil {
+		sessionID = scripterSessionID(ctx, opts.room)
+	}
 
 	loggedCount := 0 // msgs 中已经写入生成日志的前缀长度，避免每轮把完整历史重复写入（O(N²)）
 	if opts.conv != nil {
@@ -298,10 +300,11 @@ func runToolLoop(ctx context.Context, opts toolLoopOptions) ([]llm.ChatMessage, 
 		if err != nil {
 			return msgs, err
 		}
-		// NOTE: 只把本轮相对上次记录新增的消息（首轮为全部初始消息）写入生成日志，
-		// 而不是每轮重新写入 msgs 的完整历史；否则 N 轮下来日志构建总量是 O(N²)。
-		newMessages := append([]llm.ChatMessage(nil), msgs[loggedCount:]...)
-		recordScripterLLMExchange(ctx, opts.room, roundStage, newMessages, renderToolChatResultForLog(result))
+		// NOTE: 进度与日志均只统计调用，不复制消息或模型响应。
+		detail := recordScripterLLMExchange(ctx, roundStage, len(msgs)-loggedCount, len(result.ToolCalls))
+		if opts.room != nil {
+			opts.room.emitProgress("exchange", roundStage, detail)
+		}
 		alog.Debug("tool loop round", "stage", stage, "session", sessionID, "round", round, "tool_calls", len(result.ToolCalls), "content_len", len([]rune(result.Content)))
 		// NOTE: ReasoningBlocks/Reasoning 原样透传，不做裁剪：Anthropic 扩展思考要求多轮工具调用时
 		// 把上一轮的 thinking/redacted_thinking block（含签名/加密数据）原样带回去，否则会被 API
@@ -311,10 +314,7 @@ func runToolLoop(ctx context.Context, opts toolLoopOptions) ([]llm.ChatMessage, 
 		if opts.afterCall != nil {
 			msgs = opts.afterCall(result.Usage, msgs)
 		}
-		// assistant 回复已经通过 recordScripterLLMExchange 的 response 参数记录，
-		// 标记到此为止都已写入日志，下一轮的 newMessages 从这里开始算起；重新用
-		// len(msgs)取值（而不是在旧长度上做加法）天然兼容afterCall整体trim掉
-		// 前缀的情况，不需要额外计算下标偏移量。
+		// NOTE: 按裁剪后的长度推进游标，本轮响应不计入下轮新增请求消息。
 		loggedCount = len(msgs)
 
 		if len(result.ToolCalls) == 0 {
@@ -466,6 +466,26 @@ func soloNamesIn(calls []llm.ToolCall, soloNames map[string]bool) []string {
 	return names
 }
 
+// NOTE: 规则查询和陪玩等工具共用的解码约定，空参数等同空对象。
+func decodeStrict(raw string, v any) error {
+	if strings.TrimSpace(raw) == "" {
+		raw = "{}"
+	}
+	dec := json.NewDecoder(strings.NewReader(raw))
+	dec.DisallowUnknownFields()
+	return dec.Decode(v)
+}
+
+func trimmedNonEmpty(in []string) []string {
+	var out []string
+	for _, s := range in {
+		if s = strings.TrimSpace(s); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
 // jsonSchemaObject 是最简 JSON Schema 构造辅助：避免每个工具定义手写转义字符串。
 func jsonSchemaObject(schema string) []byte {
 	return []byte(schema)
@@ -479,7 +499,7 @@ const (
 	toolNameAskLawyer         = "ask_lawyer"
 	toolNameRespond           = "respond"
 	toolNameConfirmAnchor     = "confirm_anchor"
-	toolNameSubmitExtraction  = "submit_extraction"
+	toolNameSubmitSetup       = "submit_setup"
 	toolNameReportIssues      = "report_issues"
 	toolNameGenerateNPCName   = "generate_npc_name"
 	toolNameGetWritingExample = "get_writing_example"
@@ -532,9 +552,7 @@ type confirmAnchorArgs struct {
 	Anchor string `json:"anchor"`
 }
 
-// generateNPCNameTool 是 story architect / oneshot architect repair 共用的
-// generate_npc_name 工具定义：从确定性姓名池中随机抽取姓名，避免 AI 自行编造。
-// 具体的参数解析与执行逻辑见 scripter_names.go 的 dispatchGenerateNPCName。
+// NOTE: 故事作者在创作和修复时共用取名工具。
 func generateNPCNameTool() scripterTool {
 	return scripterTool{
 		solo: false,

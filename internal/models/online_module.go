@@ -68,11 +68,25 @@ type OnlineModuleDocument struct {
 	Kind           string `gorm:"size:16" json:"kind"`
 	Runes          int    `json:"runes"`
 	Candidate      bool   `json:"candidate"`
-	// NOTE: OCR 表示正文来自 OCR 服务（PDF 本地抽取为空或乱码）；Garbled 表示正文疑似乱码且没能修复，不可编译。
-	OCR         bool                `json:"ocr"`
-	Garbled     bool                `json:"garbled"`
-	Text        string              `gorm:"type:text" json:"-"`
-	PDF         []byte              `json:"-"`
-	LicenseHits JSONField[[]string] `gorm:"type:text" json:"license_hits"`
-	CreatedAt   time.Time           `json:"created_at"`
+	// NOTE: OCR 表示正文来自识别服务；乱码文档不能做主文档，作为补充材料时只保留原件和附图。
+	OCR        bool             `json:"ocr"`
+	Garbled    bool             `json:"garbled"`
+	Text       string           `gorm:"type:text" json:"-"`
+	Truncated  bool             `json:"truncated"`
+	ParentPath string           `gorm:"size:500" json:"parent_path,omitempty"`
+	Page       int              `json:"page,omitempty"`
+	PageLines  JSONField[[]int] `gorm:"type:text" json:"-"`
+	MediaNote  string           `gorm:"type:text" json:"media_note,omitempty"`
+	// NOTE: 直传原件只存 PDF 列，其他原件（包括普通 PDF）只存 OriginalBytes。
+	OriginalBytes []byte              `json:"-"`
+	PDF           []byte              `json:"-"`
+	LicenseHits   JSONField[[]string] `gorm:"type:text" json:"license_hits"`
+	CreatedAt     time.Time           `json:"created_at"`
+}
+
+func (d OnlineModuleDocument) Original() []byte {
+	if len(d.PDF) > 0 {
+		return d.PDF
+	}
+	return d.OriginalBytes
 }

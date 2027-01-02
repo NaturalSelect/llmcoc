@@ -48,7 +48,7 @@ function close() {
 }
 
 async function save() {
-  if (saving.value || !props.scenario) return
+  if (saving.value || !props.scenario || props.scenario.source_backed) return
   const payload = revisionPayload(draft.value)
   const problem = revisionIssue(payload)
   if (problem) {
@@ -76,7 +76,7 @@ async function save() {
 </script>
 
 <template>
-  <BaseModal :open="open" title="编辑场景与自动进度" max-width="max-w-2xl" @close="close">
+  <BaseModal :open="open && !scenario?.source_backed" title="编辑场景与自动进度" max-width="max-w-2xl" @close="close">
     <form id="scenario-revision" @submit.prevent="save">
       <fieldset :disabled="saving" class="min-w-0 space-y-4">
         <p class="text-sm leading-relaxed text-fg-muted">

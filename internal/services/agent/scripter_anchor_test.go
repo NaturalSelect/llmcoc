@@ -6,6 +6,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -148,5 +149,39 @@ func TestStoryArchitectLoop_NoAnchorRejectsDocument(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("缺少锚点时应提示 confirm_anchor，got %v", issues)
+	}
+}
+
+func TestScripterRecentAnchors(t *testing.T) {
+	initSiteSettingTestDB(t)
+	if err := models.DB.AutoMigrate(&models.Scenario{}, &models.ScenarioSource{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, anchor string
+		source       bool
+	}{
+		{"旧模组", "旧锚点", false},
+		{"新模组", "新锚点", true},
+		{"上传模组", "", true},
+		{"重复使用", "新锚点", true},
+	} {
+		scenario := models.Scenario{Name: tc.name, SourceBacked: tc.source}
+		scenario.Content.Data.Setting = "公开简介"
+		if !tc.source {
+			scenario.Content.Data.MythosAnchor = tc.anchor
+		}
+		if err := models.DB.Create(&scenario).Error; err != nil {
+			t.Fatal(err)
+		}
+		if tc.source {
+			source := models.ScenarioSource{ScenarioID: scenario.ID, GeneratedAnchor: tc.anchor, PrimaryPath: "story.md"}
+			if err := models.DB.Create(&source).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if got := loadRecentMythosAnchors(2); !slices.Equal(got, []string{"新锚点", "旧锚点"}) {
+		t.Error("应按时间合并新模组的私有锚点和旧模组的正文锚点，排除空值和重复项")
 	}
 }

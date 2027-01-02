@@ -34,6 +34,9 @@ func currentDayPlan(session *models.GameSession) *models.KeeperDayPlan {
 	if notes == nil || notes.DayPlan == nil || notes.DayPlan.Date != gameDate(session.GameTime) {
 		return nil
 	}
+	if session.Scenario.SourceBacked && notes.DayPlan.Date == "" {
+		return nil
+	}
 	return notes.DayPlan
 }
 
@@ -65,7 +68,11 @@ func (hintAction) Execute(call ToolCall, actx ActionContext) []ToolResult {
 		if hint == "" {
 			return reject("日程不能为空。局势变了就改写，平静的一天也可以只记日常。")
 		}
-		notes.DayPlan = &models.KeeperDayPlan{Date: gameDate(session.GameTime), Text: hint}
+		date := gameDate(session.GameTime)
+		if session.Scenario.SourceBacked && date == "" {
+			return reject("请先单独用 advance_time 设定开局时间，再记录当天的日程。")
+		}
+		notes.DayPlan = &models.KeeperDayPlan{Date: date, Text: hint}
 	case "plan":
 		notes.Plan = hint
 	case "adventure":

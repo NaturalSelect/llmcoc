@@ -54,8 +54,10 @@ func deleteUnusedScenario(tx *gorm.DB, id uint) error {
 	if err != nil {
 		return err
 	}
-	if err := tx.Where("scenario_id = ?", id).Delete(&models.ScenarioGenerationLog{}).Error; err != nil {
-		return err
+	for _, child := range []any{&models.ScenarioSourceFile{}, &models.ScenarioSource{}, &models.ScenarioGenerationLog{}} {
+		if err := tx.Where("scenario_id = ?", id).Delete(child).Error; err != nil {
+			return err
+		}
 	}
 	// NOTE: 用 UpdateColumns 不刷新 updated_at：线上模组靠它判断下载是否超时。
 	if err := tx.Model(&models.OnlineModule{}).

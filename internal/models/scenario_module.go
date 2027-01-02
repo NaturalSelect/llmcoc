@@ -11,12 +11,13 @@ import (
 
 // ScenarioPayload is the JSON value stored in Scenario.Data.
 type ScenarioPayload struct {
-	Description string          `json:"description"`
-	Author      string          `json:"author"`
-	MinPlayers  int             `json:"min_players"`
-	MaxPlayers  int             `json:"max_players"`
-	Difficulty  string          `json:"difficulty"`
-	Content     ScenarioContent `json:"content"`
+	Description       string          `json:"description"`
+	Author            string          `json:"author"`
+	MinPlayers        int             `json:"min_players"`
+	MaxPlayers        int             `json:"max_players"`
+	Difficulty        string          `json:"difficulty"`
+	Content           ScenarioContent `json:"content"`
+	RecommendedSkills []string        `json:"recommended_skills,omitempty"`
 }
 
 func normalizeScenarioDefaults(p *ScenarioPayload) {
@@ -199,6 +200,10 @@ func (s *Scenario) DecodeData() error {
 	s.MaxPlayers = payload.MaxPlayers
 	s.Difficulty = payload.Difficulty
 	s.Content = JSONField[ScenarioContent]{Data: payload.Content}
+	if s.SourceBacked {
+		s.RecommendedSkills = payload.RecommendedSkills
+		return s.EncodeData()
+	}
 	return nil
 }
 
@@ -211,6 +216,12 @@ func (s *Scenario) EncodeData() error {
 		MaxPlayers:  s.MaxPlayers,
 		Difficulty:  s.Difficulty,
 		Content:     s.Content.Data,
+	}
+	if s.SourceBacked {
+		// NOTE: 来源版只公开开团信息，不能把原文、奖励或主持规则带入任一种序列化视图。
+		payload.Content = ScenarioContent{Setting: payload.Content.Setting, GameStartTime: payload.Content.GameStartTime}
+		payload.RecommendedSkills = s.RecommendedSkills
+		s.Content.Data = payload.Content
 	}
 	normalizeScenarioDefaults(&payload)
 	buf, err := json.Marshal(payload)

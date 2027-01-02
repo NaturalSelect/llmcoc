@@ -95,7 +95,7 @@ async function generate() {
 
 <template>
   <div>
-    <p class="mb-4 text-sm text-fg-muted">按参数让 AI 写故事并编译入库，耗时数分钟；中途关闭页面不影响后台生成。</p>
+    <p class="mb-4 text-sm text-fg-muted">AI 按参数创作故事并提取开局设定，故事原文仅供守秘人（KP）查阅。生成需数分钟，中途关闭页面不影响后台生成。</p>
     <div class="mb-3 grid grid-cols-1 gap-3 md:grid-cols-2">
       <FormField label="模组名称（可选）">
         <BaseInput v-model="form.name" type="text" placeholder="留空由AI命名" />
@@ -106,7 +106,7 @@ async function generate() {
       <FormField label="时代背景" hint="年代地点，影响NPC和道具。">
         <BaseInput v-model="form.era" type="text" placeholder="例如：1920s 波士顿、现代东京" />
       </FormField>
-      <FormField label="篇幅" hint="影响场景数量和线索密度。">
+      <FormField label="篇幅" hint="影响故事的时间跨度和篇幅。">
         <BaseSelect v-model="form.target_length">
           <option value="short">短篇（剧情1-3天）</option>
           <option value="mid">中篇（剧情3-7天）</option>

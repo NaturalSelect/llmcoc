@@ -161,7 +161,7 @@ describe('buildAgentForms', () => {
   test('空列表：所有角色按默认值补齐，顺序同角色表', () => {
     const forms = buildAgentForms([])
     expect(forms.map((f) => f.role)).toStrictEqual(EXPECTED_ROLES)
-    expect(forms.every((f) => !f.responses_fast && !f.responses_continuation && !f.supports_pdf_input)).toBe(true)
+    expect(forms.every((f) => !f.responses_fast && !f.responses_continuation && !f.supports_pdf_input && !f.supports_image_input)).toBe(true)
     const director = forms[0]!
     expect(director).toStrictEqual({
       id: 'new-director',
@@ -175,6 +175,7 @@ describe('buildAgentForms', () => {
       responses_fast: false,
       responses_continuation: false,
       supports_pdf_input: false,
+      supports_image_input: false,
       image_via_chat: false,
       diffusion_mode: false,
       with_jailbreak: false,

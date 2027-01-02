@@ -45,6 +45,8 @@ func initTestDB(t *testing.T) {
 		&models.CharacterDraft{},
 		&models.Scenario{},
 		&models.ScenarioGenerationLog{},
+		&models.ScenarioSource{},
+		&models.ScenarioSourceFile{},
 		&models.GameSession{},
 		&models.StorytellerPreset{},
 		&models.SessionPlayer{},
@@ -399,7 +401,7 @@ func TestChatStream_EmptyAndOversizedContent(t *testing.T) {
 func TestChatStream_KPHoldsFloorRejectsWith409(t *testing.T) {
 	for name, sp := range map[string]*models.SpotlightState{
 		"NULL 视为 KP 持有": nil,
-		"空 Spotlight":    {},
+		"空 Spotlight":   {},
 	} {
 		t.Run(name, func(t *testing.T) {
 			initTestDB(t)

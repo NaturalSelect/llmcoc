@@ -1,7 +1,4 @@
-// NOTE: Scenario generation pipeline for sandbox-style COC situation briefs.
-// Two-stage generation: story architect writes a free-text StoryOutput
-// (scripter_story.go), then the compiler stage (scripter_compile.go)
-// converts it into the structured ScenarioDraft.
+// NOTE: 故事成稿是主持依据；生成与上传共用开团设置提取，不再转写剧情。
 package agent
 
 import (
@@ -10,7 +7,6 @@ import (
 	"fmt"
 	"math"
 	"math/rand/v2"
-	"regexp"
 	"strings"
 	"sync"
 
@@ -36,11 +32,15 @@ type ScenarioCreationRequest struct {
 }
 
 type ScenarioCreationOutput struct {
-	Draft         ScenarioDraft `json:"draft"`
-	IronyCore     *IronyCore    `json:"irony_core"`
-	Iterations    int           `json:"iterations"`
-	GenerationLog string        `json:"generation_log"`
-	StoryDocument string        `json:"story_document"` // Story Architect 提交的原始故事文档全文
+	Draft             ScenarioDraft          `json:"draft"`
+	IronyCore         *IronyCore             `json:"irony_core"`
+	Iterations        int                    `json:"iterations"`
+	GenerationLog     string                 `json:"generation_log"`
+	StoryDocument     string                 `json:"story_document"`
+	RecommendedSkills []string               `json:"recommended_skills,omitempty"`
+	EndingSAN         []models.EndingSAN     `json:"-"`
+	Reward            *models.ScenarioReward `json:"-"`
+	GeneratedAnchor   string                 `json:"-"`
 }
 
 type ScenarioDraft struct {
@@ -57,13 +57,7 @@ type ScenarioDraft struct {
 // Constants
 // ---------------------------------------------------------------------------
 
-const (
-	defaultScripterAuthor = "agent-team"
-
-	scripterPromptLogLimit = 8000
-	scripterRawLogLimit    = 20000
-	scripterRepairLogLimit = 12000
-)
+const defaultScripterAuthor = "agent-team"
 
 var scriptEra = []string{
 	"1920s", "modern",
@@ -99,8 +93,7 @@ var scripterRunMu sync.Mutex
 // Entry point
 // ---------------------------------------------------------------------------
 
-// ScripterProgressFunc 接收生成流水线的阶段进度事件（stage 为阶段标识，status 为
-// start/done/error 等状态，detail 为面向管理员的中文描述），用于 SSE 实时推送。
+// NOTE: 阶段进度可被持久化或转发，不携带原文、私有设置或模型响应。
 type ScripterProgressFunc func(stage, status, detail string)
 
 func RunScripterScenarioTeam(ctx context.Context, req ScenarioCreationRequest) (ScenarioCreationOutput, error) {
@@ -115,21 +108,20 @@ func RunScripterScenarioTeamWithProgress(ctx context.Context, req ScenarioCreati
 	if err != nil {
 		return ScenarioCreationOutput{}, err
 	}
+	ctx = room.start(ctx, progress)
+	return room.Run(ctx)
+}
+
+func (room *scripterRoom) start(ctx context.Context, progress ScripterProgressFunc) context.Context {
 	room.progressFn = progress
 	scripterCounterMu.Lock()
 	sessionID := fmt.Sprintf("%v", scriptSessionId-int64(scripterCounter))
 	scripterCounter++
 	scripterCounterMu.Unlock()
 	room.sessionID = sessionID
-	room.generationLog = newScripterGenerationLog(sessionID, room.req)
+	room.generationLog = newScripterGenerationLog(sessionID)
 	ctx = context.WithValue(ctx, "session", sessionID)
-	ctx = contextWithScripterGenerationLog(ctx, room.generationLog)
-	out, err := room.Run(ctx)
-	if err != nil {
-		return out, err
-	}
-	out.GenerationLog = room.generationLogText()
-	return out, nil
+	return contextWithScripterGenerationLog(ctx, room.generationLog)
 }
 
 // ---------------------------------------------------------------------------
@@ -140,7 +132,7 @@ type scripterRoom struct {
 	architect agentHandle
 	qa        agentHandle
 	lawyer    agentHandle
-	// NOTE: compiler 负责把故事文本忠实编译为结构化ScenarioContent；未配置时 fallback 到 architect。
+	// NOTE: 沿用原有角色配置，仅提取开团设置；未配置时回落到故事作者。
 	compiler        agentHandle
 	sessionID       string
 	req             ScenarioCreationRequest
@@ -151,20 +143,17 @@ type scripterRoom struct {
 	usedNPCNames  map[string]bool
 	generationLog *scripterGenerationLog
 	progressFn    ScripterProgressFunc
-	// NOTE: 上传故事编译（ETL）只做忠实转换，不走 QA 逻辑审查；完整 AI 生成路径保持审查。
-	skipLogicReview bool
 }
 
-// emitProgress 向订阅者（SSE）推送阶段进度；未订阅时为空操作。
 func (r *scripterRoom) emitProgress(stage, status, detail string) {
-	if r == nil || r.progressFn == nil {
+	if r.progressFn == nil {
 		return
 	}
 	r.progressFn(stage, status, detail)
 }
 
 func (r *scripterRoom) architectModelName() string {
-	if r != nil && r.architect.config != nil {
+	if r.architect.config != nil {
 		if modelName := strings.TrimSpace(r.architect.config.ModelName); modelName != "" {
 			return modelName
 		}
@@ -187,13 +176,20 @@ func sessionIDFromContextValue(ctx context.Context) string {
 }
 
 func scripterSessionID(ctx context.Context, room *scripterRoom) string {
-	if room != nil && room.sessionID != "" {
+	if room.sessionID != "" {
 		return room.sessionID
 	}
 	return sessionIDFromContextValue(ctx)
 }
 
 func newScripterRoom(req ScenarioCreationRequest) (*scripterRoom, error) {
+	req = normalizeScenarioCreationRequest(req)
+	if err := validateSetupPlayers(req.MinPlayers, req.MaxPlayers, req.Difficulty); err != nil {
+		return nil, err
+	}
+	if req.Name != "" && !validSetupText(req.Name, 200) {
+		return nil, fmt.Errorf("模组名称须为 1–200 字的单行文本")
+	}
 	architect, err := loadSingleAgent(models.AgentRoleArchitect)
 	if err != nil {
 		return nil, err
@@ -206,11 +202,10 @@ func newScripterRoom(req ScenarioCreationRequest) (*scripterRoom, error) {
 	if err != nil {
 		return nil, err
 	}
-	// NOTE: compiler 未配置或被禁用时不阻断房间创建，startCompile 会 fallback 到 architect。
 	compiler, _ := loadSingleAgent(models.AgentRoleCompiler)
 	return &scripterRoom{
 		architect: architect, qa: qa, lawyer: lawyer, compiler: compiler,
-		req: normalizeScenarioCreationRequest(req),
+		req: req,
 	}, nil
 }
 
@@ -273,57 +268,55 @@ func (r *scripterRoom) prepareContext() {
 	alog.Debug("scripter context prepared", "session", r.sessionID, "title_samples", len(r.titleSamples), "mythos_blacklist", len(r.mythosBlacklist))
 }
 
-// ---------------------------------------------------------------------------
-// Run — story-to-compile pipeline
-// ---------------------------------------------------------------------------
-
+// NOTE: 只对生成稿执行创作与审查。上传路径直接从开团设置开始。
 func (r *scripterRoom) Run(ctx context.Context) (ScenarioCreationOutput, error) {
 	if r.sessionID == "" {
 		r.sessionID = sessionIDFromContextValue(ctx)
 	}
 	sessionID := r.sessionID
 	if r.generationLog == nil {
-		r.generationLog = newScripterGenerationLog(sessionID, r.req)
+		r.generationLog = newScripterGenerationLog(sessionID)
+		ctx = contextWithScripterGenerationLog(ctx, r.generationLog)
 	}
-	ctx = contextWithScripterGenerationLog(ctx, r.generationLog)
 	r.prepareContext()
 	if ctx.Err() != nil {
 		return ScenarioCreationOutput{}, ctx.Err()
 	}
-	reqJSON, _ := json.Marshal(r.req)
-	alog.Info("scripter generation start", "session", sessionID, "req", string(reqJSON))
+	alog.Info("scripter generation start", "session", sessionID)
 
 	alog.Debug("scripter stage start", "session", sessionID, "stage", "constraints")
-	r.emitProgress("constraints", "start", "阶段 1/6：构建多样性约束…")
-	constraints := r.buildConstraints(ctx)
-	alog.Debug("scripter stage done", "session", sessionID, "stage", "constraints", "tone_tags", strings.Join(constraints.ToneTags, ","), "narrative_seed", constraints.NarrativeSeed)
-	r.emitProgress("constraints", "done", "约束就绪："+strings.Join(constraints.ToneTags, ",")+"｜起点参考："+truncateRunes(constraints.NarrativeSeed, 40))
-	logScripterArtifact("Constraints", sessionID, constraints)
+	r.emitProgress("constraints", "start", "构建多样性约束…")
+	constraints := r.buildConstraints()
+	alog.Debug("scripter stage done", "session", sessionID, "stage", "constraints")
+	r.emitProgress("constraints", "done", "多样性约束就绪")
 
 	alog.Debug("scripter stage start", "session", sessionID, "stage", "story")
-	r.emitProgress("story", "start", "阶段 2/6：Story Architect 创作故事文档（多轮工具调用，耗时较长）…")
+	r.emitProgress("story", "start", "创作故事文档（多轮工具调用，耗时较长）…")
 	story, storyConv, err := generateStoryDocument(ctx, r, constraints)
 	if err != nil {
-		alog.Error("scripter stage failed", "session", sessionID, "stage", "story", "err", err)
-		r.emitProgress("story", "error", "故事文档生成失败："+err.Error())
-		return ScenarioCreationOutput{}, fmt.Errorf("故事文档生成失败: %w", err)
+		alog.Error("scripter stage failed", "session", sessionID, "stage", "story")
+		r.emitProgress("story", "error", "故事文档生成失败")
+		if ctx.Err() != nil {
+			return ScenarioCreationOutput{}, ctx.Err()
+		}
+		return ScenarioCreationOutput{}, fmt.Errorf("故事文档生成失败，请检查故事作者的模型和工具调用配置")
 	}
-	alog.Debug("scripter stage done", "session", sessionID, "stage", "story", "doc_len", len([]rune(story.Document)), "anchor", truncateRunes(story.MythosAnchor, 80))
-	r.emitProgress("story", "done", fmt.Sprintf("故事文档完成：%d字，神话锚点：%s", len([]rune(story.Document)), truncateRunes(story.MythosAnchor, 40)))
+	alog.Debug("scripter stage done", "session", sessionID, "stage", "story", "doc_len", len([]rune(story.Document)))
+	r.emitProgress("story", "done", fmt.Sprintf("故事文档完成：%d字", len([]rune(story.Document))))
 
 	iterations := 1
 
-	// 故事文档结构校验修复：最多2轮
+	// NOTE: 只修复故事成稿，最多两轮。
 	for round := 1; round <= 2; round++ {
 		issues := validateStoryDocument(story)
 		if len(issues) == 0 {
 			break
 		}
-		alog.Warn("scripter repair issues found", "session", sessionID, "stage", "story_repair", "round", round, "count", len(issues), "issues", issues)
+		alog.Warn("scripter repair issues found", "session", sessionID, "stage", "story_repair", "round", round, "count", len(issues))
 		r.emitProgress("story_repair", "start", fmt.Sprintf("故事文档结构修复第 %d 轮：发现 %d 个问题", round, len(issues)))
 		repaired, repairErr := repairStoryDocument(ctx, r, storyConv, constraints, story, issues)
 		if repairErr != nil {
-			alog.Warn("scripter repair failed", "session", sessionID, "stage", "story_repair", "round", round, "err", repairErr)
+			alog.Warn("scripter repair failed", "session", sessionID, "stage", "story_repair", "round", round)
 			r.emitProgress("story_repair", "error", fmt.Sprintf("故事文档修复第 %d 轮失败（保留当前文档）", round))
 			break
 		}
@@ -333,21 +326,19 @@ func (r *scripterRoom) Run(ctx context.Context) (ScenarioCreationOutput, error) 
 		r.emitProgress("story_repair", "done", fmt.Sprintf("故事文档结构修复第 %d 轮完成", round))
 	}
 
-	// 人写化审查：QA 审 AI 腔与写作质感，问题清单走一轮故事文档修复；最多3轮，
-	// 单轮修复失败或3轮后仍有问题都不阻塞生成，保留当前文档进入下一阶段。
+	// NOTE: 人写化与逻辑修复各最多三轮，失败不丢弃上一版成稿。
 	alog.Debug("scripter stage start", "session", sessionID, "stage", "qa_humanize")
-	r.emitProgress("qa_humanize", "start", "阶段 3/6：QA 人写化审查…")
+	r.emitProgress("qa_humanize", "start", "人写化审查…")
 	for round := 1; round <= 3; round++ {
 		qaIssues := runStoryQAReview(ctx, r, story.Document)
 		if len(qaIssues) == 0 {
 			break
 		}
-		alog.Warn("scripter repair issues found", "session", sessionID, "stage", "qa_humanize", "round", round, "count", len(qaIssues), "issues", qaIssues)
+		alog.Warn("scripter repair issues found", "session", sessionID, "stage", "qa_humanize", "round", round, "count", len(qaIssues))
 		r.emitProgress("qa_humanize", "start", fmt.Sprintf("人写化审查第 %d 轮：发现 %d 个问题，执行修复", round, len(qaIssues)))
-		logScripterArtifact("QA Humanize Issues", sessionID, qaIssues)
 		repaired, repairErr := repairStoryDocument(ctx, r, storyConv, constraints, story, qaIssues)
 		if repairErr != nil {
-			alog.Warn("scripter repair failed", "session", sessionID, "stage", "qa_humanize", "round", round, "err", repairErr)
+			alog.Warn("scripter repair failed", "session", sessionID, "stage", "qa_humanize", "round", round)
 			r.emitProgress("qa_humanize", "error", fmt.Sprintf("人写化修复第 %d 轮失败（保留当前文档）", round))
 			break
 		}
@@ -357,11 +348,9 @@ func (r *scripterRoom) Run(ctx context.Context) (ScenarioCreationOutput, error) 
 		r.emitProgress("qa_humanize", "done", fmt.Sprintf("人写化修复第 %d 轮完成", round))
 	}
 	alog.Debug("scripter stage done", "session", sessionID, "stage", "qa_humanize")
-	r.emitProgress("qa_humanize", "done", "人写化审查通过")
+	r.emitProgress("qa_humanize", "done", "人写化审查完成")
 
-	// 故事逻辑审查：QA 审故事本身能否成立（动机/能力机会/时间线/误导公平性/反派计划/结局因果/
-	// 内部一致性/可解性），与人写化审查（只审文字质感）、编译后逻辑审查（只审编译忠实度与线索
-	// 可达性，且信任故事文档为真相源）都不重复；问题清单走一轮故事文档修复；最多3轮
+	// NOTE: 人写化审查只审文字，另由 QA 独立检查故事本身能否成立。
 	alog.Debug("scripter stage start", "session", sessionID, "stage", "story_logic_review")
 	r.emitProgress("story_logic_review", "start", "QA 故事逻辑审查…")
 	for round := 1; round <= 3; round++ {
@@ -369,12 +358,11 @@ func (r *scripterRoom) Run(ctx context.Context) (ScenarioCreationOutput, error) 
 		if len(logicIssues) == 0 {
 			break
 		}
-		alog.Warn("scripter repair issues found", "session", sessionID, "stage", "story_logic_review", "round", round, "count", len(logicIssues), "issues", logicIssues)
+		alog.Warn("scripter repair issues found", "session", sessionID, "stage", "story_logic_review", "round", round, "count", len(logicIssues))
 		r.emitProgress("story_logic_review", "start", fmt.Sprintf("故事逻辑审查第 %d 轮：发现 %d 个问题，执行修复", round, len(logicIssues)))
-		logScripterArtifact("Story Logic Review Issues", sessionID, logicIssues)
 		repaired, repairErr := repairStoryDocument(ctx, r, storyConv, constraints, story, logicIssues)
 		if repairErr != nil {
-			alog.Warn("scripter repair failed", "session", sessionID, "stage", "story_logic_review", "round", round, "err", repairErr)
+			alog.Warn("scripter repair failed", "session", sessionID, "stage", "story_logic_review", "round", round)
 			r.emitProgress("story_logic_review", "error", fmt.Sprintf("故事逻辑修复第 %d 轮失败（保留当前文档）", round))
 			break
 		}
@@ -384,127 +372,15 @@ func (r *scripterRoom) Run(ctx context.Context) (ScenarioCreationOutput, error) 
 		r.emitProgress("story_logic_review", "done", fmt.Sprintf("故事逻辑修复第 %d 轮完成", round))
 	}
 	alog.Debug("scripter stage done", "session", sessionID, "stage", "story_logic_review")
-	r.emitProgress("story_logic_review", "done", "故事逻辑审查通过")
+	r.emitProgress("story_logic_review", "done", "故事逻辑审查完成")
 
-	draft, compileIters, err := r.compileAndFinalize(ctx, story, constraints)
+	out, err := r.setupScenario(ctx, story)
 	if err != nil {
 		return ScenarioCreationOutput{}, err
 	}
-	iterations += compileIters
-	logScripterArtifact("Final ScenarioDraft", sessionID, draft)
-
-	return ScenarioCreationOutput{Draft: draft, IronyCore: &IronyCore{}, Iterations: iterations, GenerationLog: r.generationLogText(), StoryDocument: story.Document}, nil
-}
-
-// compileAndFinalize 从已有故事文档出发执行 compile→logic_review→reward_agent→normalize，
-// 供完整 AI 生成流水线（Run）和管理员上传故事直接编译（RunCompileStoryWithProgress）两条路径共用；
-// 上传路径把 skipLogicReview 置位，跳过 logic_review。
-// 返回编译产出的草稿与本阶段内的修复轮次数；error 非空时上层应直接返回失败。
-func (r *scripterRoom) compileAndFinalize(ctx context.Context, story StoryOutput, constraints ScripterConstraints) (ScenarioDraft, int, error) {
-	sessionID := r.sessionID
-	iterations := 0
-
-	alog.Debug("scripter stage start", "session", sessionID, "stage", "compile")
-	r.emitProgress("compile", "start", "Compiler 编译结构化数据…")
-	session, err := startCompile(ctx, r, story, constraints)
-	if err != nil {
-		alog.Error("scripter stage failed", "session", sessionID, "stage", "compile", "err", err)
-		r.emitProgress("compile", "error", "编译失败："+err.Error())
-		return ScenarioDraft{}, iterations, fmt.Errorf("编译失败: %w", err)
-	}
-	iterations += session.rejects
-	draft, rewardConcept := session.result()
-	alog.Debug("scripter stage done", "session", sessionID, "stage", "compile", "name", draft.Name, "scenes", len(draft.Content.Scenes), "npcs", len(draft.Content.NPCs), "clues", len(draft.Content.Clues))
-	r.emitProgress("compile", "done", fmt.Sprintf("编译完成：《%s》，场景 %d 个、NPC %d 个、线索 %d 条",
-		draft.Name, len(draft.Content.Scenes), len(draft.Content.NPCs), len(draft.Content.Clues)))
-
-	applyGuardrails(&draft, r.req, r.architectModelName(), sessionID)
-
-	// 逻辑审查：QA agent 以故事文档为真相源审因果可达性与编译忠实度，问题清单追加回编译的同一条对话，
-	// 由同一个 compiler 用同一套工具改草稿并重新提交；失败时草稿保持原样，不阻塞生成
-	if !r.skipLogicReview {
-		alog.Debug("scripter stage start", "session", sessionID, "stage", "logic_review")
-		r.emitProgress("logic_review", "start", "逻辑一致性审查…")
-		if logicIssues := runLogicReview(ctx, r, &draft, story.Document); len(logicIssues) > 0 {
-			alog.Warn("scripter repair issues found", "session", sessionID, "stage", "logic_review", "count", len(logicIssues), "issues", logicIssues)
-			r.emitProgress("logic_review", "start", fmt.Sprintf("逻辑审查发现 %d 个问题，执行修复", len(logicIssues)))
-			logScripterArtifact("Logic Review Issues", sessionID, logicIssues)
-			if repairErr := session.fix(ctx, logicIssues); repairErr != nil {
-				alog.Warn("scripter repair failed", "session", sessionID, "stage", "logic_review", "err", repairErr)
-				r.emitProgress("logic_review", "error", "逻辑修复失败（保留当前草稿）")
-			} else {
-				draft, rewardConcept = session.result()
-				applyGuardrails(&draft, r.req, r.architectModelName(), sessionID)
-				iterations++
-				alog.Debug("scripter repair done", "session", sessionID, "stage", "logic_review", "name", draft.Name, "scenes", len(draft.Content.Scenes), "npcs", len(draft.Content.NPCs), "clues", len(draft.Content.Clues))
-				r.emitProgress("logic_review", "done", "逻辑修复完成")
-			}
-		} else {
-			alog.Debug("scripter stage done", "session", sessionID, "stage", "logic_review", "issues", 0)
-			r.emitProgress("logic_review", "done", "逻辑审查通过")
-		}
-	}
-
-	// Reward agent (isolated context, optional)：reward_concept 由 compiler 在编译阶段
-	// 通读故事文档全文提炼（见 compileSession），不再依赖 story 阶段的提交字段。
-	// compiler 提示词与机制层校验已经基本保证 reward_concept 非空；下面的锚点兜底只覆盖
-	// 极端情况下 compiler 两次提交仍为空的场景，避免奖励阶段被静默跳过。
-	concept := strings.TrimSpace(rewardConcept)
-	if concept == "" && strings.TrimSpace(draft.Content.MythosAnchor) != "" {
-		concept = fallbackRewardConcept(draft.Content.MythosAnchor)
-		alog.Warn("scripter reward concept fallback", "session", sessionID, "concept", concept)
-	}
-	if concept != "" {
-		alog.Debug("scripter stage start", "session", sessionID, "stage", "reward_agent", "concept", truncateRunes(concept, 200), "anchor", truncateRunes(draft.Content.MythosAnchor, 200))
-		r.emitProgress("reward_agent", "start", "奖励物品设计…")
-		rwd, rewardErr := runRewardAgent(ctx, r, concept, draft.Content.MythosAnchor)
-		if rewardErr != nil {
-			alog.Warn("scripter stage failed", "session", sessionID, "stage", "reward_agent", "err", rewardErr)
-			r.emitProgress("reward_agent", "error", "奖励设计失败（跳过，不影响模组）")
-		} else if rwd != nil {
-			draft.Content.Reward = rwd
-			alog.Debug("scripter stage done", "session", sessionID, "stage", "reward_agent", "name", rwd.Name, "type", rwd.Type)
-			r.emitProgress("reward_agent", "done", fmt.Sprintf("奖励设计完成：%s", rwd.Name))
-		}
-	}
-
-	// Title agent（隔离上下文，可选）：标题在 compile 阶段只是照抄故事文档，质量不受控。
-	// 放在此处是因为 draft 内容已定稿——标题基于最终内容拟定，且后续不再有任何 LLM 环节
-	// 会改写它（repair 的 schema 对 name 无"保持原值"约束，放在修复循环之前会被冲掉）。
-	// req.Name 非空时整段跳过：下面的 applyGuardrails 会强制覆盖，调用纯属浪费。
-	if strings.TrimSpace(r.req.Name) == "" {
-		alog.Debug("scripter stage start", "session", sessionID, "stage", "title", "current", draft.Name)
-		r.emitProgress("title", "start", "拟定模组标题…")
-		title, titleErr := runTitleAgent(ctx, r, &draft)
-		if titleErr != nil {
-			alog.Warn("scripter stage failed", "session", sessionID, "stage", "title", "err", titleErr, "kept", draft.Name)
-			r.emitProgress("title", "error", "标题拟定失败（保留编译标题）")
-		} else {
-			alog.Debug("scripter stage done", "session", sessionID, "stage", "title", "from", draft.Name, "to", title)
-			draft.Name = title
-			r.emitProgress("title", "done", fmt.Sprintf("标题拟定完成：《%s》", title))
-		}
-	}
-
-	beforeIssues := validateDraftCompatibility(draft)
-	alog.Debug("scripter stage start", "session", sessionID, "stage", "normalize", "pre_issues", len(beforeIssues))
-	r.emitProgress("normalize", "start", "规范化与收尾…")
-	normalizeOneshotDraft(&draft, r.req, r.architectModelName(), constraints, r.usedNPCNames, sessionID)
-	applyGuardrails(&draft, r.req, r.architectModelName(), sessionID)
-	// NOTE: 提交重试耗尽会放行有问题的草稿，不能让残缺的规则锁死场景。
-	if err := draft.Content.ValidateProgression(); err != nil {
-		draft.Content.ClearProgression()
-		alog.Warn("scripter invalid progression cleared", "session", sessionID, "err", err)
-		r.emitProgress("normalize", "warning", "警告：模组进度规则校验失败，已清除全部进度规则，保留文字模组。原因："+err.Error())
-	}
-	alog.Debug("scripter stage done", "session", sessionID, "stage", "normalize", "name", draft.Name, "players", fmt.Sprintf("%d-%d", draft.MinPlayers, draft.MaxPlayers), "start_time", draft.Content.GameStartTime, "scenes", len(draft.Content.Scenes), "npcs", len(draft.Content.NPCs), "clues", len(draft.Content.Clues), "endings", len(draft.Content.Endings))
-	r.emitProgress("normalize", "done", fmt.Sprintf("规范化完成：《%s》，准备入库", draft.Name))
-
-	if issues := validateDraftCompatibility(draft); len(issues) > 0 {
-		alog.Warn("scripter draft issues after normalization", "session", sessionID, "issues", issues)
-	}
-
-	return draft, iterations, nil
+	out.Iterations += iterations
+	out.GeneratedAnchor = story.MythosAnchor
+	return out, nil
 }
 
 // ---------------------------------------------------------------------------
@@ -521,19 +397,16 @@ type ScripterConstraints struct {
 	NarrativeSeed string   `json:"narrative_seed"`
 }
 
-func (r *scripterRoom) buildConstraints(ctx context.Context) ScripterConstraints {
-	sessionID := scripterSessionID(ctx, r)
+func (r *scripterRoom) buildConstraints() ScripterConstraints {
 
 	// NOTE: tone_tags 组合改为纯随机挑选，不再让 AI 从围池内判断"最契合"——时代/主题等输入
 	// 在多次生成间几乎不变，这类判断任务会收敛到少数刻板组合，反而削弱多样性；契合题材交给
 	// 下游 Story Architect 在拿到约束后体现。
 	toneTags := toneTagsForDiversity(r.req)
-	alog.Debug("scripter diversity tone_tags", "session", sessionID, "tone_tags", strings.Join(toneTags, ","))
 
 	// NOTE: narrative_seed 与 tone_tags 同理需要真随机——同一批 era/theme/difficulty 输入下
 	// 多次生成也要能抽到不同的构思切入角度，避免每次都从最容易想到的套路起步。
 	narrativeSeed := randomNarrativeSeed()
-	alog.Debug("scripter diversity narrative_seed", "session", sessionID, "narrative_seed", narrativeSeed)
 
 	return ScripterConstraints{
 		Era:           r.req.Era,
@@ -622,184 +495,6 @@ var scenarioNarrativeSeeds = []string{
 // randomNarrativeSeed 从 scenarioNarrativeSeeds 中随机抽取一条，每次生成独立随机。
 func randomNarrativeSeed() string {
 	return scenarioNarrativeSeeds[rand.IntN(len(scenarioNarrativeSeeds))]
-}
-
-// ---------------------------------------------------------------------------
-// Structural validation
-// ---------------------------------------------------------------------------
-
-// settingDateRe 匹配 setting 中嵌入的具体年月日，如"1923年10月15日"或"1923年10月15号"。
-var settingDateRe = regexp.MustCompile(`\d{3,4}年\d{1,2}月\d{1,2}[日号]`)
-
-// settingHasDate 检查 setting 文本是否包含具体的年月日。
-func settingHasDate(s string) bool {
-	return settingDateRe.MatchString(s)
-}
-
-// introHasDate 检查 intro 是否已把具体年月日自然写进叙事文本，避免开场语焉不详。
-func introHasDate(s string) bool {
-	return settingDateRe.MatchString(s)
-}
-
-// eventQuoteRe 匹配用引号包裹的片段（可能是转录的人物原话），覆盖中文全角引号、
-// ASCII直引号与中文书名号式的单/双直角引号四种常见写法。
-var eventQuoteRe = regexp.MustCompile(`“[^”]{2,}”|"[^"]{2,}"|「[^」]{2,}」|『[^』]{2,}』`)
-
-// eventDialogueVerbRe 匹配常见的对话转述动词。
-var eventDialogueVerbRe = regexp.MustCompile(`说|问|答|吐露|坦白|承认|告诉|喊|嘟囔|辩解`)
-
-// eventLooksLikeDialogueQuote 判定时间线事件描述是否疑似把对话引语误写成了中性事实记录：
-// 引号片段与对话动词须同时命中才报告，避免误伤书名号引用或专有名词。
-func eventLooksLikeDialogueQuote(event string) bool {
-	return eventQuoteRe.MatchString(event) && eventDialogueVerbRe.MatchString(event)
-}
-
-func validateDraftCompatibility(draft ScenarioDraft) []string {
-	var issues []string
-	if strings.TrimSpace(draft.Name) == "" {
-		issues = append(issues, "ScenarioDraft.name 为空")
-	}
-	if strings.TrimSpace(draft.Difficulty) == "" {
-		issues = append(issues, "ScenarioDraft.difficulty 为空")
-	}
-	content := draft.Content
-	if content.KeeperAppendix == nil || strings.TrimSpace(content.KeeperAppendix.CoreTruth) == "" {
-		issues = append(issues, "content.keeper_appendix.core_truth 为空")
-	} else if length := len([]rune(strings.TrimSpace(content.KeeperAppendix.CoreTruth))); length < 60 {
-		issues = append(issues, fmt.Sprintf("content.keeper_appendix.core_truth 过短（当前%d字），须完整写出核心真相与mythos_anchor必要性，不得压缩为一句话", length))
-	}
-	if strings.TrimSpace(content.Setting) == "" {
-		issues = append(issues, "content.setting 为空")
-	} else if !settingHasDate(content.Setting) {
-		issues = append(issues, "content.setting 缺少具体年月日（如\"1923年10月15日\"）；setting须嵌入与时代、地点及剧情氛围一致的开局日期")
-	}
-	if strings.TrimSpace(content.Intro) == "" {
-		issues = append(issues, "content.intro 为空")
-	} else if !introHasDate(content.Intro) {
-		issues = append(issues, "content.intro 缺少具体年月日；须把调查员此刻所在的具体场所、具体年月日+时刻、要达成的那件事自然写进叙事句子（不得用【】或地点/时间/目标式标签另起一行罗列）")
-	} else if length := len([]rune(strings.TrimSpace(content.Intro))); length < 40 {
-		issues = append(issues, fmt.Sprintf("content.intro 过短（当前%d字），须写出至少两处能让人看见/听见/感受到的具体场景细节，不能只有一句抽象事实交代", length))
-	}
-	if _, err := models.ParseGameTime(content.GameStartTime); err != nil {
-		issues = append(issues, "content.game_start_time 必须是 YYYY-MM-DDTHH:MM 格式的本地时间(不带时区)")
-	}
-	if strings.TrimSpace(content.MapDescription) == "" {
-		issues = append(issues, "content.map_description 为空")
-	}
-	if trimmed := strings.TrimSpace(content.PlaythroughOutline); trimmed == "" {
-		issues = append(issues, "content.playthrough_outline 为空，须给出串联场景/NPC/线索的游玩流程大纲，覆盖场景衔接与分支")
-	} else if length := len([]rune(trimmed)); length < 100 {
-		issues = append(issues, fmt.Sprintf("content.playthrough_outline 过短（当前%d字），须覆盖场景衔接与分支", length))
-	}
-	if len(content.Scenes) == 0 {
-		issues = append(issues, "content.scenes 为空")
-	}
-	for i, scene := range content.Scenes {
-		if strings.TrimSpace(scene.ID) == "" || strings.TrimSpace(scene.Name) == "" || strings.TrimSpace(scene.Description) == "" {
-			issues = append(issues, fmt.Sprintf("content.scenes[%d] 缺少id/name/description", i))
-		}
-	}
-	if len(content.NPCs) == 0 {
-		issues = append(issues, "content.npcs 为空")
-	}
-	for i, npc := range content.NPCs {
-		if strings.TrimSpace(npc.Name) == "" || strings.TrimSpace(npc.Description) == "" || strings.TrimSpace(npc.Attitude) == "" {
-			issues = append(issues, fmt.Sprintf("content.npcs[%d] 缺少name/description/attitude", i))
-		}
-	}
-	if len(content.Clues) == 0 {
-		issues = append(issues, "content.clues 为空")
-	}
-	validNature := map[string]bool{"真实": true, "隐藏": true, "误导": true}
-	for i, clue := range content.Clues {
-		if strings.TrimSpace(clue.Summary) == "" {
-			issues = append(issues, fmt.Sprintf("content.clues[%d] 缺少 summary", i))
-		}
-		if !validNature[strings.TrimSpace(clue.Nature)] {
-			issues = append(issues, fmt.Sprintf("content.clues[%d] 的 nature 必须是 真实/隐藏/误导 之一", i))
-		}
-	}
-	if len(content.Endings) == 0 {
-		issues = append(issues, "content.endings 为空，至少需要一个命名结局")
-	}
-	for i, ending := range content.Endings {
-		if strings.TrimSpace(ending.Name) == "" || strings.TrimSpace(ending.Trigger) == "" {
-			issues = append(issues, fmt.Sprintf("content.endings[%d] 缺少 name 或 trigger", i))
-		}
-	}
-	for i, event := range content.Timeline {
-		if eventLooksLikeDialogueQuote(event.Event) {
-			issues = append(issues, fmt.Sprintf("content.timeline[%d].event 疑似把对话引语误写成了记录（%q），须改写为中性事实记录句（谁在何时做了什么），不引用人物原话", i, truncateRunes(event.Event, 60)))
-		}
-	}
-	if strings.TrimSpace(content.MythosAnchor) == "" {
-		issues = append(issues, "content.mythos_anchor 为空；神话锚点必须明确写出，作为宇宙法则的具体载体")
-	}
-	if strings.TrimSpace(content.MythosCore) == "" {
-		issues = append(issues, "content.mythos_core 为空；须用 set_keeper_notes 写出神话本质的核心揭示，即这个故事里神话真相本身是什么")
-	}
-	realClueCount := 0
-	for _, clue := range content.Clues {
-		if strings.TrimSpace(clue.Nature) == "真实" {
-			realClueCount++
-		}
-	}
-	if realClueCount < 2 {
-		issues = append(issues, fmt.Sprintf("content.clues 中[真实]线索仅%d条，至少需要2条互相独立、可组合推导的[真实]线索", realClueCount))
-	}
-	if len(content.NPCs) > 0 && !anyNPCHasSecretDescription(content.NPCs) {
-		issues = append(issues, "content.npcs 中没有任何一位NPC的description写明「秘密」或「保留」信息，NPC需要有不主动交代的知情边界")
-	}
-	return issues
-}
-
-func anyNPCHasSecretDescription(npcs []models.NPCData) bool {
-	for _, npc := range npcs {
-		if strings.Contains(npc.Description, "秘密") || strings.Contains(npc.Description, "保留") {
-			return true
-		}
-	}
-	return false
-}
-
-func applyGuardrails(draft *ScenarioDraft, req ScenarioCreationRequest, author string, sessionIDs ...string) {
-	if draft == nil {
-		return
-	}
-	sessionID := ""
-	if len(sessionIDs) > 0 {
-		sessionID = sessionIDs[0]
-	}
-	applyGuardrailsBase(draft, req, author, sessionID)
-}
-
-func applyGuardrailsBase(draft *ScenarioDraft, req ScenarioCreationRequest, author string, sessionID string) {
-	author = strings.TrimSpace(author)
-	if author == "" {
-		author = defaultScripterAuthor
-	}
-	if strings.TrimSpace(req.Name) != "" && draft.Name != strings.TrimSpace(req.Name) {
-		alog.Debug("scripter guardrail override", "session", sessionID, "field", "name", "from", draft.Name, "to", strings.TrimSpace(req.Name))
-		draft.Name = strings.TrimSpace(req.Name)
-	}
-	if req.MinPlayers > 0 && draft.MinPlayers != req.MinPlayers {
-		alog.Debug("scripter guardrail override", "session", sessionID, "field", "min_players", "from", draft.MinPlayers, "to", req.MinPlayers)
-		draft.MinPlayers = req.MinPlayers
-	}
-	if req.MaxPlayers > 0 && draft.MaxPlayers != req.MaxPlayers {
-		alog.Debug("scripter guardrail override", "session", sessionID, "field", "max_players", "from", draft.MaxPlayers, "to", req.MaxPlayers)
-		draft.MaxPlayers = req.MaxPlayers
-	}
-	if draft.MaxPlayers > 0 && draft.MinPlayers > 0 && draft.MaxPlayers < draft.MinPlayers {
-		draft.MaxPlayers = draft.MinPlayers
-	}
-	if strings.TrimSpace(req.Difficulty) != "" && draft.Difficulty != strings.TrimSpace(req.Difficulty) {
-		alog.Debug("scripter guardrail override", "session", sessionID, "field", "difficulty", "from", draft.Difficulty, "to", strings.TrimSpace(req.Difficulty))
-		draft.Difficulty = strings.TrimSpace(req.Difficulty)
-	}
-	if draft.Author != author {
-		draft.Author = author
-	}
 }
 
 // ---------------------------------------------------------------------------
@@ -910,7 +605,6 @@ func RepairJSON(ctx context.Context, rawJSON string, parseErr error, schemaExamp
 			fixed = true
 		}
 		if fixed && json.Valid([]byte(trimmed)) {
-			debugf("repair", "session=%s fixed: %v", sessionIDFromContextValue(ctx), trimmed)
 			return trimmed, nil
 		}
 	}
@@ -946,19 +640,15 @@ func repairJSONWith(ctx context.Context, parser agentHandle, rawJSON string, par
 				"注意: 仅输出修正后的 JSON,不要有任何其他文字。",
 			currentErr.Error(), raw, schemaExample)
 		msgs = append(msgs, llm.ChatMessage{Role: "user", Content: fixPrompt})
-		// NOTE: 只把相对上次记录新增的消息写入生成日志，而不是每次尝试都重新写入
-		// msgs 的完整历史；否则 maxAttempts=200 次下来日志构建总量是 O(N²)。
-		newMessages := append([]llm.ChatMessage(nil), msgs[loggedCount:]...)
 		fixed, chatErr := parser.provider.Chat(ctx, parser.cacheKey(sessionIDFromContextValue(ctx)), msgs)
 		if chatErr != nil {
 			return "", fmt.Errorf("parser 调用失败: %w", chatErr)
 		}
-		recordScripterLLMExchange(ctx, nil, fmt.Sprintf("parser_repair_attempt_%d", attempt), newMessages, fixed)
+		recordScripterLLMExchange(ctx, fmt.Sprintf("parser_repair_attempt_%d", attempt), len(msgs)-loggedCount, 0)
 		if strings.HasPrefix(fixed, "```json") {
 			fixed = strings.TrimPrefix(fixed, "```json")
 			fixed = strings.TrimSuffix(fixed, "```")
 		}
-		debugf("Parser", "session=%s Fixed JSON: %v", sessionID, fixed)
 		stripped := fixed
 		if json.Valid([]byte(stripped)) {
 			alog.Debug("parser json repair succeeded", "session", sessionID, "attempt", attempt, "method", "direct")
@@ -985,7 +675,6 @@ func repairJSONWith(ctx context.Context, parser agentHandle, rawJSON string, par
 		currentErr = fmt.Errorf("修复后的 JSON 仍然无效")
 		raw = fixed
 		msgs = append(msgs, llm.ChatMessage{Role: "assistant", Content: fixed})
-		// assistant 回复已经通过 recordScripterLLMExchange 的 response 参数记录。
 		loggedCount = len(msgs)
 		alog.Warn("parser json repair attempt still invalid", "session", sessionID, "attempt", attempt)
 	}
@@ -1023,8 +712,8 @@ func loadScenarioTitleSamples(sampleSize int, sessionIDs ...string) []string {
 		return nil
 	}
 	var scenarios []models.Scenario
-	if err := models.DB.Where("is_active = ?", true).Order("created_at DESC").Limit(sampleSize).Find(&scenarios).Error; err != nil {
-		alog.Warn("scripter load scenario titles failed", "session", sessionID, "err", err)
+	if err := models.DB.Select("name").Where("is_active = ?", true).Order("created_at DESC").Limit(sampleSize).Find(&scenarios).Error; err != nil {
+		alog.Warn("scripter load scenario titles failed", "session", sessionID)
 		return nil
 	}
 	titles := make([]string, 0, len(scenarios))
@@ -1049,17 +738,35 @@ func loadRecentMythosAnchors(limit int, sessionIDs ...string) []string {
 		return nil
 	}
 	var scenarios []models.Scenario
-	if err := models.DB.Where("is_active = ?", true).Order("created_at DESC").Limit(limit * 2).Find(&scenarios).Error; err != nil {
-		alog.Warn("scripter load recent mythos anchors failed", "session", sessionID, "err", err)
+	if err := models.DB.Select("id", "source_backed", "content").Where("is_active = ?", true).Order("created_at DESC, id DESC").Limit(limit * 2).Find(&scenarios).Error; err != nil {
+		alog.Warn("scripter load recent mythos anchors failed", "session", sessionID)
 		return nil
+	}
+	// NOTE: 新模组只从私有表批量读取锚点，不加载原件、节选或结算规则。
+	var ids []uint
+	for _, scenario := range scenarios {
+		if scenario.SourceBacked {
+			ids = append(ids, scenario.ID)
+		}
+	}
+	generated := make(map[uint]string, len(ids))
+	if len(ids) > 0 {
+		var sources []models.ScenarioSource
+		if err := models.DB.Select("scenario_id", "generated_anchor").Where("scenario_id IN ?", ids).Find(&sources).Error; err != nil {
+			alog.Warn("scripter load source anchors failed", "session", sessionID)
+		}
+		for _, source := range sources {
+			generated[source.ScenarioID] = source.GeneratedAnchor
+		}
 	}
 	seen := map[string]bool{}
 	anchors := make([]string, 0, limit)
-	for i := range scenarios {
-		if err := scenarios[i].DecodeData(); err != nil {
-			continue
+	for _, scenario := range scenarios {
+		anchor := generated[scenario.ID]
+		if !scenario.SourceBacked {
+			anchor = scenario.Content.Data.MythosAnchor
 		}
-		anchor := strings.TrimSpace(scenarios[i].Content.Data.MythosAnchor)
+		anchor = strings.TrimSpace(anchor)
 		if anchor == "" || seen[anchor] {
 			continue
 		}
@@ -1121,21 +828,8 @@ func normalizeScenarioTitle(name string) string {
 // Logging helpers
 // ---------------------------------------------------------------------------
 
-func logScripterArtifact(stage string, sessionID string, artifact any) {
-	bs, err := json.MarshalIndent(artifact, "", "  ")
-	if err != nil {
-		alog.Error("scripter artifact marshal failed", "session", sessionID, "stage", stage, "err", err)
-		return
-	}
-	alog.Debug("scripter artifact", "session", sessionID, "stage", stage, "len", len(bs), "content", truncateForLog(string(bs), 2000))
-}
-
 func logStagePrompt(tag string, sessionID string, msgs []llm.ChatMessage) {
 	alog.Debug("scripter stage prompt", "tag", tag, "session", sessionID, "messages", len(msgs))
-	if len(msgs) > 0 {
-		msg := msgs[len(msgs)-1]
-		alog.Debug("scripter stage prompt", "tag", tag, "session", sessionID, "index", len(msgs)-1, "role", msg.Role, "len", len(msg.Content), "content", truncateRunes(msg.Content, scripterPromptLogLimit))
-	}
 }
 
 // ---------------------------------------------------------------------------
@@ -1151,18 +845,6 @@ func firstNonEmpty(values ...string) string {
 	return ""
 }
 
-func sameStringSlice(a []string, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if strings.TrimSpace(a[i]) != strings.TrimSpace(b[i]) {
-			return false
-		}
-	}
-	return true
-}
-
 func truncateRunes(s string, maxLen int) string {
 	if maxLen <= 0 {
 		return ""
@@ -1172,8 +854,4 @@ func truncateRunes(s string, maxLen int) string {
 		return string(runes)
 	}
 	return string(runes[:maxLen]) + "..."
-}
-
-func truncateForLog(s string, maxLen int) string {
-	return truncateRunes(s, maxLen)
 }

@@ -231,11 +231,46 @@ func TestRespondOnlineAcceptedWhenRecordAlreadyRolledBack(t *testing.T) {
 func TestRollbackOnlineDownloadLeavesOtherStatesAlone(t *testing.T) {
 	initOnlineTest(t, &fakeOnlineSource{})
 	m := seedOnlineModule(t, models.OnlineModuleStatusExtracted, nil)
-	rollbackOnlineDownload(m.ID, "不该生效")
-	rollbackOnlineDownload(m.ID+100, "不存在的条目")
+	rollbackOnlineDownload(onlineClaim{module: m}, "不该生效")
+	rollbackOnlineDownload(onlineClaim{module: models.OnlineModule{ID: m.ID + 100}}, "不存在的条目")
 	got := loadOnlineModule(t, m.ID)
 	if got.Status != models.OnlineModuleStatusExtracted || got.Error != "" {
 		t.Fatalf("不在下载状态的条目不应被回滚改动: %+v", got)
+	}
+}
+
+func TestOnlineStaleExtractionCannotReplaceOrRollback(t *testing.T) {
+	initOnlineTest(t, &fakeOnlineSource{})
+	m, doc := seedCompilable(t)
+	old, err := claimOnlineModule(models.DB, m.ID, models.OnlineStageExtract, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := models.DB.Model(&m).UpdateColumn("updated_at", time.Now().Add(-2*onlineDownloadStaleAfter)).Error; err != nil {
+		t.Fatal(err)
+	}
+	current, err := claimOnlineModule(models.DB, m.ID, models.OnlineStageExtract, "新提取")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if setOnlineStage(old, models.OnlineStageOCR, "过期进度") {
+		t.Fatal("旧任务不能更新进度")
+	}
+	if err := ingestOnlineArchive(t.Context(), old, "过期.txt", []byte("旧任务")); !errors.Is(err, errOnlineClaimLost) {
+		t.Fatalf("旧任务不应替换原件：%v", err)
+	}
+	rollbackOnlineDownload(old, "过期下载失败")
+	finishOnlineTask(old, models.OnlineModuleStatusFailed, "过期上传失败")
+	got := loadOnlineModule(t, m.ID)
+	if got.TaskStartedAt == nil || !got.TaskStartedAt.Equal(*current.module.TaskStartedAt) || got.StageNote != "新提取" || got.Error != "" {
+		t.Fatalf("旧任务不应覆盖新任务：%+v", got)
+	}
+	var saved models.OnlineModuleDocument
+	if err := models.DB.First(&saved, doc.ID).Error; err != nil || saved.Text != doc.Text {
+		t.Fatalf("旧任务不应删除原件：%v", err)
+	}
+	if err := ingestOnlineArchive(t.Context(), current, "新.txt", []byte("新任务")); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -354,7 +389,7 @@ func TestOnlineRunnerStopCancelsRunningTasks(t *testing.T) {
 	m := seedOnlineModule(t, models.OnlineModuleStatusDownloading, nil)
 	runner := newOnlineTaskRunner()
 	started := make(chan struct{})
-	if err := runner.start(m.ID, models.OnlineModuleStatusFailed, func(ctx context.Context) error {
+	if err := runner.start(onlineClaim{module: m}, models.OnlineModuleStatusFailed, func(ctx context.Context) error {
 		close(started)
 		<-ctx.Done()
 		return ctx.Err()
@@ -368,7 +403,7 @@ func TestOnlineRunnerStopCancelsRunningTasks(t *testing.T) {
 	if got.Status != models.OnlineModuleStatusFailed || got.Error != onlineInterruptedMessage {
 		t.Fatalf("停止后应标记为中断: %+v", got)
 	}
-	if err := runner.start(m.ID, models.OnlineModuleStatusFailed, func(context.Context) error { return nil }); !errors.Is(err, errOnlineShuttingDown) {
+	if err := runner.start(onlineClaim{module: m}, models.OnlineModuleStatusFailed, func(context.Context) error { return nil }); !errors.Is(err, errOnlineShuttingDown) {
 		t.Fatalf("停止后不应再接新任务，err = %v", err)
 	}
 }
@@ -379,7 +414,7 @@ func TestOnlineRunnerStopGivesUpAfterDeadline(t *testing.T) {
 	runner := newOnlineTaskRunner()
 	release := make(chan struct{})
 	started := make(chan struct{})
-	_ = runner.start(m.ID, models.OnlineModuleStatusFailed, func(context.Context) error {
+	_ = runner.start(onlineClaim{module: m}, models.OnlineModuleStatusFailed, func(context.Context) error {
 		close(started)
 		<-release
 		return nil
@@ -398,7 +433,7 @@ func TestOnlineRunnerRecoversFromPanic(t *testing.T) {
 	initOnlineTest(t, &fakeOnlineSource{})
 	m := seedOnlineModule(t, models.OnlineModuleStatusDownloading, nil)
 	runner := newOnlineTaskRunner()
-	if err := runner.start(m.ID, models.OnlineModuleStatusFailed, func(context.Context) error { panic("kaboom") }); err != nil {
+	if err := runner.start(onlineClaim{module: m}, models.OnlineModuleStatusFailed, func(context.Context) error { panic("kaboom") }); err != nil {
 		t.Fatal(err)
 	}
 	runner.wg.Wait()
@@ -411,8 +446,8 @@ func TestOnlineRunnerRecoversFromPanic(t *testing.T) {
 func TestOnlineFinishTaskLeavesOtherStatesAlone(t *testing.T) {
 	initOnlineTest(t, &fakeOnlineSource{})
 	m := seedOnlineModule(t, models.OnlineModuleStatusExtracted, func(m *models.OnlineModule) { m.Error = "" })
-	finishOnlineTask(m.ID, models.OnlineModuleStatusFailed, "不该写入")
-	setOnlineStage(m.ID, models.OnlineStageOCR, "x.pdf")
+	finishOnlineTask(onlineClaim{module: m}, models.OnlineModuleStatusFailed, "不该写入")
+	setOnlineStage(onlineClaim{module: m}, models.OnlineStageOCR, "x.pdf")
 	got := loadOnlineModule(t, m.ID)
 	if got.Status != models.OnlineModuleStatusExtracted || got.Error != "" || got.Stage != "" {
 		t.Fatalf("不在下载状态的条目不应被任务收尾改动: %+v", got)
@@ -422,7 +457,7 @@ func TestOnlineFinishTaskLeavesOtherStatesAlone(t *testing.T) {
 func TestOnlineSetStageTruncatesNote(t *testing.T) {
 	initOnlineTest(t, &fakeOnlineSource{})
 	m := seedOnlineModule(t, models.OnlineModuleStatusDownloading, nil)
-	setOnlineStage(m.ID, models.OnlineStageOCR, strings.Repeat("长", 500))
+	setOnlineStage(onlineClaim{module: m}, models.OnlineStageOCR, strings.Repeat("长", 500))
 	got := loadOnlineModule(t, m.ID)
 	if n := len([]rune(got.StageNote)); n != onlineStageNoteRunes {
 		t.Fatalf("stage_note 字数 = %d, want %d", n, onlineStageNoteRunes)

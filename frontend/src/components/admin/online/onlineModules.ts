@@ -1,6 +1,7 @@
 import type {
   BrowseItem,
   CnmodsItem,
+  OnlineImageDocument,
   OnlineModule,
   OnlineModuleDocument,
   OnlineModuleMeta,
@@ -9,9 +10,10 @@ import type {
 
 // NOTE: 线上模组页面的纯逻辑：文案、默认选中、编译禁用原因、命中片段切分。不碰 DOM 和网络，方便单测
 
-// 与后端 onlineCompileMaxBytes 一致（界面上写作 500KB）
+// NOTE: 只限制生成开局设定的主文档正文，不按字数估算，也不累计补充材料。
 export const MAX_COMPILE_BYTES = 512 * 1024
 export const MAX_ARCHIVE_BYTES = 50 * 1024 * 1024
+export const ARCHIVE_EXTENSIONS = ['.zip', '.docx', '.pdf', '.txt', '.md', '.markdown', '.png', '.jpg', '.jpeg']
 // 详情接口里每篇文档只带前 300 字预览（与后端一致）；字数不超过它时预览就是全文
 export const PREVIEW_RUNES = 300
 
@@ -91,43 +93,63 @@ export function statusTone(status: OnlineStatus | null | undefined, scenarioId?:
   }
 }
 
-// NOTE: 优先候选正文，其次原始 PDF，最后是其他正文；正文按字数选，原始 PDF 取首份。
-export function defaultDocument<T extends Pick<OnlineModuleDocument, 'runes' | 'candidate' | 'direct_pdf'>>(docs: readonly T[]): T | null {
-  const textDocs = docs.filter((d) => !d.direct_pdf)
-  const longest = (list: readonly T[]) => list.reduce<T | null>((best, d) => (best === null || d.runes > best.runes ? d : best), null)
-  return longest(textDocs.filter((d) => d.candidate)) ?? docs.find((d) => d.direct_pdf) ?? longest(textDocs)
+export function isImageDocument(doc: OnlineModuleDocument): doc is OnlineImageDocument {
+  return doc.kind === 'png' || doc.kind === 'jpeg'
 }
 
-export function utf8Bytes(text: string): number {
-  return new TextEncoder().encode(text).length
+// NOTE: 嵌入图由父文档路径关联，只参与展示和审阅，不作为可单选的文档提交。
+export function groupDocuments(docs: readonly OnlineModuleDocument[]) {
+  const images = new Map<string, OnlineImageDocument[]>()
+  for (const doc of docs) {
+    if (!doc.parent_path || !isImageDocument(doc)) continue
+    const group = images.get(doc.parent_path) ?? []
+    group.push(doc)
+    images.set(doc.parent_path, group)
+  }
+  return docs.filter((doc) => !doc.parent_path).map((doc) => ({
+    doc,
+    children: images.get(doc.path) ?? [],
+    primaryIssue: primaryBlockReason(doc),
+  }))
 }
 
-// NOTE: 字节数口径选「加载全文后用 TextEncoder 的实际字节数」，不用 runes * 3 估算：估算会把英文/混排的
-// 17.4 万字以上正文误禁用，而后端按实际字节数（len(text) > 512KB）才返回 413。
-// 详情接口只有预览，所以字节数 >= 字数这条下界可以先挡掉明显超限的；只有 runes * 3 > 上限 且 runes <= 上限
-// 的区间无法确定，此时界面自动加载全文，算出 textBytes 再传给 compileBlockReason，加载完成前禁用编译
-export function bytesAmbiguous(doc: Pick<OnlineModuleDocument, 'runes' | 'direct_pdf'>): boolean {
-  return !doc.direct_pdf && doc.runes * 3 > MAX_COMPILE_BYTES && doc.runes <= MAX_COMPILE_BYTES
+export function primaryBlockReason(doc: OnlineModuleDocument): string | null {
+  if (doc.parent_path || isImageDocument(doc)) return '图片不能作为主文档'
+  if (doc.garbled) return '所选文档的文字提取结果是乱码'
+  if (doc.truncated) return '正文已截断，不能作为主文档'
+  if (!doc.has_original) return '缺少原件，请重新下载或上传'
+  if (!doc.runes || !doc.text_bytes) return '没有可读正文'
+  if (!doc.direct_pdf && doc.text_bytes > MAX_COMPILE_BYTES) return '正文超过 512 KiB'
+  return null
 }
 
-export interface CompileBlockModule {
-  status: OnlineStatus
-  license_override_at: string | null
+export function canSupplement(doc: OnlineModuleDocument): boolean {
+  return !doc.parent_path && doc.has_original
 }
 
-// 返回编译按钮禁用的原因；null 表示可以编译。textBytes 是已加载全文的 UTF-8 字节数；
-// 未加载（undefined）时只用「字节数 >= 字数」的下界判断，不做 runes * 3 估算
+// NOTE: 在可用的主文档中优先候选正文，其次原始 PDF，最后是其他正文。
+export function defaultDocument(docs: readonly OnlineModuleDocument[]): OnlineModuleDocument | null {
+  const readable = docs.filter((d) => !primaryBlockReason(d))
+  const textDocs = readable.filter((d) => !d.direct_pdf)
+  const longest = (list: OnlineModuleDocument[]) => list.reduce<OnlineModuleDocument | null>(
+    (best, d) => (best === null || d.runes > best.runes ? d : best), null,
+  )
+  return longest(textDocs.filter((d) => d.candidate)) ?? readable.find((d) => d.direct_pdf) ?? longest(textDocs)
+}
+
 export function compileBlockReason(
-  module: CompileBlockModule | null | undefined,
-  doc: Pick<OnlineModuleDocument, 'runes' | 'license_hits' | 'garbled' | 'direct_pdf'> | null | undefined,
-  textBytes?: number | null,
+  module: Pick<OnlineModule, 'status' | 'license_override_at'> | null,
+  primary: OnlineModuleDocument | null,
+  materials: readonly OnlineModuleDocument[] = [],
 ): string | null {
-  if (!module || module.status !== 'extracted' || !doc) return '未提取'
-  if (!doc.direct_pdf && doc.garbled) return '所选文档的文字提取结果是乱码'
-  if ((doc.license_hits?.length ?? 0) > 0 && module.license_override_at == null) return '所选文档命中版权筛查，需先放行'
-  if (doc.direct_pdf) return null
-  const tooLarge = textBytes != null ? textBytes > MAX_COMPILE_BYTES : doc.runes > MAX_COMPILE_BYTES
-  if (tooLarge) return '正文超过 500KB'
+  if (module?.status !== 'extracted') return '未提取'
+  if (!primary) return '请选择一份可读的主文档'
+  const issue = primaryBlockReason(primary)
+  if (issue) return issue
+  if (materials.some((d) => !d.has_original)) return '缺少原件，请重新下载或上传'
+  if (module.license_override_at == null && (primary.license_hits?.length || materials.some((d) => d.license_hits?.length))) {
+    return '所选文档命中版权筛查，需先放行'
+  }
   return null
 }
 
@@ -254,9 +276,10 @@ export function toCnmodsItem(item: BrowseItem): CnmodsItem {
 }
 
 export function validateArchiveFile(file: { name: string; size: number }): string | null {
-  if (!/\.(zip|docx|pdf)$/i.test(file.name)) return '仅支持 .zip / .docx / .pdf 格式'
+  const name = file.name.toLowerCase()
+  if (!ARCHIVE_EXTENSIONS.some((ext) => name.endsWith(ext))) return `仅支持 ${ARCHIVE_EXTENSIONS.join('、')} 格式`
   if (file.size <= 0) return '文件内容为空'
-  if (file.size > MAX_ARCHIVE_BYTES) return '文件过大（最大 50MB）'
+  if (file.size > MAX_ARCHIVE_BYTES) return '文件过大（最大 50 MiB）'
   return null
 }
 
@@ -325,4 +348,5 @@ export const DOWNLOAD_FAILED_HINT = '自动下载失败，请打开分享页手�
 // NOTE: 失败的下载不留记录，没有上传入口：可以直接重新下载，也可以自己打开分享页
 export const DOWNLOAD_RETRY_HINT = '自动下载失败，可以直接重新下载'
 
-export const RIGHTS_NOTICE = 'cnmods 模组作者免费发布，不可商用，多数禁止二改二传，仅限本站跑团使用，不要对外分发。'
+export const OCR_NOTICE = '若已启用第三方文字识别（OCR），本地提取为空或乱码的 PDF 可能在编译审核前就会整份上传至 MinerU。直传 PDF 不走 OCR。'
+export const RIGHTS_NOTICE = `cnmods 模组作者免费发布，不可商用，多数禁止二改二传，仅限本站跑团使用，不要对外分发。${OCR_NOTICE}`

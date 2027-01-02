@@ -80,7 +80,7 @@ func directorBatchPolicy(combat **models.CombatState, chase **models.ChaseState,
 		}
 		if hasResponse && hasNonCompatible {
 			emitProgress(progressThinking)
-			return "SYSTEM REJECT: your entire batch was rejected. narrate/ask_players/end_game must not share a batch with check_rule/roll_dice/query_clues/query_character/query_relation_history/query_npc_card/grep_story/read_story/generate_npc_name — their results have to be read in an earlier round first. Split into two rounds: call the result-producing tools now, then call narrate/ask_players/end_game after reading the results. State-update tools may stay in the same batch as narrate."
+			return "SYSTEM REJECT: 整批未执行。narrate/ask_players/end_game 不能与 check_rule/roll_dice/query_clues/query_character/query_relation_history/query_npc_card/list_story_files/grep_story/read_story/read_story_image/generate_npc_name 同批。请先查询，读到回执后再回复；状态更新仍可与 narrate 同批。"
 		}
 		if relay && (batch != 1 || len(calls) != 1) {
 			return "SYSTEM REJECT: relay 只能在本周期第一批单独使用。请用普通 ask_players 交代情况并点名。"
@@ -394,6 +394,8 @@ type directorDispatchState struct {
 	gctx         *GameContext
 	handles      map[models.AgentRole]agentHandle
 	archive      *directorArchive
+	source       *models.StorySource
+	images       *storyImages
 	tempNPCs     *[]models.SessionNPC
 	combat       **models.CombatState
 	chase        **models.ChaseState
@@ -440,6 +442,8 @@ func directorBatchDispatch(st directorDispatchState) toolBatchDispatch {
 			Sid:         st.sid,
 			Handles:     st.handles,
 			archive:     st.archive,
+			source:      st.source,
+			images:      st.images,
 			TempNPCs:    st.tempNPCs,
 			HasEnd:      &hasEnd,
 			Combat:      st.combat,

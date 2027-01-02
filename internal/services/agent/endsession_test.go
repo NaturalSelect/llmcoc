@@ -875,7 +875,7 @@ func TestSettleSession_UsesEndingSANReward(t *testing.T) {
 	c1 := newEndSessionCard(t, "调查员一", models.CharacterStats{MaxHP: 10, HP: 10, MaxMP: 10, MP: 10, MaxSAN: 90, SAN: 50, POW: 50, Luck: 99}, nil)
 	s1 := makeTestSession(201, uid, *c1)
 	s1.Scenario = scenario
-	evs1, err := settleSession(context.Background(), s1, nil, true, nil, "完美封印", "", nil)
+	evs1, err := settleSession(context.Background(), s1, nil, true, nil, legacyEndingSAN(&s1.Scenario, "完美封印", ""), nil)
 	if err != nil {
 		t.Fatalf("SettleSession win: %v", err)
 	}
@@ -898,7 +898,7 @@ func TestSettleSession_UsesEndingSANReward(t *testing.T) {
 	c2 := newEndSessionCard(t, "调查员二", models.CharacterStats{MaxHP: 10, HP: 10, MaxMP: 10, MP: 10, MaxSAN: 90, SAN: 50, POW: 50, Luck: 50}, nil)
 	s2 := makeTestSession(202, uid, *c2)
 	s2.Scenario = scenario
-	if _, err := settleSession(context.Background(), s2, nil, false, nil, "", "触发结局[虚空吞噬]：调查员未能阻止仪式", nil); err != nil {
+	if _, err := settleSession(context.Background(), s2, nil, false, nil, legacyEndingSAN(&s2.Scenario, "", "触发结局[虚空吞噬]：调查员未能阻止仪式"), nil); err != nil {
 		t.Fatalf("SettleSession loss: %v", err)
 	}
 	var u2 models.CharacterCard
@@ -911,7 +911,7 @@ func TestSettleSession_UsesEndingSANReward(t *testing.T) {
 	c3 := newEndSessionCard(t, "调查员三", models.CharacterStats{MaxHP: 10, HP: 10, MaxMP: 10, MP: 10, MaxSAN: 90, SAN: 50, POW: 50, Luck: 99}, nil)
 	s3 := makeTestSession(203, uid, *c3)
 	s3.Scenario = scenario
-	if _, err := settleSession(context.Background(), s3, nil, true, nil, "淡然离开", "", nil); err != nil {
+	if _, err := settleSession(context.Background(), s3, nil, true, nil, legacyEndingSAN(&s3.Scenario, "淡然离开", ""), nil); err != nil {
 		t.Fatalf("SettleSession zero: %v", err)
 	}
 	var u3 models.CharacterCard
@@ -959,4 +959,3 @@ func TestRunEndSession_LuckRecoveryOnlyOnWin(t *testing.T) {
 		t.Errorf("win=false Luck = %d, want 0", uLose.Stats.Data.Luck)
 	}
 }
-

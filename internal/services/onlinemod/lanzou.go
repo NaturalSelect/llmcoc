@@ -177,9 +177,8 @@ func (c *Client) ResolveLanzou(ctx context.Context, shareURL string) (direct, fi
 	return direct, filename, nil
 }
 
-// NOTE: 文件名只用于判断扩展名和展示，去掉标签与路径分隔符即可。
+// NOTE: 只去掉网页标记，保留原路径让提取层统一校验，不能先把路径分隔符改成下划线。
 func cleanFilename(raw string) string {
 	s := html.UnescapeString(reHTMLTag.ReplaceAllString(raw, ""))
-	s = strings.NewReplacer("/", "_", "\\", "_").Replace(strings.TrimSpace(s))
-	return strings.ToValidUTF8(s, "")
+	return strings.TrimSpace(s)
 }

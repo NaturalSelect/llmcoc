@@ -22,11 +22,11 @@ let controller: AbortController | null = null
 // NOTE: 离开页签即关闭在途编译连接；后端会继续编译并入库，只是这里不再接收进度
 onBeforeUnmount(() => controller?.abort())
 
-// NOTE: 故事编译不支持批量，一次只跑一篇；神话锚点与奖励概念由后端从文档内容自动识别，前端只负责上传文件
+// NOTE: 这里只提交单篇文本；多份材料的选择与审阅在「线上模组」完成。
 async function compile() {
   const file = fileInput.value?.file()
   if (!file) {
-    ui.toast('请选择一个 .md 文件', 'error')
+    ui.toast('请选择一个 .md / .markdown / .txt 文件', 'error')
     return
   }
   const invalid = validateStoryFile(file)
@@ -84,9 +84,9 @@ async function compile() {
 
 <template>
   <div>
-    <p class="mb-4 text-sm text-fg-muted">上传 Markdown 故事，跳过 AI 创作直接编译入库；神话锚点和奖励由系统识别。中途关闭页面不影响后台编译。</p>
+    <p class="mb-4 text-sm text-fg-muted">上传一篇故事，模型只提取开局设定，原文作为守秘人（KP）的私有材料保存。中途关闭页面不影响后台编译。</p>
     <div class="mb-3">
-      <FormField label="故事文档" hint=".md / .markdown / .txt，≤500KB；场景、NPC、线索写得越清楚，编译越准确">
+      <FormField label="故事文档" hint=".md / .markdown / .txt，最多 512 KiB。多份材料请用「线上模组」，结构化模组请用「导入 JSON」。">
         <BaseFileInput ref="fileInput" accept=".md,.markdown,.txt,text/markdown,text/plain" />
       </FormField>
     </div>

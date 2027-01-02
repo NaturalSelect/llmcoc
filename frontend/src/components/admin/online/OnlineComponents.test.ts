@@ -62,6 +62,9 @@ const doc = (over: Partial<OnlineModuleDocument> = {}): OnlineModuleDocument => 
   path: '雨夜档案.docx',
   kind: 'docx',
   runes: 5000,
+  text_bytes: 15000,
+  has_original: true,
+  truncated: false,
   candidate: true,
   ocr: false,
   garbled: false,
@@ -71,7 +74,7 @@ const doc = (over: Partial<OnlineModuleDocument> = {}): OnlineModuleDocument => 
 })
 
 const rawPdf = () => doc({
-  path: '模组/雨夜档案.pdf', kind: 'pdf', direct_pdf: true, runes: 0, candidate: false,
+  path: '模组/雨夜档案.pdf', kind: 'pdf', direct_pdf: true, runes: 5000, candidate: false,
 })
 
 const detail = (m: Partial<OnlineModule> = {}, docs: OnlineModuleDocument[] = [doc()]): OnlineModuleDetail => ({
@@ -133,7 +136,20 @@ describe('OnlineModuleDetailModal', () => {
   const mountModal = () =>
     mount(OnlineModuleDetailModal, { props: { open: true, moduleId: 7 }, attachTo: document.body, global: { plugins: [] } })
 
-  test('命中版权且未放行：编译按钮禁用并写明原因；放行（danger 确认）后可编译', async () => {
+  const primary = (id: number) => document.querySelector<HTMLInputElement>(`input[name="document_id"][value="${id}"]`)!
+  const supplement = (id: number) => document.querySelector<HTMLInputElement>(`input[name="supplementary_document_ids"][value="${id}"]`)!
+  const reviewBox = () => document.querySelector<HTMLInputElement>('input[name="confirm_review"]')!
+  const reviewList = () => document.querySelector('[aria-label="本次审阅清单"]')?.textContent ?? ''
+  async function review() {
+    if (!reviewBox().checked) reviewBox().click()
+    await flushPromises()
+    expect(reviewBox().checked).toBe(true)
+  }
+  const singleRequest = {
+    document_id: 11, supplementary_document_ids: [], reviewed_document_ids: [11], archive_sha256: 'deadbeef', confirm_review: true,
+  }
+
+  test('命中版权且未放行：编译按钮禁用并写明原因；放行后还需单独审阅', async () => {
     let current = detail({}, [doc({ license_hits: ['禁止投喂AI'], preview: '前文禁止投喂AI后文' })])
     routes['GET /api/admin/online-modules/7'] = () => current
     routes['POST /api/admin/online-modules/7/license-override'] = () => {
@@ -158,6 +174,7 @@ describe('OnlineModuleDetailModal', () => {
     await flushPromises()
 
     expect(calls.some((c) => c.method === 'POST' && c.path === '/api/admin/online-modules/7/license-override')).toBe(true)
+    await review()
     expect(buttonByText('编译')!.disabled).toBe(false)
     expect(document.body.querySelector('[data-testid="compile-block-reason"]')).toBeNull()
     expect(w.emitted('changed')).toHaveLength(1)
@@ -175,18 +192,16 @@ describe('OnlineModuleDetailModal', () => {
     const text = document.body.textContent ?? ''
     expect(text).toContain('疑似乱码')
     expect(text).toContain('OCR 识别')
-    // 默认选中的是候选文档（OCR 那篇），可以编译；切到乱码那篇后禁用并写明原因
+    expect(primary(1).disabled).toBe(true)
+    expect(primary(2).checked).toBe(true)
+    expect(text).toContain('所选文档的文字提取结果是乱码')
+    await review()
     expect(buttonByText('编译')!.disabled).toBe(false)
-    const rows = Array.from(document.body.querySelectorAll<HTMLButtonElement>('button[aria-pressed]'))
-    rows.find((b) => b.textContent?.includes('bad.pdf'))!.click()
-    await flushPromises()
-    expect(buttonByText('编译')!.disabled).toBe(true)
-    expect(document.body.querySelector('[data-testid="compile-block-reason"]')?.textContent).toBe('所选文档的文字提取结果是乱码')
     w.unmount()
   })
 
-  test('原始 PDF 优先于非候选文本，不显示字数或预览；下载用 Authorization 头并保存原文件名', async () => {
-    const pdfPath = '/api/admin/online-modules/7/documents/11/pdf'
+  test('可读的直传 PDF 优先于非候选文本，提供正文预览；下载用 Authorization 头并保存原文件名', async () => {
+    const pdfPath = '/api/admin/online-modules/7/documents/11/original'
     routes['GET /api/admin/online-modules/7'] = detail({}, [doc({ id: 12, candidate: false }), rawPdf()])
     const pdf = new Blob(['%PDF-1.7'], { type: 'application/pdf' })
     const baseFetch = globalThis.fetch
@@ -207,12 +222,12 @@ describe('OnlineModuleDetailModal', () => {
 
     const selected = document.body.querySelector('button[aria-pressed="true"]')!
     expect(selected.textContent).toContain('原始 PDF')
-    expect(selected.textContent).not.toContain('0 字')
-    expect(document.body.querySelector('[data-testid="doc-text"]')).toBeNull()
-    expect(buttonByText('查看全文')).toBeUndefined()
+    expect(selected.textContent).toContain('5000 字')
+    expect(document.body.querySelector('[data-testid="doc-text"]')?.textContent).toContain('这是正文的前三百字预览')
+    expect(buttonByText('查看全文')).toBeDefined()
     expect(calls.some((c) => c.path.includes('/documents/'))).toBe(false)
     expect(fetchPdf).not.toHaveBeenCalled()
-    buttonByText('下载 PDF')!.click()
+    buttonByText('下载原件')!.click()
     await flushPromises()
 
     expect(fetchPdf).toHaveBeenCalledExactlyOnceWith(pdfPath, { method: 'GET', headers: { Authorization: 'Bearer t' } })
@@ -236,18 +251,20 @@ describe('OnlineModuleDetailModal', () => {
     w.unmount()
   })
 
-  test('默认选中字数最多的候选文档；其余原因：未提取 / 正文超过 500KB', async () => {
+  test('默认选中可用的候选文档，主文档超过 512 KiB 时禁选；未提取时禁用编译', async () => {
     routes['GET /api/admin/online-modules/7'] = detail({}, [
       doc({ id: 1, path: 'big.pdf', runes: 9000, candidate: false }),
-      doc({ id: 2, path: 'main.docx', runes: 600_000 }),
+      doc({ id: 2, path: 'main.docx', runes: 180_000, text_bytes: 540_000 }),
       doc({ id: 3, path: 'short.txt', runes: 800 }),
     ])
     const w = mountModal()
     await flushPromises()
     const pressed = Array.from(document.body.querySelectorAll('button[aria-pressed="true"]'))
     expect(pressed).toHaveLength(1)
-    expect(pressed[0]!.textContent).toContain('main.docx')
-    expect(document.body.querySelector('[data-testid="compile-block-reason"]')?.textContent).toBe('正文超过 500KB')
+    expect(pressed[0]!.textContent).toContain('short.txt')
+    expect(primary(2).disabled).toBe(true)
+    expect(supplement(2).disabled).toBe(false)
+    expect(document.body.textContent).toContain('正文超过 512 KiB')
     w.unmount()
 
     routes['GET /api/admin/online-modules/7'] = detail({ status: 'failed', error: '被拦截' }, [])
@@ -259,14 +276,15 @@ describe('OnlineModuleDetailModal', () => {
     w2.unmount()
   })
 
-  test('字数落在字节数不确定的区间：自动加载全文，按实际字节数放行，加载前禁用', async () => {
-    routes['GET /api/admin/online-modules/7'] = detail({}, [doc({ id: 5, runes: 300_000 })])
-    // 30 万个 ASCII 字符 = 30 万字节，没超过 512KB
-    routes['GET /api/admin/online-modules/7/documents/5'] = { ...doc({ id: 5, runes: 300_000 }), text: 'a'.repeat(300_000) }
+  test('旧档无原件时不自动取全文，提示重新提取且禁用发布', async () => {
+    routes['GET /api/admin/online-modules/7'] = detail({}, [doc({ id: 5, runes: 300_000, text_bytes: 300_000, has_original: false })])
     const w = mountModal()
     await flushPromises()
-    expect(calls.some((c) => c.path === '/api/admin/online-modules/7/documents/5')).toBe(true)
-    expect(buttonByText('编译')!.disabled).toBe(false)
+    expect(calls.some((c) => c.path.includes('/documents/'))).toBe(false)
+    expect(document.body.textContent).toContain('未保存原件，无法下载')
+    expect(buttonByText('下载原件')).toBeUndefined()
+    expect(document.body.textContent).toContain('请重新下载或上传')
+    expect(buttonByText('编译')!.disabled).toBe(true)
     w.unmount()
   })
 
@@ -297,6 +315,150 @@ describe('OnlineModuleDetailModal', () => {
   const toastPairs = () => useUiStore().toasts.map((t) => [t.message, t.type])
   const STARTED = '已开始编译，进度显示在下方，也可在「任务进度」页查看'
 
+  test('没有可读主文档时仍可检查材料，但不能确认或提交', async () => {
+    routes['GET /api/admin/online-modules/7'] = detail({}, [
+      doc({ id: 1, path: '空白.txt', runes: 0, text_bytes: 0 }),
+      doc({ id: 2, path: '地图.png', kind: 'png' }),
+      doc({ id: 3, path: '截断.txt', truncated: true }),
+      doc({ id: 4, path: '乱码.txt', garbled: true }),
+      { ...rawPdf(), has_original: false },
+    ])
+    const w = mountModal()
+    await flushPromises()
+    for (const id of [1, 2, 3, 4, 11]) {
+      expect(primary(id).checked).toBe(false)
+      expect(primary(id).disabled).toBe(true)
+    }
+    expect(supplement(11).disabled).toBe(true)
+    supplement(2).click()
+    await flushPromises()
+    expect(reviewBox()).toBeNull()
+    expect(document.body.textContent).toContain('请选择一份可读的主文档')
+    expect(buttonByText('编译')!.disabled).toBe(true)
+    w.unmount()
+  })
+
+  test('补充材料默认全不选；嵌入图跟随父文档审阅，切换选择撤销确认，只提交明确选择的 ID', async () => {
+    routes['GET /api/admin/online-modules/7'] = detail({}, [
+      doc({ id: 20, path: '门牌.png', kind: 'png', parent_path: '雨夜档案.docx', page: 8, media_note: '图片较小' }),
+      doc(),
+      doc({ id: 12, path: '附录.docx', candidate: false }),
+      doc({ id: 13, path: '地图.jpeg', kind: 'jpeg' }),
+      doc({ id: 21, path: '残片.jpeg', kind: 'jpeg', parent_path: '附录.docx' }),
+      doc({ id: 14, path: '忽略.txt', candidate: false, license_hits: ['禁止改编'] }),
+    ])
+    stubCompilePost(() => accepted202(compiling()))
+    const w = mountModal()
+    await flushPromises()
+    expect(primary(11).checked).toBe(true)
+    expect(supplement(11).disabled).toBe(true)
+    expect(supplement(12).checked).toBe(false)
+    expect(supplement(13).checked).toBe(false)
+    expect(supplement(20)).toBeNull()
+    expect(primary(21)).toBeNull()
+    expect(primary(11).closest('li')!.textContent).toContain('第 8 页')
+    expect(primary(11).closest('li')!.textContent).toContain('图片较小')
+    expect(reviewList()).toContain('门牌.png')
+    expect(reviewList()).not.toMatch(/附录|地图|残片|忽略/)
+    expect(document.body.textContent).toContain('仅供守秘人（KP）私下查阅')
+    expect(document.body.textContent).toContain('否则只能参考可用文字')
+    expect(buttonByText('编译')!.disabled).toBe(true)
+    await review()
+    supplement(14).click()
+    await flushPromises()
+    expect(reviewBox().checked).toBe(false)
+    expect(reviewBox().disabled).toBe(true)
+    expect(document.body.textContent).toContain('需先放行')
+    supplement(14).click()
+    await flushPromises()
+    expect(reviewBox().checked).toBe(false)
+    supplement(12).click()
+    await flushPromises()
+    expect(reviewList()).toContain('残片.jpeg')
+    await review()
+    primary(12).click()
+    await flushPromises()
+    expect(reviewBox().checked).toBe(false)
+    expect(supplement(12).checked).toBe(false)
+    expect(reviewList()).not.toContain('门牌.png')
+    expect(reviewList()).toContain('主文档：附录.docx')
+    supplement(11).click()
+    await flushPromises()
+    supplement(13).click()
+    await flushPromises()
+    expect(reviewList()).toContain('门牌.png')
+    expect(reviewList()).toContain('地图.jpeg')
+    await review()
+    buttonByText('编译')!.click()
+    await flushPromises()
+    expect(calls.find((c) => c.path.endsWith('/compile'))!.body).toStrictEqual({
+      document_id: 12, supplementary_document_ids: [11, 13], reviewed_document_ids: [12, 11, 13],
+      archive_sha256: 'deadbeef', confirm_review: true,
+    })
+    w.unmount()
+  })
+
+  test('补充材料含原始 PDF 也要单独确认，确认中撤选材料不发送', async () => {
+    routes['GET /api/admin/online-modules/7'] = detail({}, [doc({ id: 1 }), rawPdf()])
+    stubCompilePost(() => accepted202(compiling()))
+    const w = mountModal()
+    await flushPromises()
+    const ui = useUiStore()
+    supplement(11).click()
+    await flushPromises()
+    await review()
+    buttonByText('编译')!.click()
+    expect(ui.confirmState?.message).toContain('模组/雨夜档案.pdf')
+    expect(ui.confirmState?.message).toContain('补充材料不随开团信息提取请求发送')
+    expect(ui.confirmState?.confirmText).toBe('确认审核并编译')
+    supplement(11).click()
+    await flushPromises()
+    ui.resolveConfirm(true)
+    await flushPromises()
+    expect(calls.some((c) => c.path.endsWith('/compile'))).toBe(false)
+    expect(reviewBox().checked).toBe(false)
+    supplement(11).click()
+    await flushPromises()
+    await review()
+    buttonByText('编译')!.click()
+    ui.resolveConfirm(true)
+    await flushPromises()
+    expect(calls.find((c) => c.path.endsWith('/compile'))!.body).toStrictEqual({
+      document_id: 1, supplementary_document_ids: [11], reviewed_document_ids: [1, 11],
+      archive_sha256: 'deadbeef', confirm_review: true, confirm_pdf_review: true,
+    })
+    w.unmount()
+  })
+
+  test('仅收到新归档结束帧时重载清单，同 ID 也不能沿用旧审阅；详情落后时禁止提交', async () => {
+    let current = detail({}, [doc(), doc({ id: 12, path: '附录.txt', candidate: false })])
+    routes['GET /api/admin/online-modules/7'] = () => current
+    connectTasks()
+    const w = mountModal()
+    await flushPromises()
+    supplement(12).click()
+    await flushPromises()
+    await review()
+    const changed = module_({ archive_sha256: '12345678', updated_at: '2026-11-14T09:00:00Z' })
+    pushModule(changed)
+    await flushPromises()
+    expect(reviewBox().checked).toBe(false)
+    expect(reviewBox().disabled).toBe(true)
+    expect(document.body.textContent).toContain('请刷新详情后重新审阅')
+    current = detail(changed, current.documents)
+    buttonByText('刷新')!.click()
+    await flushPromises()
+    expect(reviewBox().checked).toBe(false)
+    expect(supplement(12).checked).toBe(false)
+    expect(buttonByText('编译')!.disabled).toBe(true)
+    await review()
+    stubCompilePost(() => accepted202(compiling({ archive_sha256: changed.archive_sha256, updated_at: '2026-11-14T09:00:01Z' })))
+    buttonByText('编译')!.click()
+    await flushPromises()
+    expect(calls.find((c) => c.path.endsWith('/compile'))!.body).toStrictEqual({ ...singleRequest, archive_sha256: '12345678' })
+    w.unmount()
+  })
+
   test('原始 PDF 编译必须单独确认已审阅并获准发送；取消不发请求，确认才发送 review 标记', async () => {
     routes['GET /api/admin/online-modules/7'] = detail({ license_override_at: '2026-11-14T09:00:00Z' }, [rawPdf()])
     stubCompilePost(() => accepted202(compiling()))
@@ -305,22 +467,24 @@ describe('OnlineModuleDetailModal', () => {
     const ui = useUiStore()
     const compilePosts = () => calls.filter((c) => c.path.endsWith('/compile'))
 
+    await review()
     buttonByText('编译')!.click()
     await flushPromises()
     expect(ui.confirmState).toMatchObject({ danger: true, confirmText: '确认发送并编译' })
-    expect(ui.confirmState?.message).toContain('未经自动版权筛查')
+    expect(ui.confirmState?.message).toContain('文字筛查不能代替原件审核')
     expect(ui.confirmState?.message).toContain('已审阅原始文件，并有权将整份 PDF 发送给配置的模型提供商')
     expect(compilePosts()).toHaveLength(0)
     ui.resolveConfirm(false)
     await flushPromises()
     expect(compilePosts()).toHaveLength(0)
 
+    await review()
     buttonByText('编译')!.click()
     expect(compilePosts()).toHaveLength(0)
     ui.resolveConfirm(true)
     await flushPromises()
     expect(compilePosts()).toStrictEqual([
-      { method: 'POST', path: '/api/admin/online-modules/7/compile', body: { document_id: 11, confirm_pdf_review: true } },
+      { method: 'POST', path: '/api/admin/online-modules/7/compile', body: { ...singleRequest, confirm_pdf_review: true } },
     ])
     w.unmount()
   })
@@ -329,10 +493,14 @@ describe('OnlineModuleDetailModal', () => {
     routes['GET /api/admin/online-modules/7'] = detail({}, [rawPdf(), doc({ id: 12, candidate: false })])
     const w = mountModal()
     await flushPromises()
+    await review()
     buttonByText('编译')!.click()
     const ui = useUiStore()
     expect(ui.confirmState).not.toBeNull()
-    document.body.querySelector<HTMLButtonElement>('button[aria-pressed="false"]')!.click()
+    primary(12).click()
+    await flushPromises()
+    expect(reviewBox().checked).toBe(false)
+    primary(11).click()
     await flushPromises()
     ui.resolveConfirm(true)
     await flushPromises()
@@ -347,11 +515,12 @@ describe('OnlineModuleDetailModal', () => {
     stubCompilePost(() => accepted202(accepted))
     const w = mountModal()
     await flushPromises()
+    await review()
     buttonByText('编译')!.click()
     await flushPromises()
 
     const post = calls.find((c) => c.method === 'POST' && c.path === '/api/admin/online-modules/7/compile')!
-    expect(post.body).toStrictEqual({ document_id: 11 })
+    expect(post.body).toStrictEqual(singleRequest)
     // 和下载、上传一致：202 的记录直接 upsert 进 store，任务进度页立刻可见
     expect(useOnlineTasksStore().modules[7]).toMatchObject({ status: 'downloading', stage: 'compile' })
     expect(toastPairs()).toStrictEqual([[STARTED, 'success']])
@@ -376,13 +545,14 @@ describe('OnlineModuleDetailModal', () => {
     const input = document.body.querySelector('input[type="text"]') as HTMLInputElement
     input.value = '  我的雨夜  '
     input.dispatchEvent(new Event('input'))
+    await review()
     buttonByText('编译')!.click()
     await flushPromises()
-    expect(calls.find((c) => c.path.endsWith('/compile'))!.body).toStrictEqual({ document_id: 11, name: '我的雨夜' })
+    expect(calls.find((c) => c.path.endsWith('/compile'))!.body).toStrictEqual({ ...singleRequest, name: '我的雨夜' })
     w.unmount()
   })
 
-  test('编译：409 等校验失败原样提示后端消息，store 和按钮不变，不通知外层', async () => {
+  test('编译：409 等校验失败原样提示后端消息，撤销审阅，不通知外层', async () => {
     routes['GET /api/admin/online-modules/7'] = () => detail()
     connectTasks()
     stubCompilePost(
@@ -390,6 +560,7 @@ describe('OnlineModuleDetailModal', () => {
     )
     const w = mountModal()
     await flushPromises()
+    await review()
     buttonByText('编译')!.click()
     await flushPromises()
 
@@ -397,7 +568,9 @@ describe('OnlineModuleDetailModal', () => {
     expect(useOnlineTasksStore().modules[7]).toBeUndefined()
     expect(w.emitted('changed')).toBeUndefined()
     expect(document.body.querySelector('[data-testid="task-progress"]')).toBeNull()
-    // 请求结束后防重复状态已解除，可以改名重试
+    expect(reviewBox().checked).toBe(false)
+    expect(buttonByText('编译')!.disabled).toBe(true)
+    await review()
     expect(buttonByText('编译')!.disabled).toBe(false)
     w.unmount()
   })
@@ -409,6 +582,7 @@ describe('OnlineModuleDetailModal', () => {
     stubCompilePost(() => pending)
     const w = mountModal()
     await flushPromises()
+    await review()
     buttonByText('编译')!.click()
     await flushPromises()
     const busy = buttonByText('编译中…')!
@@ -432,6 +606,7 @@ describe('OnlineModuleDetailModal', () => {
     stubCompilePost(() => pending)
     const w = mountModal()
     await flushPromises()
+    await review()
     buttonByText('编译')!.click()
     await flushPromises()
 
@@ -447,6 +622,8 @@ describe('OnlineModuleDetailModal', () => {
     expect(useOnlineTasksStore().modules[7]!.status).toBe('extracted')
     expect(document.body.querySelector('[data-testid="task-progress"]')).toBeNull()
     expect(document.body.textContent).toContain('已编译为模组 #42')
+    expect(reviewBox().checked).toBe(false)
+    await review()
     expect(buttonByText('重新编译')!.disabled).toBe(false)
     expect(detailGets()).toBe(2)
     expect(w.emitted('changed')).toHaveLength(1)
@@ -474,6 +651,8 @@ describe('OnlineModuleDetailModal', () => {
     await flushPromises()
     expect(document.body.querySelector('[data-testid="task-progress"]')).toBeNull()
     expect(document.body.textContent).toContain('已编译为模组 #42')
+    expect(reviewBox().checked).toBe(false)
+    await review()
     expect(buttonByText('重新编译')!.disabled).toBe(false)
     expect(buttonByText('上传')!.disabled).toBe(false)
     expect(w.emitted('changed')).toHaveLength(1)
@@ -497,6 +676,8 @@ describe('OnlineModuleDetailModal', () => {
     await flushPromises()
     expect(document.body.textContent).toContain('最近一次任务失败：模组编译失败: 逻辑审查未通过')
     expect(document.body.textContent).toContain('已编译为模组 #5')
+    expect(reviewBox().checked).toBe(false)
+    await review()
     expect(buttonByText('重新编译')!.disabled).toBe(false)
     expect(w.emitted('changed')).toHaveLength(1)
     expect(toastPairs()).toStrictEqual([['雨夜档案：模组编译失败: 逻辑审查未通过', 'error']])
@@ -729,6 +910,7 @@ describe('OnlineModuleDetailModal', () => {
     const w = mountModal()
     await flushPromises()
     expect(document.body.textContent).toContain('最近一次任务失败：压缩包损坏')
+    await review()
     expect(buttonByText('编译')!.disabled).toBe(false)
     w.unmount()
 
@@ -758,6 +940,17 @@ describe('OnlineModuleDetailModal', () => {
     expect(calls.length).toBe(n)
   })
 
+  test('上传前说明整份 PDF 可能在编译审核前交给第三方识别，并列出可选材料格式', async () => {
+    routes['GET /api/admin/online-modules/7'] = detail()
+    const w = mountModal()
+    await flushPromises()
+    expect(document.body.textContent).toContain('编译审核前就会整份上传至 MinerU')
+    expect(document.body.textContent).toContain('直传 PDF 不走 OCR')
+    const input = document.body.querySelector<HTMLInputElement>('input[type="file"]')!
+    expect(input.accept.split(',')).toEqual(expect.arrayContaining(['.txt', '.md', '.markdown', '.png', '.jpg', '.jpeg']))
+    w.unmount()
+  })
+
   test('上传：扩展名不合法时提示且不发请求', async () => {
     routes['GET /api/admin/online-modules/7'] = detail()
     const w = mountModal()
@@ -767,7 +960,7 @@ describe('OnlineModuleDetailModal', () => {
     buttonByText('上传')!.click()
     await flushPromises()
     expect(calls.some((c) => c.path.endsWith('/archive'))).toBe(false)
-    expect(useUiStore().toasts.map((t) => t.message)).toStrictEqual(['仅支持 .zip / .docx / .pdf 格式'])
+    expect(useUiStore().toasts.map((t) => t.message)).toStrictEqual([expect.stringContaining('仅支持 .zip')])
     w.unmount()
   })
 })

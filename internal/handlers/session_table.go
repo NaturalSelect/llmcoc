@@ -696,7 +696,8 @@ type debriefResponse struct {
 	Evaluation   *models.EvaluationContent `json:"evaluation"`
 	DiceStats    []debriefDiceStat         `json:"dice_stats"`
 	CluesFound   int64                     `json:"clues_found"`
-	TotalClues   int                       `json:"total_clues"`
+	TotalClues   *int                      `json:"total_clues"`
+	SourceBacked bool                      `json:"source_backed"`
 	Truth        debriefTruth              `json:"truth"`
 }
 
@@ -731,9 +732,11 @@ func GetSessionDebrief(c *gin.Context) {
 		evalPtr = &content
 	}
 
-	var cluesFound int64
-	// NOTE: 只数 KP 登记的线索（user_id 为空），玩家自己往线索板添加的条目不算已发现，否则可以刷高数字。
-	models.DB.Model(&models.SessionClue{}).Where("session_id = ? AND user_id IS NULL", session.ID).Count(&cluesFound)
+	var discoveries []models.SessionClue
+	if err := models.DB.Where("session_id = ? AND user_id IS NULL", session.ID).Order("id").Find(&discoveries).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "读取已发现线索失败"})
+		return
+	}
 
 	var eventMsgs []models.Message
 	models.DB.Where("session_id = ? AND kind = ?", session.ID, models.MessageKindEvent).
@@ -790,14 +793,23 @@ func GetSessionDebrief(c *gin.Context) {
 		})
 	}
 
+	var totalClues *int
+	if session.Scenario.SourceBacked {
+		for _, clue := range discoveries {
+			truth.Clues = append(truth.Clues, models.ClueData{Summary: clue.Title + "：" + clue.Content, Source: clue.Source})
+		}
+	} else {
+		totalClues = new(len(sc.Clues))
+	}
 	c.JSON(http.StatusOK, debriefResponse{
 		SessionName:  session.Name,
 		ScenarioName: session.Scenario.Name,
 		EndedAt:      session.UpdatedAt,
 		Evaluation:   evalPtr,
 		DiceStats:    diceStats,
-		CluesFound:   cluesFound,
-		TotalClues:   len(sc.Clues),
+		CluesFound:   int64(len(discoveries)),
+		TotalClues:   totalClues,
+		SourceBacked: session.Scenario.SourceBacked,
 		Truth:        truth,
 	})
 }

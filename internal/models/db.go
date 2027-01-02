@@ -95,6 +95,8 @@ func SchemaModels() []any {
 		&CharacterDraft{},
 		&Scenario{},
 		&ScenarioGenerationLog{},
+		&ScenarioSource{},
+		&ScenarioSourceFile{},
 		&GameSession{},
 		&StorytellerPreset{},
 		&SessionPlayer{},

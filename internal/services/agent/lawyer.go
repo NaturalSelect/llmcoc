@@ -403,7 +403,7 @@ func runLawyer(ctx context.Context, h agentHandle, situation string) []LawyerRes
 	// 由 response 工具的 dispatch 分支写入，循环成功结束后作为最终裁定返回。
 	var rulingText string
 
-	debugf("Lawyer", "question=%s", situation)
+	debugf("Lawyer", "question_bytes=%d", len(situation))
 
 	// NOTE: 运行时读取 balance_rules 并注入用户消息；空值不注入任何规则段。
 	balanceRules := strings.TrimSpace(models.GetSiteSetting("balance_rules", models.DefaultBalanceRules))
@@ -434,7 +434,7 @@ func runLawyer(ctx context.Context, h agentHandle, situation string) []LawyerRes
 				return toolOutcome{reject: fmt.Sprintf("SYSTEM REJECT: search_cache 参数不是合法JSON：%v", err)}
 			}
 			query := strings.TrimSpace(args.Keyword)
-			debugf("Lawyer", "search_cache query=%q", query)
+			debugf("Lawyer", "search_cache query_bytes=%d", len(query))
 			matches := searchLawyerCache(ctx, query, 10)
 			// NOTE: 向量命中回显相似度，标签兜底命中回显"命中标签数/查询标签数"，让模型能自己判断相关度；
 			// 标签匹配只要有1个标签命中就会返回，低分结果基本是噪声。
@@ -494,7 +494,7 @@ func runLawyer(ctx context.Context, h agentHandle, situation string) []LawyerRes
 				return toolOutcome{reject: fmt.Sprintf("SYSTEM REJECT: grep 的 %v，请用 list_files 查看可用路径。", err)}
 			}
 			searchedRulebook = true
-			alog.Debug("lawyer grep", "path", args.Path, "keyword", keyword, "hits", len(hits))
+			alog.Debug("lawyer grep", "keyword_bytes", len(keyword), "hits", len(hits))
 			result := fmt.Sprintf("【grep %s：%d 条命中】", args.Path, len(hits))
 			if len(hits) > 0 {
 				result += "\n" + formatGrepResults(hits)
@@ -550,7 +550,7 @@ func runLawyer(ctx context.Context, h agentHandle, situation string) []LawyerRes
 				return toolOutcome{reject: "SYSTEM REJECT: save_cache 的 cache_key 和 ruling 都不能为空。"}
 			}
 			saveLawyerCacheEntry(ctx, key, ruling)
-			debugf("Lawyer", "save_cache key=%s ruling=%s", key, ruling)
+			debugf("Lawyer", "save_cache ruling_bytes=%d", len(ruling))
 			return toolOutcome{result: "[缓存] 裁定已保存到缓存。"}
 
 		case toolNameLawyerResponse:
@@ -563,7 +563,7 @@ func runLawyer(ctx context.Context, h agentHandle, situation string) []LawyerRes
 				return toolOutcome{reject: "SYSTEM REJECT: response 的 ruling 不能为空。"}
 			}
 			rulingText = ruling
-			debugf("Lawyer", "response ruling=%s", ruling)
+			debugf("Lawyer", "response ruling_bytes=%d", len(ruling))
 			return toolOutcome{result: ruling, done: true}
 		}
 		return toolOutcome{reject: fmt.Sprintf("SYSTEM REJECT: 未知工具 %q，此阶段不允许调用。", call.Name)}

@@ -76,9 +76,9 @@ func TestKeeperPromptRendering(t *testing.T) {
 	g.Session.Scenario.Content.Data.Scenes = []models.SceneData{
 		{ID: "cellar", Name: "地窖", OnEnter: &models.SceneEnterRule{RequiresAll: []string{"key_found"}}},
 	}
-	head := buildKPHead(g, renderKPPersona(g.Session))
+	head := buildKPHead(g, renderKPPersona(g.Session), nil)
 	opening := buildKPTurnOpening(g, 1, nil, "", nil, nil)
-	if !msgsEqualIgnoringBreakpoint(head, buildKPHead(g, renderKPPersona(g.Session))) {
+	if !msgsEqualIgnoringBreakpoint(head, buildKPHead(g, renderKPPersona(g.Session), nil)) {
 		t.Error("同一房间的默认人设、手册和剧本必须逐字稳定")
 	}
 	handbook := head[1].Content
@@ -119,12 +119,12 @@ func TestDeepSeekKeeperPrompt(t *testing.T) {
 		handles := map[models.AgentRole]agentHandle{role: {config: cfg}}
 		cm := &ContextManager{}
 		persona := renderKPPersona(g.Session)
-		configureDirector(cm, g, handles)
+		configureDirector(cm, g, handles, nil)
 		if cm.Build()[0].Content != persona {
 			t.Fatalf("%s 关闭附加提示时应直接使用 Erica 人设", role)
 		}
 		cfg.WithJailbreak = true
-		configureDirector(cm, g, handles)
+		configureDirector(cm, g, handles, nil)
 		system := cm.Build()[0].Content
 		if system == persona || strings.Count(system, persona) != 1 {
 			t.Fatalf("%s 附加提示应保留完整的房间人设", role)
@@ -809,7 +809,7 @@ func TestBuildKPHeadScenarioNPCRenderingIsDeterministic(t *testing.T) {
 
 	var first string
 	for i := 0; i < 20; i++ {
-		msgs := buildKPHead(gctx, "system")
+		msgs := buildKPHead(gctx, "system", nil)
 		if len(msgs) < 3 {
 			t.Fatalf("buildKPHead应返回system+手册+scenario三条消息,got %d", len(msgs))
 		}
@@ -838,7 +838,7 @@ func TestBuildKPHeadInjectsIntro(t *testing.T) {
 				},
 			},
 		}
-		return buildKPHead(gctx, "system")[2].Content
+		return buildKPHead(gctx, "system", nil)[2].Content
 	}
 
 	got := build("  1924年9月3日傍晚六点，你们抵达镇图书馆一层大厅。  ")
@@ -852,9 +852,9 @@ func TestBuildKPHeadInjectsIntro(t *testing.T) {
 
 func TestStorytellerReplacesOnlyEricaPersonalityAndAddsPacingToHandbook(t *testing.T) {
 	g := GameContext{}
-	base := buildKPHead(g, renderKPPersona(g.Session))
+	base := buildKPHead(g, renderKPPersona(g.Session), nil)
 	g.Session.Storyteller.Data = &models.StorytellerSnapshot{Personality: "测试性格", Pacing: "测试节奏"}
-	head := buildKPHead(g, renderKPPersona(g.Session))
+	head := buildKPHead(g, renderKPPersona(g.Session), nil)
 	if len(head) != 3 || head[0].Role != "system" || head[1].Role != "user" || head[2].Role != "user" || head[2].Content != base[2].Content {
 		t.Fatal("切换主持风格不应改变消息结构或剧本")
 	}
@@ -867,7 +867,7 @@ func TestStorytellerReplacesOnlyEricaPersonalityAndAddsPacingToHandbook(t *testi
 	if strings.Count(head[1].Content, pacing) != 1 || strings.Replace(head[1].Content, pacing, "", 1) != base[1].Content {
 		t.Error("手册只能增加一次节奏偏好，不得改写其他守则")
 	}
-	if !msgsEqualIgnoringBreakpoint(head, buildKPHead(g, renderKPPersona(g.Session))) {
+	if !msgsEqualIgnoringBreakpoint(head, buildKPHead(g, renderKPPersona(g.Session), nil)) {
 		t.Error("同一房间的预设渲染结果必须稳定")
 	}
 }
@@ -876,7 +876,7 @@ func TestStorytellerReplacesOnlyEricaPersonalityAndAddsPacingToHandbook(t *testi
 func TestBuildKPHeadLayout(t *testing.T) {
 	gctx := GameContext{Session: models.GameSession{Scenario: models.Scenario{Name: "测试剧本"}}}
 	const sys = "JAILBREAK_WRAPPED_PERSONA"
-	head := buildKPHead(gctx, sys)
+	head := buildKPHead(gctx, sys, nil)
 	if len(head) != 3 {
 		t.Fatalf("head should have 3 messages, got %d", len(head))
 	}
@@ -892,7 +892,7 @@ func TestBuildKPHeadLayout(t *testing.T) {
 	if head[2].Role != "user" || !strings.Contains(head[2].Content, "<scenario>") {
 		t.Errorf("head[2] should be the scenario, got %.80q", head[2].Content)
 	}
-	again := buildKPHead(gctx, sys)
+	again := buildKPHead(gctx, sys, nil)
 	for i := range head {
 		if head[i].Content != again[i].Content {
 			t.Errorf("head[%d] must be byte-stable across calls", i)

@@ -1,5 +1,5 @@
 import type { AgentFormState, ProviderConfig } from '@/api/adminTypesCore'
-import { agentLabel } from './agentRoles'
+import { agentLabel, isKeeperRole } from './agentRoles'
 
 export function isPainterRole(role: string): boolean {
   return role === 'painter' || role === 'painter_nsfw' || role === 'painter_hq'
@@ -15,7 +15,7 @@ export function isSystemOneRole(role: string): boolean {
 
 // NOTE: Director、director_nsfw 和 companion 都按上下文窗口触发 LLM 总结，其余角色不显示该输入框
 export function hasContextWindow(role: string): boolean {
-  return role === 'director' || role === 'director_nsfw' || role === 'companion'
+  return isKeeperRole(role) || role === 'companion'
 }
 
 export function contextWindowPlaceholder(role: string): string {
@@ -52,6 +52,7 @@ export function buildSavePayload(ag: AgentFormState, providers: readonly Provide
     disable_temperature: ag.disable_temperature || false,
     ...responsesFlags(ag, providers),
     supports_pdf_input: ag.supports_pdf_input,
+    ...(isKeeperRole(ag.role) ? { supports_image_input: ag.supports_image_input } : {}),
     image_via_chat: ag.image_via_chat || false,
     diffusion_mode: ag.diffusion_mode || false,
     with_jailbreak: ag.with_jailbreak || false,

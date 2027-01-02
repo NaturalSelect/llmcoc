@@ -22,7 +22,7 @@ import {
   responsesAvailability,
   savedMessage,
 } from './agentActions'
-import { agentDesc, agentLabel } from './agentRoles'
+import { agentDesc, agentLabel, isKeeperRole } from './agentRoles'
 
 const props = defineProps<{ initial: AgentFormState; providers: ProviderConfig[] }>()
 const ui = useUiStore()
@@ -154,13 +154,23 @@ const pinging = () => pingingKey.value === pingLoadingKey(form)
         <input v-model="form.with_jailbreak" type="checkbox" class="mt-1 accent-accent" />
         <span>启用越狱提示词（在该 Agent 提示词外包裹破限内容，降低模型因审查拒绝创作黑暗/成人向剧情的概率）</span>
       </label>
+      <label v-if="isKeeperRole(form.role)" class="flex cursor-pointer items-start gap-2">
+        <input v-model="form.supports_image_input" name="supports_image_input" type="checkbox" class="mt-1 accent-accent" />
+        <span>
+          <span class="block text-fg">支持图片输入</span>
+          <span class="block text-xs text-fg-subtle">
+            仅在模型和网关支持图片输入时开启。只有本轮实际主持的守秘人（KP）能查阅私有模组图片，图片会发送给该角色的提供商。
+            普通与成人向守秘人分别设置；关闭时只能参考可用文字和图片信息，不能看到图像内容。
+          </span>
+        </span>
+      </label>
       <label v-if="form.role === 'compiler' || form.role === 'architect'" class="flex cursor-pointer items-start gap-2">
         <input v-model="form.supports_pdf_input" name="supports_pdf_input" type="checkbox" class="mt-1 accent-accent" />
         <span>
           <span class="block text-fg">支持直接读取 PDF</span>
           <span class="block text-xs text-fg-subtle">
-            仅在所选模型及网关确实支持 PDF 输入时勾选。编译线上模组时，管理员明确确认后，整份原始 PDF 会发送给配置的提供商。
-            所有读取 PDF 的 Agent 都必须支持 PDF 输入；Architect 负责上传分析，也在 Compiler 不可用时接手编译。
+            仅在模型和网关支持 PDF 输入时开启。直传要求 Architect 和实际提取开团信息的角色都支持 PDF。默认由 Compiler 提取，不可用时由 Architect 接手。
+            管理员审核确认后，只有选为主文档的直传 PDF 会整份发送给提取模型。补充材料不随请求发送。守秘人的图片输入需另行开启。
           </span>
         </span>
       </label>

@@ -10,10 +10,11 @@ import (
 )
 
 const (
-	npcDiaryOpen       = "<npc_diary>"
-	npcDiaryClose      = "</npc_diary>"
-	diarySummaryPrefix = `<story_so_far diary_omitted="true" `
-	hintSummaryPrefix  = `<story_so_far hint_omitted="true" `
+	npcDiaryOpen        = "<npc_diary>"
+	npcDiaryClose       = "</npc_diary>"
+	diarySummaryPrefix  = `<story_so_far diary_omitted="true" `
+	hintSummaryPrefix   = `<story_so_far hint_omitted="true" `
+	sourceSummaryPrefix = `<story_so_far source_omitted="true" `
 )
 
 func relationHistory(players []models.SessionPlayer, character, npc string) string {
@@ -68,7 +69,15 @@ func carriesHintContext(role, content string) bool {
 		(role == "tool" && strings.HasPrefix(content, toolResultOpen+`name="`+string(ToolHint)+`"`))
 }
 
-// NOTE: 私记或短笺可能已被总结，但剩余单元的推理仍可能引用它们。
+func sourceLookup(name string) bool {
+	switch ToolCallType(name) {
+	case ToolGrepStory, ToolReadStory, ToolListStoryFiles, ToolReadStoryImage:
+		return true
+	}
+	return false
+}
+
+// NOTE: 私记、短笺或原文可能已被总结，但剩余单元的推理仍可能引用它们。
 func directorSummaryPrefix(turns []models.TranscriptTurn) string {
 	for _, turn := range turns {
 		for _, m := range turn.Messages {
@@ -81,7 +90,13 @@ func directorSummaryPrefix(turns []models.TranscriptTurn) string {
 			if carriesHintContext(m.Role, m.Content) {
 				return hintSummaryPrefix
 			}
+			if m.Role == "user" && strings.HasPrefix(m.Content, sourceSummaryPrefix) {
+				return sourceSummaryPrefix
+			}
 			for _, call := range m.ToolCalls {
+				if sourceLookup(call.Name) {
+					return sourceSummaryPrefix
+				}
 				if call.Name == string(ToolHint) {
 					return hintSummaryPrefix
 				}
@@ -92,12 +107,12 @@ func directorSummaryPrefix(turns []models.TranscriptTurn) string {
 }
 
 // NOTE: 旧回执会原样回显短笺，早期还没有工具名信封，只能按调用 ID 配对。
-func redactKeeperHint(m *llm.ChatMessage, pending map[string]bool) bool {
+func redactKeeperReference(m *llm.ChatMessage, pending map[string]string) bool {
 	switch m.Role {
 	case "assistant":
 		found := false
 		for i, call := range m.ToolCalls {
-			if call.Name != string(ToolHint) {
+			if call.Name != string(ToolHint) && !sourceLookup(call.Name) {
 				continue
 			}
 			if !found {
@@ -105,14 +120,28 @@ func redactKeeperHint(m *llm.ChatMessage, pending map[string]bool) bool {
 				found = true
 			}
 			m.ToolCalls[i].Arguments = `{}`
-			pending[call.ID] = true
+			pending[call.ID] = call.Name
 		}
 		return found
 	case "tool":
-		if !pending[m.ToolCallID] && !carriesHintContext(m.Role, m.Content) {
+		name := pending[m.ToolCallID]
+		delete(pending, m.ToolCallID)
+		if name == "" {
+			if envelope, ok := strings.CutPrefix(m.Content, toolResultOpen+`name="`); ok {
+				name, _, _ = strings.Cut(envelope, `"`)
+			}
+		}
+		if sourceLookup(name) {
+			outcome := toolOutcome{result: "私有模组资料已省略。"}
+			if isToolRejected(m.Content) {
+				outcome.reject = "未取得模组资料。"
+			}
+			m.Content = renderDirectorToolResult(llm.ToolCall{Name: name}, outcome)
+			return true
+		}
+		if name != string(ToolHint) {
 			return false
 		}
-		delete(pending, m.ToolCallID)
 		outcome := toolOutcome{result: "主持短笺已省略。"}
 		if isToolRejected(m.Content) {
 			outcome.reject = "主持短笺未更新。"
@@ -120,11 +149,15 @@ func redactKeeperHint(m *llm.ChatMessage, pending map[string]bool) bool {
 		m.Content = renderDirectorToolResult(llm.ToolCall{Name: string(ToolHint)}, outcome)
 		return true
 	case "user":
+		if strings.HasPrefix(m.Content, sourceGuidePrefix) {
+			m.Content = "<scenario>原文模组资料已省略。</scenario>"
+			return true
+		}
 		if strings.HasPrefix(m.Content, kpHintOpen) {
 			_, m.Content, _ = strings.Cut(m.Content, kpHintClose)
 			return true
 		}
-		return strings.HasPrefix(m.Content, hintSummaryPrefix)
+		return strings.HasPrefix(m.Content, hintSummaryPrefix) || strings.HasPrefix(m.Content, sourceSummaryPrefix)
 	}
 	return false
 }
@@ -132,7 +165,7 @@ func redactKeeperHint(m *llm.ChatMessage, pending map[string]bool) bool {
 // NOTE: 只在请求副本上改，保留工具配对和公开部分。
 func redactKeeperContext(msgs []llm.ChatMessage) {
 	readPrivate := false
-	pendingHints := make(map[string]bool)
+	pending := make(map[string]string)
 	var sceneBatch []llm.ToolCall
 	publicScene := false
 	for i := range msgs {
@@ -141,7 +174,8 @@ func redactKeeperContext(msgs []llm.ChatMessage) {
 		if publicScene && m.Role == "user" && m.Content == loopReminder(sceneBatch) {
 			continue
 		}
-		if redactKeeperHint(m, pendingHints) {
+		m.Files = nil
+		if redactKeeperReference(m, pending) {
 			readPrivate = true
 		}
 		if redactProgression(m) {

@@ -2,6 +2,7 @@
 export interface Scenario {
   id: number
   name: string
+  source_backed?: boolean
   difficulty?: string
   min_players?: number
   max_players?: number

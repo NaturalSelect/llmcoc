@@ -14,6 +14,15 @@ import (
 // ErrEmptyLLMResponse 表示模型在耗尽内部重试后仍未返回任何文本或工具调用。
 var ErrEmptyLLMResponse = errors.New("LLM returned empty response")
 
+type singleToolAttemptKey struct{}
+
+// NOTE: 附件请求由调用方决定能否改用纯文本重试，不能在内部重发或丢失已开始输出的标记。
+func WithSingleToolAttempt(ctx context.Context) context.Context {
+	return context.WithValue(ctx, singleToolAttemptKey{}, true)
+}
+
+var ErrPartialToolResponse = errors.New("模型输出中断")
+
 // ChatMessage represents a single message in a conversation
 type ChatMessage struct {
 	Role    string `json:"role"`

@@ -155,6 +155,36 @@ func TestResponsesConversation_ExactTurnAndHTTPJSON(t *testing.T) {
 	checkResponsesSocketInput(t, frames[2].body, "", 4)
 }
 
+func TestResponsesConversation_OneShotImage(t *testing.T) {
+	server := newResponsesSocketTestServer(t, func(index int) ([]string, bool) {
+		return responsesSocketText(fmt.Sprintf("resp_%d", index), "收到"), false
+	})
+	var conversation Conversation
+	p := bindResponsesTest(t, &conversation, responsesSocketTestProvider(server.URL+"/v1", "test", "test-model", 1))
+	key := "room:director"
+	history := []ChatMessage{{Role: "system", Content: "主持"}, {Role: "user", Content: "第一轮"}}
+	answer, err := p.ChatWithTools(t.Context(), key, history, nil)
+	checkResponsesError(t, err)
+	history = append(history, ChatMessage{Role: "assistant", Content: answer.Content}, ChatMessage{Role: "user", Content: "查阅"})
+	image := ChatMessage{Role: "user", Content: "只在本轮附图", Files: []FileInput{{MediaType: "image/png", Filename: "map.png", Data: []byte("image")}}}
+	answer, err = p.ChatWithTools(WithSingleToolAttempt(t.Context()), key, append(history, image), nil)
+	checkResponsesError(t, err)
+	history = append(history, ChatMessage{Role: "assistant", Content: answer.Content}, ChatMessage{Role: "user", Content: "继续"})
+	_, err = p.ChatWithTools(t.Context(), key, history, nil)
+	checkResponsesError(t, err)
+	_, frames, posts := server.snapshot()
+	checkResponsesValue(t, 0, len(posts))
+	checkResponsesValue(t, 3, len(frames))
+	checkResponsesSocketInput(t, frames[1].body, "resp_0", 2)
+	checkResponsesSocketInput(t, frames[2].body, "", len(history))
+	for i, frame := range frames {
+		input := fmt.Sprint(frame.body["input"])
+		if strings.Contains(input, "input_image") != (i == 1) || strings.Contains(input, image.Content) != (i == 1) {
+			t.Errorf("第 %d 轮的一次性图片或说明不符", i+1)
+		}
+	}
+}
+
 func TestResponsesConversation_RefusalReplaysFullHistoryOnWebSocket(t *testing.T) {
 	server := newResponsesSocketTestServer(t, func(index int) ([]string, bool) {
 		if index == 1 {

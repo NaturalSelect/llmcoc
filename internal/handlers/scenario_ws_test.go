@@ -92,7 +92,7 @@ func TestScenarioWSRejectsBadRequests(t *testing.T) {
 	}{
 		{"编译缺少故事全文", "/scenarios/compile-story/ws", map[string]any{"name": "测试模组"}, "StoryDocument"},
 		{"编译请求不是 JSON", "/scenarios/compile-story/ws", "not json", ""},
-		{"编译文档超过上限", "/scenarios/compile-story/ws", map[string]any{"story_document": strings.Repeat("a", maxStoryDocumentBytes+1)}, "500KB"},
+		{"编译文档超过上限", "/scenarios/compile-story/ws", map[string]any{"story_document": strings.Repeat("a", maxStoryDocumentBytes+1)}, "512 KiB"},
 		{"生成数量超过上限", "/scenarios/generate/ws", map[string]any{"count": maxScenarioGenCount + 1}, "不能超过"},
 		{"生成请求不是 JSON", "/scenarios/generate/ws", "{", ""},
 	}
