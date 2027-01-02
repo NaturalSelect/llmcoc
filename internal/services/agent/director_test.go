@@ -159,6 +159,7 @@ func TestKeeperGuidance(t *testing.T) {
 	persona := renderKPPersona(models.GameSession{})
 	handbook := renderKPHandbook(models.GameSession{})
 	scene := beginSceneTool().def.Description
+	ask := askPlayersTool().def.Description
 	for _, tc := range []struct {
 		name string
 		text string
@@ -169,19 +170,26 @@ func TestKeeperGuidance(t *testing.T) {
 		{"口头叙事", handbook, []string{"平常说得出口的中文", "不必凑齐声光气味", "别替 NPC 念出心事"}},
 		{"接话时机", kpTurnReminder, []string{"问一句就接一句", "不连开下一幕"}},
 		{"直接对白", kpTurnReminder, []string{"只说台词", "没说出口"}},
+		{"对话留白", ask, []string{"只接眼前这句话", "等玩家回答", "身世", "线索", "不替玩家动手"}},
 		{"听动静与等待", handbook, []string{"听听动静", "等他下来"}},
 		{"略过时间", kpTurnReminder, []string{"先用 `advance_time`", "读到回执"}},
 		{"持续行动", handbook, []string{"不必让人反复确认", "途中到期的事照常处理", "条件未满足，不提前掷骰"}},
 		{"行动前提", kpAnswerReminder, []string{"条件未满足，不替他尝试或掷骰"}},
 		{"动作夹着提议", kpAnswerReminder, []string{"袖子卷了，活还没干", "另有打算"}},
+		{"提议不结算为行动", kpAnswerReminder, []string{"即使对方答应", "耗时", "时钟"}},
+		{"兑现备选行动", kpAnswerReminder, []string{"把备选动作演出来"}},
+		{"等待有界", kpTurnReminder, []string{"等到", "到点交棒", "提前"}},
+		{"快进的截止点", advanceTimeTool().def.Description, []string{"玩家给的截止时刻", "待决选择", "先读回执", "提议"}},
+		{"时钟按实际触发条件结算", updateClockTool().def.Description, []string{"实际发生", "提议", "暗钟"}},
+		{"邀请不代表移动", updateLocationTool().def.Description, []string{"邀请", "不等于移动"}},
 		{"即兴与声明", handbook, []string{"玩家已声明的动作优先", "补写不算新的行动声明", "调查员须有本轮声明"}},
 		{"检定与后果", handbook, []string{"成败会改变处境", "手枪射击大失败", "炸膛", "走火"}},
 		{"防止伪造状态", handbook, []string{"自报骰值", "一次特许不自动延续", "不能凭空造关键线索", `status="rejected"`}},
 		{"保密", handbook, []string{"暗骰", "私人日记", "配图和图注", "whisper"}},
 		{"场景与配图", scene, []string{sceneOpen, sceneClose, "第三人称", "篇幅由你决定", "配图可选", "主动填写 `illustrations`"}},
-		{"自然交棒", askPlayersTool().def.Description, []string{`"question":""`, "不替玩家预设目的", "不例行追问"}},
+		{"自然交棒", ask, []string{`"question":""`, "不替玩家预设目的", "不例行追问"}},
 		{"公开结算", handbook, []string{"不夹结算数字", "不用再讲一遍"}},
-		{"桌边发言", narrateTool().def.Description, []string{"仍持有发言权", "ask_players"}},
+		{"桌边发言", narrateTool().def.Description, []string{"仍持有发言权", "直接用 `ask_players`"}},
 		{"结局结算", endGameTool().def.Description, []string{"<endings>", "触发条件已经满足", "settlement", "每位调查员"}},
 	} {
 		for _, want := range tc.want {
@@ -199,6 +207,11 @@ func TestDirectorKeepsPlayerDiscussionSeparateFromRulings(t *testing.T) {
 	ask := askPlayersTool().def
 	if !strings.Contains(ask.Description, "第一批单独调用") || !strings.Contains(companionSystemPrompt, "同伴在等你接话") {
 		t.Error("同伴间的纯对话应支持直接交棒")
+	}
+	dialogue := regexp.MustCompile(`\{[^{}]*"question":"[^"]+"[^{}]*\}`).FindString(ask.Description)
+	reply, err := decodeDirectorToolCall(policyCall(ask.Name, dialogue))
+	if err != nil || reply.Relay || len(reply.Targets) != 1 || len(reply.Options) != 0 || reply.Question == "" {
+		t.Errorf("日常对白示例应直接交给一人接话，不带建议或转交标记：%q", dialogue)
 	}
 	example := regexp.MustCompile(`\{[^{}]*"relay"[^{}]*\}`).FindString(ask.Description)
 	call, err := decodeDirectorToolCall(policyCall(ask.Name, example))
@@ -344,6 +357,10 @@ func TestAskPlayersOptionsAreOptInAndNarrateHasOnlyReply(t *testing.T) {
 	}
 	if ask.Properties["relay"].Type != "boolean" || slices.Contains(ask.Required, "relay") || !slices.Contains(ask.Required, "question") {
 		t.Error("relay 应为可选布尔值，question 仍为必填")
+	}
+	question := ask.Properties["question"].Description
+	if !strings.Contains(question, "一句台词") || !strings.Contains(question, "不续写场景") {
+		t.Error("点名的正文参数应鼓励直接用一句台词交棒，而不是续写场景")
 	}
 	options := ask.Properties["options"]
 	if options.Type != "array" || options.Items.Type != "string" || options.MaxItems != 2 || options.MinItems != 0 || slices.Contains(ask.Required, "options") {

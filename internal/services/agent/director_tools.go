@@ -366,14 +366,14 @@ func advanceTimeTool() scripterTool {
 	return scripterTool{
 		def: llm.ToolDefinition{
 			Name: string(ToolAdvanceTime),
-			Description: `推进游戏内时间。game_time 是推进之后的绝对时间，RFC 3339 本地时间，格式 YYYY-MM-DDTHH:MM，不带时区，例如 1924-09-03T21:30；必须不早于<now>里的当前时间，跨日时日期要进位。time_reason 说明推进依据(如调查员选择长时间休息、赶路等)。
-睡眠、等待和长途移动先核对各人的行动和中途触发，只快进相关玩家愿意略过的部分，最多到最早的相关事件或待决选择。先读回执再写抵达；推进时间不等于替人决定或结算恢复。
-调用示例：{"game_time":"1924-09-04T07:00","time_reason":"全队决定休息到早晨，期间没有待处理的事件或选择"}`,
+			Description: `推进游戏内时间。先对照 <now> 和各人的声明，确认实际耗时的事。仅仅提议做某事，不计入这件事的耗时。
+睡眠、等待和赶路只略过玩家同意的部分。玩家给的截止时刻、途中触发的事件、待决选择，以最早的为准。只说等到六点，六点人还没来就交棒，不再快进到他出现。先读回执再讲这段经历；推进时间不等于替人决定或结算恢复。
+调用示例：{"time_reason":"全队只等到傍晚六点，期间没有别的事发生","game_time":"1924-09-03T18:00"}`,
 			Parameters: jsonSchemaObject(`{
 				"type": "object",
 				"properties": {
-					"game_time": {"type": "string", "description": "推进之后的绝对时间，格式 YYYY-MM-DDTHH:MM，不带时区，不早于当前时间"},
-					"time_reason": {"type": "string", "description": "时间推进依据"}
+					"time_reason": {"type": "string", "description": "说明实际耗时的行动或事件、玩家给出的期限和停下的原因，没给期限就不写期限"},
+					"game_time": {"type": "string", "description": "停下时的绝对时间，RFC 3339 本地时间 YYYY-MM-DDTHH:MM，不带时区，跨日要进位，不早于当前时间，不越过期限"}
 				},
 				"required": ["game_time", "time_reason"]
 			}`),
@@ -575,7 +575,7 @@ func askPlayersTool() scripterTool {
 				"properties": {
 					"targets": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 1, "description": "被点名的调查员角色名，一次只能填一个"},
 					"relay": {"type": "boolean", "description": "仅同伴间纯对话交给另一位调查员接话时为true；通常省略"},
-					"question": {"type": "string", "description": "刚发完场景且无需补充时填空串，单独交棒，不用relay；同伴接话用relay也填空串。战斗或追逐时必须写明要回应什么。其余写全桌可见的新对白、回答或具体问题，不重述场景，不预设意图"},
+					"question": {"type": "string", "description": "刚发完场景且无需补充时填空串，单独交棒，不用relay；同伴接话用relay也填空串。战斗或追逐时必须写明要回应什么。日常接话写一句台词就能交棒，不续写场景。也可写全桌可见的回答或具体问题，不重述场景，不预设意图"},
 					"options": {"type": "array", "items": {"type": "string"}, "maxItems": 2, "description": "默认留空，只在被点名的玩家主动求建议时提供。只用角色已知且可公开的信息，写成第一人称、可直接发送的行动或台词。不预告结果、泄露机制或秘密，不替玩家表态，也不限定选择。"}
 				},
 				"required": ["targets", "question"]
@@ -606,7 +606,7 @@ func updateLocationTool() scripterTool {
 	return scripterTool{
 		def: llm.ToolDefinition{
 			Name: string(ToolUpdateLocation),
-			Description: `更新调查员当前所在位置。手册列出场景 ID 时用 scene_id 登记，new_location 是公开地标，不照抄含秘密的场景名。只看到坡上的石板就写“山坡”，不能提前写出暗道。有自动进度规则时，先登记并读回执，再写剧情或发言。拒绝时不要描述已经进入。
+			Description: `更新调查员当前所在位置。邀请或指路不等于移动，不能因为 NPC 先走就把调查员也带过去。手册列出场景 ID 时用 scene_id 登记，new_location 是公开地标，不照抄含秘密的场景名。只看到坡上的石板就写“山坡”，不能提前写出暗道。有自动进度规则时，先登记并读回执，再写剧情或发言。拒绝时不要描述已经进入。
 调用示例：{"character_name":"角色名","new_location":"图书馆二楼"}`,
 			Parameters: jsonSchemaObject(`{
 				"type": "object",
@@ -663,6 +663,7 @@ func updateClockTool() scripterTool {
 		def: llm.ToolDefinition{
 			Name: string(ToolUpdateClock),
 			Description: `创建、推进、调整或移除本局的危机时钟/模组机制追踪器(如<mechanics>中的仪式倒计时、反派警戒度、污染度、三重承认等)。
+【触发依据】对照实际发生的事和阶段条件。若要求调查员做了某事，提议、答应或你打算补写的动作都不算。明暗时钟都一样。
 【operate】advance(默认)：在当前格数上增减 delta(省略默认+1，可填负数回退)；若同名时钟尚未创建会自动创建。set：直接设定当前格数为 value(省略默认0)，适合开局建立 0/N 的时钟。remove：移除不再需要的时钟。
 【visible】true(默认)：公开时钟，玩家会在顶部危机条和调查手册中看到格数与阶段变化，营造紧迫感；false：暗钟，仅 KP 与管理员可见，不会向玩家暴露或产生公开事件，结团复盘时才会揭晓。更新已有时钟时省略 visible 会保持原可见性。
 【自动推断】clock_name 与模组 <mechanics> 名称一致时，新建可省略 max 和 description，后端会自动按模组阶段数与说明填充，并按当前格数匹配阶段标签(传入 stage 可覆盖)。
