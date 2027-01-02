@@ -27,6 +27,25 @@ func TestRegenerateTraits_ExcludesBackstory(t *testing.T) {
 	}
 }
 
+func TestGenerateCharacterPromptCacheKeys(t *testing.T) {
+	initSiteSettingTestDB(t)
+	chore := &sequentialFakeProvider{toolResponses: []llm.ToolChatResult{
+		{ToolCalls: []llm.ToolCall{fakeToolCall("ask", toolNameAskLawyer, `{"question":"体格如何？"}`)}},
+		{ToolCalls: []llm.ToolCall{fakeToolCall("done", toolNameRespond, `{"backstory":"记者","appearance":"短发","traits":"她很守时。","stats":{}}`)}},
+	}}
+	lawyer := &sequentialFakeProvider{toolResponses: lawyerDirectResponseToolResponses("体格匀称。")}
+	_, err := generateCharacterWith(t.Context(), newChoreTestHandle(chore), newLawyerTestHandle(lawyer), GenerateCharacterReq{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if keys := chore.recordedKeys; len(keys) != 2 || keys[0] != "nosession:chore" || keys[1] != keys[0] {
+		t.Errorf("整卡生成各轮应复用同一缓存键：%v", keys)
+	}
+	if keys := lawyer.recordedKeys; len(keys) != 2 || !strings.HasPrefix(keys[0], "nosession:lawyer:q") || keys[1] != keys[0] {
+		t.Errorf("同一次规则查询应复用独立的缓存键：%v", keys)
+	}
+}
+
 func TestCharacterTextLimits_Generation(t *testing.T) {
 	initSiteSettingTestDB(t)
 	if err := models.SetSiteSetting(models.CharacterAppearanceMaxCharsKey, "3"); err != nil {

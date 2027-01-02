@@ -422,7 +422,7 @@ func applyCacheBreakpoints(prompt fantasy.Prompt, tools []fantasy.Tool, explicit
 
 // buildProviderOptions 构造一次调用的 provider 专属选项：Anthropic 分支处理扩展思考
 // (自适应 effort 或固定 budget)与用户分流 metadata；Responses 分支处理 reasoning effort 与原生 prompt_cache_key；
-// OpenAI 兼容分支处理 reasoning_effort、session 级 prompt cache key，以及 tools 与 json_object 互斥的 response_format。
+// OpenAI 兼容分支处理 reasoning_effort、metadata 中的缓存键，以及 tools 与 json_object 互斥的 response_format。
 func (p *fantasyProvider) buildProviderOptions(ctx context.Context, cacheKey string, jsonMode, hasTools bool) fantasy.ProviderOptions {
 	if p.isAnthropic {
 		opts := &anthropic.ProviderOptions{}
@@ -441,9 +441,19 @@ func (p *fantasyProvider) buildProviderOptions(ctx context.Context, cacheKey str
 		return anthropic.NewProviderOptions(opts)
 	}
 
+	// NOTE: 人物卡生成等请求没有房间，仍要发送调用方指定的缓存键。
+	var user *string
+	if sid := sessionIDFromContext(ctx); sid != "" {
+		user = &sid
+		if cacheKey == "" {
+			cacheKey = sid
+		}
+		log.Debug("using session for prompt cache", "session", sid, "model", p.model)
+	}
+
 	if p.isResponses {
 		store := false
-		opts := &fantasyopenai.ResponsesProviderOptions{Store: &store}
+		opts := &fantasyopenai.ResponsesProviderOptions{Store: &store, User: user}
 		if p.responsesSettings.Fast {
 			tier := fantasyopenai.ServiceTierFast
 			opts.ServiceTier = &tier
@@ -452,39 +462,21 @@ func (p *fantasyProvider) buildProviderOptions(ctx context.Context, cacheKey str
 			effort := fantasyopenai.ReasoningEffort(p.reasoningEffort)
 			opts.ReasoningEffort = &effort
 		}
-		if sessionID := sessionIDFromContext(ctx); sessionID != "" {
-			opts.User = &sessionID
-			log.Debug("using session for prompt cache", "session", sessionID, "model", p.model)
-			// NOTE: prompt_cache_key 必须按 agent 角色/NPC 实例隔离，避免跨 agent 缓存污染。
-			cacheKeyValue := cacheKey
-			if cacheKeyValue == "" {
-				cacheKeyValue = sessionID
-			}
-			opts.PromptCacheKey = &cacheKeyValue
+		if cacheKey != "" {
+			opts.PromptCacheKey = &cacheKey
 		}
 		return fantasyopenai.NewResponsesProviderOptions(opts)
 	}
 
-	opts := &openaicompat.ProviderOptions{}
+	opts := &openaicompat.ProviderOptions{User: user}
 	if p.reasoningEffort != "" {
 		effort := fantasyopenai.ReasoningEffort(p.reasoningEffort)
 		opts.ReasoningEffort = &effort
 	}
 
 	extraBody := map[string]any{}
-	metadata := map[string]string{}
-	if sessionID := sessionIDFromContext(ctx); sessionID != "" {
-		opts.User = &sessionID
-		log.Debug("using session for prompt cache", "session", sessionID, "model", p.model)
-		// NOTE: prompt_cache_key 必须按 agent 角色/NPC 实例隔离，避免跨 agent 缓存污染。
-		cacheKeyValue := cacheKey
-		if cacheKeyValue == "" {
-			cacheKeyValue = sessionID
-		}
-		metadata["prompt_cache_key"] = cacheKeyValue
-	}
-	if len(metadata) > 0 {
-		extraBody["metadata"] = metadata
+	if cacheKey != "" {
+		extraBody["metadata"] = map[string]string{"prompt_cache_key": cacheKey}
 	}
 	if !hasTools && jsonMode {
 		// NOTE: tools 与 json_object 的 response_format 互斥，原生 function calling 场景下

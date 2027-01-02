@@ -64,6 +64,9 @@ func (h agentHandle) roleName() string {
 
 // cacheKey 组成 sessionID:role,用于 prompt cache 隔离。
 func (h agentHandle) cacheKey(sessionID string) string {
+	if sessionID == "" {
+		sessionID = "nosession"
+	}
 	return sessionID + ":" + h.roleName()
 }
 

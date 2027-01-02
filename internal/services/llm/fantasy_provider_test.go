@@ -1062,6 +1062,41 @@ func TestFantasyProvider_OpenAICompatEndToEnd_Success(t *testing.T) {
 	}
 }
 
+func TestFantasyProviderPromptCacheKeyWithoutSession(t *testing.T) {
+	const key = "nosession:chore"
+	for _, test := range []struct {
+		kind providerKind
+		path string
+	}{
+		{kindOpenAICompat, "metadata.prompt_cache_key"},
+		{kindResponses, "prompt_cache_key"},
+	} {
+		t.Run(test.path, func(t *testing.T) {
+			srv, captured := newFakeChatCompletionsServer(t, func(w http.ResponseWriter, _ *http.Request, _ int) {
+				if test.kind == kindResponses {
+					writeResponsesText(w, []string{"ok"}, 1, 1, 0)
+					return
+				}
+				writeSSEChatCompletion(w, []string{"ok"}, "stop", map[string]any{"prompt_tokens": 1, "completion_tokens": 1})
+			})
+			p, err := newFantasyProvider(test.kind, "test-key", srv.URL, "gpt-4o", 0, 0, false, "", 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := p.ChatWithTools(t.Context(), key, []ChatMessage{{Role: "user", Content: "hi"}}, nil); err != nil {
+				t.Fatal(err)
+			}
+			body := decodeBody(t, captured.body)
+			if got := jsonPath(body, test.path); got != key {
+				t.Errorf("%s = %v, want %q", test.path, got, key)
+			}
+			if _, ok := body["user"]; ok {
+				t.Errorf("unexpected user without session: %v", body["user"])
+			}
+		})
+	}
+}
+
 func TestFantasyProviderSendsAttachmentsAfterToolResults(t *testing.T) {
 	for _, test := range []struct {
 		name  string
