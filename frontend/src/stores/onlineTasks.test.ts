@@ -384,6 +384,28 @@ describe('onlineTasks store：编译日志', () => {
     expect(s.compileLines(1)[0]).toBe('L205')
   })
 
+  test('清空只移除已删除的条目，迟到的任务和日志不能恢复它们', async () => {
+    const s = useOnlineTasksStore()
+    s.acquire()
+    const ws = FakeWebSocket.last
+    ws.recv({ type: 'snapshot', data: { modules: [mod(1), mod(2)] } })
+    logFrame(1, 0)
+    gated = true
+    logBodies[2] = { base: 0, lines: ['迟到的日志'] }
+    const pendingLog = s.loadCompileLog(2)
+    ws.recv({ type: 'module', data: downloading(3) })
+    ws.recv({ type: 'cleared', data: { ids: [1, 2] } })
+    releaseAll()
+    expect(await pendingLog).toBe(false)
+    logFrame(1, 1)
+    expect(s.upsertModule(downloading(2))).toBe(false)
+    expect(s.compileLines(1)).toStrictEqual([])
+    expect(s.compileLines(2)).toStrictEqual([])
+    expect(Object.keys(s.modules)).toStrictEqual(['3'])
+    s.release()
+    expect(s.clearedIds.size).toBe(0)
+  })
+
   test('deleted 帧丢掉该模组的日志，其他模组不受影响', () => {
     const s = useOnlineTasksStore()
     s.acquire()

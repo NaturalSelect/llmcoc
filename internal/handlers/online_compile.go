@@ -266,10 +266,12 @@ func (s *onlineLogStore) snapshot(id uint) (int, []string) {
 	return b.base, append([]string(nil), b.lines...)
 }
 
-func (s *onlineLogStore) drop(id uint) {
+func (s *onlineLogStore) drop(ids ...uint) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	delete(s.bufs, id)
+	for _, id := range ids {
+		delete(s.bufs, id)
+	}
 }
 
 // logOnlineCompile 给日志行加上时间前缀，写进缓冲并推送给在线的管理员页面。

@@ -11,13 +11,14 @@ import PaperCard from '@/components/base/PaperCard.vue'
 import StampBadge from '@/components/base/StampBadge.vue'
 import { formatTime, moduleMetaLine, statusLabel, statusTone } from './onlineModules'
 
-const props = defineProps<{ items: OnlineModule[]; page: number; pageSize: number; total: number; totalPages: number }>()
+const props = defineProps<{ items: OnlineModule[]; page: number; pageSize: number; total: number; totalPages: number; clearing?: boolean }>()
 const emit = defineEmits<{
   goto: [page: number]
   refresh: []
   pageSize: [size: number]
   view: [id: number]
   delete: [module: OnlineModule]
+  clear: []
 }>()
 
 // NOTE: PaginationBar 用 v-model:page 给出目标页码，这里原样交给上层的 goto（跳转可以跨多页），页码本身仍由上层的分页列表维护
@@ -46,6 +47,12 @@ function byline(m: OnlineModule): string {
       <template #before>
         <PageSizeSelect :model-value="pageSize" @update:model-value="emit('pageSize', $event)" />
       </template>
+      <template #after>
+        <BaseButton variant="danger" size="sm" :disabled="total === 0" :loading="clearing" @click="emit('clear')">
+          <Trash2 v-if="!clearing" :size="16" :stroke-width="1.75" />
+          清空所有线上模组
+        </BaseButton>
+      </template>
     </PagerHeader>
 
     <EmptyState v-if="items.length === 0">还没有下载过线上模组，到「浏览线上」里挑一个吧</EmptyState>
@@ -65,7 +72,7 @@ function byline(m: OnlineModule): string {
             <Eye :size="16" :stroke-width="1.75" />
             详情
           </BaseButton>
-          <BaseButton variant="danger" size="sm" @click="emit('delete', m)">
+          <BaseButton variant="danger" size="sm" :disabled="clearing" @click="emit('delete', m)">
             <Trash2 :size="16" :stroke-width="1.75" />
             删除
           </BaseButton>

@@ -2,7 +2,7 @@ package handlers
 
 // NOTE: 线上模组的后台任务和管理员实时推送。下载、上传提取（含慢速的 OCR）和编译都在后台协程里跑，
 // 进度经 GET /api/admin/online-modules/ws 推给所有在线的管理员页面。推送协议很简单：
-// 连接后第一帧是全量快照，之后只有 module（upsert）、deleted、download_failed（下载失败且条目已被移除）和 log（编译日志的一行）四种帧，没有序号和重放，
+// 连接后第一帧是快照，之后推送 module（更新）、deleted（删除）、cleared（批量清空）、download_failed（下载失败并移除）和 log（编译日志），没有序号和重放，
 // 掉线重连就拿一份新快照，日志另走 GET /:id/compile-log 补拉。客户端不会发数据帧，读循环只负责控制帧和超时（复用房间 WebSocket 的实现）。
 
 import (
@@ -139,6 +139,13 @@ func (h *onlineHub) publishDeleted(id uint) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.broadcastLocked(onlineFrame{Type: "deleted", Data: gin.H{"id": id}})
+}
+
+// NOTE: 一次清空只推一帧，逐条推送会挤满订阅队列。
+func (h *onlineHub) publishCleared(ids []uint) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.broadcastLocked(onlineFrame{Type: "cleared", Data: gin.H{"ids": ids}})
 }
 
 // publishDownloadFailed 推送「下载失败，条目已被移除」：带上来源条目 id 和标题，前端据此提示原因并把列表行还原成可重新下载。

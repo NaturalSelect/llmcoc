@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Download, ExternalLink, Eye, Search, TriangleAlert } from '@lucide/vue'
-import { onMounted, reactive, ref } from 'vue'
+import { onMounted, reactive, ref, watch } from 'vue'
 import type { BrowseItem, BrowsePage, DownloadFailure, OnlineModule } from '@/api/adminTypesOnline'
 import { api } from '@/api/client'
 import PagerHeader from '@/components/admin/shared/PagerHeader.vue'
@@ -12,6 +12,7 @@ import PaginationBar from '@/components/base/PaginationBar.vue'
 import PaperCard from '@/components/base/PaperCard.vue'
 import Skeleton from '@/components/base/Skeleton.vue'
 import StampBadge from '@/components/base/StampBadge.vue'
+import { useOnlineTasksStore } from '@/stores/onlineTasks'
 import { useUiStore } from '@/stores/ui'
 import {
   DOWNLOAD_FAILED_HINT,
@@ -30,6 +31,7 @@ const BASE = '/api/admin/online-modules'
 
 const emit = defineEmits<{ open: [id: number] }>()
 const ui = useUiStore()
+const tasks = useOnlineTasksStore()
 
 const keyword = ref('')
 // 翻页和刷新沿用已提交的搜索词，输入框里还没提交的内容不生效
@@ -58,6 +60,7 @@ async function load(p: number = page.value): Promise<void> {
     const resp = await api<BrowsePage>('GET', `${BASE}/browse${query}`)
     if (seq !== latest) return
     items.value = resp.items || []
+    removeCleared()
     page.value = Math.max(1, Number(resp.page || p))
     totalPages.value = Math.max(1, Number(resp.total_pages || 1))
     total.value = Math.max(0, Number(resp.total_elements || 0))
@@ -81,6 +84,7 @@ function search() {
 
 // 本地条目的状态变化（下载、放行、上传、编译）同步到列表行，不重新请求来源站
 function applyModule(m: OnlineModule): void {
+  if (tasks.clearedIds.has(m.id)) return
   for (const it of items.value) {
     if (it.keyId !== m.source_key) continue
     it.local = { id: m.id, status: m.status, scenario_id: m.scenario_id, stage: m.stage }
@@ -98,14 +102,20 @@ function applyDownloadFailed(f: DownloadFailure): void {
   }
 }
 
-function applyDeleted(id: number): void {
+function applyDeleted(ids: ReadonlySet<number>): void {
   for (const it of items.value) {
-    if (it.local?.id === id) {
+    if (it.local && ids.has(it.local.id)) {
       it.local = null
       delete failures[it.keyId]
     }
   }
 }
+
+function removeCleared(): void {
+  applyDeleted(tasks.clearedIds)
+}
+
+watch(() => tasks.clearedIds.size, removeCleared)
 
 async function download(item: BrowseItem) {
   if (busy(item)) return
@@ -114,7 +124,7 @@ async function download(item: BrowseItem) {
   try {
     const m = await api<OnlineModule>('POST', `${BASE}/download`, toCnmodsItem(item))
     // NOTE: 失败得很快时失败帧可能比 202 先到，此时条目已被移除，不能再按 202 把它标成下载中
-    if (item.keyId in failures) return
+    if (item.keyId in failures || tasks.clearedIds.has(m.id)) return
     applyModule(m)
     ui.toast(`已开始下载：${item.title}，可在「任务进度」页查看`)
   } catch (e) {

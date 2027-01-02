@@ -32,6 +32,7 @@ const section = ref<'browse' | 'local'>('browse')
 const browse = ref<InstanceType<typeof OnlineBrowsePanel> | null>(null)
 const detailId = ref<number | null>(null)
 const detailOpen = ref(false)
+const clearing = ref(false)
 
 // NOTE: 下载、上传提取和编译都在后台跑，结果经 WebSocket 推送：每次变化同步浏览区的状态标签，任务结束时再刷新本地列表
 const offChange = tasks.onChange(({ module, settled }) => {
@@ -61,6 +62,11 @@ watch(section, (s) => {
   if (s === 'local') void run(() => list.load(list.page.value))
 })
 
+// NOTE: 清空回执与 WebSocket 推送共用同一组编号，只在首次收到时刷新列表。
+watch(() => tasks.clearedIds.size, (count) => {
+  if (count) void run(() => list.load(1))
+})
+
 function openDetail(id: number) {
   detailId.value = id
   detailOpen.value = true
@@ -72,12 +78,32 @@ function onChanged(m: OnlineModule) {
   void run(() => list.load(list.page.value))
 }
 
+async function clearAll() {
+  if (clearing.value || !list.total.value) return
+  const confirmed = await ui.confirm(
+    `确认清空所有线上模组？将永久删除全部页面的下载记录（当前共 ${list.total.value} 个）、暂存原件、提取的文档和编译日志。已发布的模组和房间不受影响。`,
+    { danger: true, confirmText: '清空' },
+  )
+  if (!confirmed) return
+  clearing.value = true
+  try {
+    const { count, ids } = await api<{ count: number; ids: number[] }>('DELETE', BASE)
+    tasks.applyCleared(ids)
+    ui.toast(`已清空 ${count} 个线上模组`)
+    if (!count) await list.load(1)
+  } catch (e) {
+    ui.toast(errMsg(e), 'error')
+  } finally {
+    clearing.value = false
+  }
+}
+
 async function remove(m: OnlineModule) {
   if (!(await ui.confirm(`确认删除「${m.title}」及其提取的文档？已编译入库的模组不受影响。`, { danger: true, confirmText: '删除' }))) return
   try {
     await api('DELETE', `${BASE}/${m.id}`)
     ui.toast('已删除')
-    browse.value?.applyDeleted(m.id)
+    browse.value?.applyDeleted(new Set([m.id]))
     if (detailId.value === m.id) detailOpen.value = false
     await list.reloadAfterDelete()
   } catch (e) {
@@ -108,11 +134,13 @@ async function remove(m: OnlineModule) {
       :page-size="list.pageSize.value"
       :total="list.total.value"
       :total-pages="list.totalPages.value"
+      :clearing="clearing"
       @goto="(p) => run(() => list.setPage(p))"
       @refresh="run(() => list.load(list.page.value))"
       @page-size="(n) => run(() => list.changePageSize(n))"
       @view="openDetail"
       @delete="remove"
+      @clear="clearAll"
     />
 
     <OnlineModuleDetailModal :open="detailOpen" :module-id="detailId" @close="detailOpen = false" @changed="onChanged" />

@@ -16,6 +16,7 @@ export interface OnlineTaskSocketDeps {
   onSnapshot: (modules: OnlineModule[]) => void
   onModule: (module: OnlineModule) => void
   onDeleted: (id: number) => void
+  onCleared: (ids: number[]) => void
   onDownloadFailed: (failure: DownloadFailure) => void
   // NOTE: 编译日志的一行；index 是该模组日志的绝对行号，line 已带服务端的时间前缀
   onLog: (id: number, index: number, line: string) => void
@@ -52,6 +53,11 @@ export function parseOnlineTaskFrame(raw: unknown): OnlineTaskFrame | null {
   if (type === 'deleted') {
     const id = (data as { id?: unknown } | null | undefined)?.id
     return typeof id === 'number' && Number.isFinite(id) ? { type, data: { id } } : null
+  }
+  if (type === 'cleared') {
+    const ids = (data as { ids?: unknown } | null)?.ids
+    if (!Array.isArray(ids) || !ids.every((id) => Number.isSafeInteger(id) && id > 0)) return null
+    return { type, data: { ids } }
   }
   if (type === 'download_failed') {
     const { id, source_key, title, error } = (data ?? {}) as Partial<Record<keyof DownloadFailure, unknown>>
@@ -168,6 +174,8 @@ export class OnlineTaskSocket {
         this.deps.onModule(frame.data)
       } else if (frame.type === 'log') {
         this.deps.onLog(frame.data.id, frame.data.index, frame.data.line)
+      } else if (frame.type === 'cleared') {
+        this.deps.onCleared(frame.data.ids)
       } else if (frame.type === 'download_failed') {
         this.deps.onDownloadFailed(frame.data)
       } else {

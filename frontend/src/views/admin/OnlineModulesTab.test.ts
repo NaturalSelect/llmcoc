@@ -39,6 +39,8 @@ const browseItem = (): BrowseItem =>
   }) as BrowseItem
 
 let paths: string[] = []
+let downloaded: OnlineModule[] = []
+let clearError = ''
 
 async function mountTab() {
   const router = createRouter({
@@ -64,14 +66,22 @@ beforeEach(() => {
   localStorage.setItem('coc_token', 't')
   document.body.innerHTML = ''
   paths = []
+  downloaded = []
+  clearError = ''
   FakeWebSocket.install()
   vi.stubGlobal(
     'fetch',
-    vi.fn(async (path: string) => {
+    vi.fn(async (path: string, init: RequestInit) => {
       paths.push(path)
+      if (path === '/api/admin/online-modules' && init.method === 'DELETE') {
+        if (clearError) return { ok: false, status: 409, json: async () => ({ error: clearError }) } as Response
+        const ids = downloaded.map((m) => m.id)
+        downloaded = []
+        return { ok: true, status: 200, json: async () => ({ count: ids.length, ids }) } as Response
+      }
       const body = path.includes('/browse')
         ? { items: [browseItem()], page: 1, total_pages: 1, total_elements: 1 }
-        : { items: [], page: 1, page_size: 20, total: 0, total_pages: 1 }
+        : { items: downloaded, page: 1, page_size: 20, total: downloaded.length, total_pages: 1 }
       return { ok: true, status: 200, json: async () => body } as Response
     }),
   )
@@ -89,6 +99,60 @@ describe('OnlineModulesTab', () => {
     expect(FakeWebSocket.last.closed).toBe(false)
     w.unmount()
     expect(FakeWebSocket.last.closed).toBe(true)
+  })
+
+  test('清空所有线上模组须确认，取消不发送，成功后只刷新一次并恢复下载入口', async () => {
+    downloaded = [mod(), mod({ id: 8, source_key: '1851' })]
+    const { w } = await mountTab()
+    const ui = useUiStore()
+    FakeWebSocket.last.recv({ type: 'snapshot', data: { modules: downloaded } })
+    buttonByText('已下载')!.click()
+    await flushPromises()
+    expect(buttonByText('下载')).toBeUndefined()
+    const clear = buttonByText('清空所有线上模组')!
+    clear.click()
+    expect(ui.confirmState).toMatchObject({ danger: true, confirmText: '清空' })
+    expect(ui.confirmState?.message).toContain('当前共 2 个')
+    expect(ui.confirmState?.message).toContain('已发布的模组和房间不受影响')
+    ui.resolveConfirm(false)
+    await flushPromises()
+    expect(paths).not.toContain('/api/admin/online-modules')
+    const before = listLoads().length
+    clear.click()
+    ui.resolveConfirm(true)
+    await flushPromises()
+    expect(paths.filter((path) => path === '/api/admin/online-modules')).toHaveLength(1)
+    expect(clear.disabled).toBe(true)
+    expect(ui.toasts.at(-1)?.message).toBe('已清空 2 个线上模组')
+    FakeWebSocket.last.recv({ type: 'cleared', data: { ids: [7, 8] } })
+    await flushPromises()
+    expect(listLoads()).toHaveLength(before + 1)
+    expect(listLoads().at(-1)).toContain('?page=1&')
+    buttonByText('浏览线上')!.click()
+    await flushPromises()
+    expect(buttonByText('下载')!.disabled).toBe(false)
+    w.unmount()
+  })
+
+  test('清空遇到进行中的任务时保留列表，其他管理员清空后同步更新', async () => {
+    downloaded = [mod()]
+    clearError = '有线上模组正在编译，本次未清空'
+    const { w } = await mountTab()
+    buttonByText('已下载')!.click()
+    await flushPromises()
+    const clear = buttonByText('清空所有线上模组')!
+    clear.click()
+    useUiStore().resolveConfirm(true)
+    await flushPromises()
+    expect(useUiStore().toasts.at(-1)).toMatchObject({ type: 'error', message: clearError })
+    expect(clear.disabled).toBe(false)
+    expect(buttonByText('删除')).toBeDefined()
+    downloaded = []
+    FakeWebSocket.last.recv({ type: 'cleared', data: { ids: [7] } })
+    await flushPromises()
+    expect(clear.disabled).toBe(true)
+    expect(buttonByText('删除')).toBeUndefined()
+    w.unmount()
   })
 
   test('有「任务进度」入口，点击进入 /admin/online-tasks', async () => {

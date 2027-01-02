@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { markRaw, ref } from 'vue'
+import { markRaw, reactive, ref } from 'vue'
 import type { CompileLogResponse, DownloadFailure, OnlineModule } from '@/api/adminTypesOnline'
 import { api } from '@/api/client'
 import { OnlineTaskSocket } from '@/api/onlineTaskSocket'
@@ -30,6 +30,8 @@ function isCompile(m: Pick<OnlineModule, 'status' | 'stage'> | undefined): boole
 export const useOnlineTasksStore = defineStore('onlineTasks', () => {
   const ui = useUiStore()
   const modules = ref<Record<number, OnlineModule>>({})
+  // NOTE: 清空回执和推送可能先于旧请求返回。只屏蔽本次打开页面期间已清空的编号，不影响重新下载的新条目。
+  const clearedIds = reactive(new Set<number>())
   const connected = ref(false)
   // NOTE: 已收到过快照：此前列表为空只代表还没加载，不代表没有任务
   const loaded = ref(false)
@@ -88,6 +90,7 @@ export const useOnlineTasksStore = defineStore('onlineTasks', () => {
   }
 
   function applyLog(id: number, index: number, line: string): void {
+    if (clearedIds.has(id)) return
     putLog(id, index, line)
     logRev.value++
   }
@@ -113,7 +116,7 @@ export const useOnlineTasksStore = defineStore('onlineTasks', () => {
     loadingLogs.set(id, (loadingLogs.get(id) ?? 0) + 1)
     try {
       const resp = await api<CompileLogResponse>('GET', `/api/admin/online-modules/${id}/compile-log`)
-      if (epoch !== logEpoch) return false
+      if (epoch !== logEpoch || clearedIds.has(id)) return false
       if (!resp || !Number.isInteger(resp.base) || resp.base < 0 || !Array.isArray(resp.lines)) return false
       // 服务端本来就只留 1000 行；这里再截一次，防止异常响应把 Map 撑大
       const from = Math.max(0, resp.lines.length - LOG_CAP)
@@ -132,7 +135,8 @@ export const useOnlineTasksStore = defineStore('onlineTasks', () => {
     }
   }
 
-  function applySnapshot(list: OnlineModule[]): void {
+  function applySnapshot(snapshot: OnlineModule[]): void {
+    const list = snapshot.filter((m) => !clearedIds.has(m.id))
     const prev = modules.value
     const first = !loaded.value
     const next: Record<number, OnlineModule> = {}
@@ -155,9 +159,17 @@ export const useOnlineTasksStore = defineStore('onlineTasks', () => {
   }
 
   function applyModule(m: OnlineModule): void {
+    if (clearedIds.has(m.id)) return
     const prev = modules.value[m.id]
     modules.value[m.id] = m
     emit(m, isSettled(prev, m), prev)
+  }
+
+  function applyCleared(ids: number[]): void {
+    for (const id of ids) {
+      clearedIds.add(id)
+      applyDeleted(id)
+    }
   }
 
   function applyDeleted(id: number): void {
@@ -177,6 +189,7 @@ export const useOnlineTasksStore = defineStore('onlineTasks', () => {
   // store 里已有更新的 updated_at 时丢弃，避免把已结束的任务退回「进行中」；时间相同时只有已结束的状态才算更新
   // （与 upload() 对 202 竞态的判断一致）。返回是否采用
   function upsertModule(m: OnlineModule): boolean {
+    if (clearedIds.has(m.id)) return false
     const prev = modules.value[m.id]
     if (prev) {
       const pt = Date.parse(prev.updated_at)
@@ -201,6 +214,7 @@ export const useOnlineTasksStore = defineStore('onlineTasks', () => {
         onSnapshot: applySnapshot,
         onModule: applyModule,
         onDeleted: applyDeleted,
+        onCleared: applyCleared,
         onDownloadFailed: applyDownloadFailed,
         onLog: applyLog,
         onStatus: (v) => {
@@ -220,6 +234,7 @@ export const useOnlineTasksStore = defineStore('onlineTasks', () => {
     logs.clear()
     loadingLogs.clear()
     announced.clear()
+    clearedIds.clear()
     logEpoch++
     logRev.value++
   }
@@ -251,5 +266,5 @@ export const useOnlineTasksStore = defineStore('onlineTasks', () => {
     }
   }
 
-  return { modules, connected, loaded, acquire, release, onChange, onDownloadFailed, compileLines, loadCompileLog, upsertModule }
+  return { modules, connected, loaded, acquire, release, onChange, onDownloadFailed, compileLines, loadCompileLog, upsertModule, clearedIds, applyCleared }
 })

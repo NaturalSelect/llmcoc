@@ -21,6 +21,7 @@ function harness(over: { api?: () => Promise<unknown>; token?: string } = {}) {
     onSnapshot: vi.fn((list: OnlineModule[]) => events.push('snapshot:' + list.map((m) => m.id).join(','))),
     onModule: vi.fn((m: OnlineModule) => events.push('module:' + m.id)),
     onDeleted: vi.fn((id: number) => events.push('deleted:' + id)),
+    onCleared: vi.fn((ids: number[]) => events.push('cleared:' + ids.join(','))),
     onDownloadFailed: vi.fn((f: DownloadFailure) => events.push(`download_failed:${f.id}:${f.source_key}:${f.error}`)),
     onLog: vi.fn((id: number, index: number, line: string) => events.push(`log:${id}:${index}:${line}`)),
     onStatus: vi.fn((v: boolean) => events.push('status:' + v)),
@@ -49,7 +50,17 @@ afterEach(() => {
 })
 
 describe('parseOnlineTaskFrame', () => {
-  test('四种合法帧', () => {
+  test('清空帧一次传递全部编号，编号不合法时整帧忽略', () => {
+    const h = harness()
+    h.ctl.open()
+    for (const ids of [null, 1, [1, '2'], [0], [1.5]]) h.ws().recv({ type: 'cleared', data: { ids } })
+    h.ws().recv({ type: 'cleared', data: { ids: [1, 2] } })
+    expect(h.deps.onCleared).toHaveBeenCalledTimes(1)
+    expect(h.deps.onCleared).toHaveBeenCalledWith([1, 2])
+    h.ctl.close()
+  })
+
+  test('快照、单条更新、删除和日志帧', () => {
     expect(parseOnlineTaskFrame(JSON.stringify({ type: 'snapshot', data: { modules: [mod(1)] } }))?.type).toBe('snapshot')
     expect(parseOnlineTaskFrame(JSON.stringify({ type: 'module', data: mod(2) }))?.type).toBe('module')
     expect(parseOnlineTaskFrame(JSON.stringify({ type: 'deleted', data: { id: 3 } }))).toStrictEqual({ type: 'deleted', data: { id: 3 } })
@@ -324,6 +335,7 @@ describe('OnlineTaskSocket', () => {
       onSnapshot: vi.fn(),
       onModule: vi.fn(),
       onDeleted: vi.fn(),
+      onCleared: vi.fn(),
       onDownloadFailed: vi.fn(),
       onLog: vi.fn(),
       onStatus: vi.fn(),

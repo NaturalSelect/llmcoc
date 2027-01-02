@@ -17,6 +17,7 @@ export type OnlineTaskFrame =
   | { type: 'snapshot'; data: { modules: OnlineModule[] } }
   | { type: 'module'; data: OnlineModule }
   | { type: 'deleted'; data: { id: number } }
+  | { type: 'cleared'; data: { ids: number[] } }
   | { type: 'download_failed'; data: DownloadFailure }
   | { type: 'log'; data: { id: number; index: number; line: string } }
 

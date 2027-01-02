@@ -21,7 +21,7 @@ const item = (over: Partial<OnlineModule> = {}): OnlineModule =>
 const base = { items: [item()], page: 2, pageSize: 20, total: 45, totalPages: 3 }
 
 describe('OnlineModuleList', () => {
-  test('翻页条在列表下方，头部只留计数、每页条数和刷新', () => {
+  test('翻页条在列表下方，头部显示计数、每页条数、刷新和清空入口', () => {
     const wrapper = mount(OnlineModuleList, { props: base, attachTo: document.body })
     const header = wrapper.text()
     expect(header).toContain('共 45 个')
@@ -31,6 +31,7 @@ describe('OnlineModuleList', () => {
     expect(header).not.toContain('第 2 / 3 页')
     expect(wrapper.find('select').exists()).toBe(true)
     expect(wrapper.findAll('button').some((b) => b.text() === '刷新')).toBe(true)
+    expect(wrapper.findAll('button').some((b) => b.text() === '清空所有线上模组')).toBe(true)
 
     const list = wrapper.find('ul').element
     const next = wrapper.find('button[aria-label="下一页"]').element

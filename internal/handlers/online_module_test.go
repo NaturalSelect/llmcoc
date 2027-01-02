@@ -10,6 +10,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -101,6 +102,7 @@ func initOnlineTest(t *testing.T, src *fakeOnlineSource) *gin.Engine {
 	g.POST("/online-modules/:id/archive", OnlineModuleUploadArchive)
 	g.POST("/online-modules/:id/license-override", OnlineModuleLicenseOverride)
 	g.POST("/online-modules/:id/compile", OnlineModuleCompile)
+	g.DELETE("/online-modules", OnlineModuleClear)
 	g.DELETE("/online-modules/:id", OnlineModuleDelete)
 	return r
 }
@@ -757,6 +759,115 @@ func TestOnlineModuleListGetDocumentDelete(t *testing.T) {
 	if left != 0 || leftDocs != 0 {
 		t.Fatalf("delete left %d modules and %d documents", left, leftDocs)
 	}
+}
+
+func TestOnlineModuleClear(t *testing.T) {
+	r := initOnlineTest(t, &fakeOnlineSource{})
+	stubCompilePipeline(t, func(_ context.Context, req agent.CompileStoryRequest, _ agent.ScripterProgressFunc) (agent.ScenarioCreationOutput, error) {
+		return compileOutput(req.Name), nil
+	})
+	m, doc := seedCompilable(t)
+	if w := startCompile(r, m.ID, doc.ID, "雨夜档案"); w.Code != http.StatusAccepted {
+		t.Fatal(w.Body.String())
+	}
+	waitOnlineTasks(t)
+	published := loadOnlineModule(t, m.ID)
+	if published.ScenarioID == nil {
+		t.Fatal("未能发布模组", published.Error)
+	}
+	ids := []uint{m.ID}
+	for range onlineSubscriberQueue {
+		other := seedOnlineModule(t, models.OnlineModuleStatusFailed, nil)
+		ids = append(ids, other.ID)
+	}
+	stale := seedOnlineModule(t, models.OnlineModuleStatusDownloading, func(m *models.OnlineModule) {
+		m.UpdatedAt = time.Now().Add(-2 * onlineDownloadStaleAfter)
+	})
+	seedOnlineDoc(t, stale.ID, "过期任务的暂存原件", nil)
+	ids = append(ids, stale.ID)
+	sub, _, err := onlineHubInst.subscribe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer onlineHubInst.unsubscribe(sub)
+
+	w := serveOnline(r, jsonReq("DELETE", "/admin/online-modules", nil))
+	var result struct {
+		Count int    `json:"count"`
+		IDs   []uint `json:"ids"`
+	}
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.Count != len(ids) || !slices.Equal(result.IDs, ids) {
+		t.Fatalf("应跨页清空全部条目：%d %s", w.Code, w.Body.String())
+	}
+	if len(sub.ch) != 1 {
+		t.Fatalf("批量清空应只推送一帧，实际 %d 帧", len(sub.ch))
+	}
+	frame := <-sub.ch
+	data, err := json.Marshal(frame.Data)
+	var pushed struct {
+		IDs []uint `json:"ids"`
+	}
+	if err != nil || frame.Type != "cleared" || json.Unmarshal(data, &pushed) != nil || !slices.Equal(pushed.IDs, ids) {
+		t.Fatalf("清空推送与实际删除的编号不符：%+v", frame)
+	}
+	for _, table := range []any{&models.OnlineModule{}, &models.OnlineModuleDocument{}} {
+		var count int64
+		if err := models.DB.Model(table).Count(&count).Error; err != nil || count != 0 {
+			t.Fatalf("%T 仍有 %d 条记录：%v", table, count, err)
+		}
+	}
+	if _, lines := onlineLogs.snapshot(m.ID); len(lines) != 0 {
+		t.Fatal("清空后仍有编译日志")
+	}
+	source, err := models.OpenScenarioSource(models.DB, *published.ScenarioID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if text, err := source.Text(doc.Path); err != nil || text != doc.Text {
+		t.Fatal("清空不应改变已发布的模组原文", err)
+	}
+	w = serveOnline(r, jsonReq("DELETE", "/admin/online-modules", nil))
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"count":0`) || len(sub.ch) != 0 {
+		t.Fatalf("重复清空不应产生额外推送：%s", w.Body.String())
+	}
+}
+
+func TestOnlineModuleClearAllOrNothing(t *testing.T) {
+	r := initOnlineTest(t, &fakeOnlineSource{})
+	m, doc := seedCompilable(t)
+	logOnlineCompile(m.ID, "应保留的日志")
+	t.Cleanup(func() { onlineLogs.drop(m.ID) })
+	active := seedOnlineModule(t, models.OnlineModuleStatusDownloading, func(m *models.OnlineModule) {
+		m.Stage = models.OnlineStageCompile
+	})
+	sub, _, err := onlineHubInst.subscribe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer onlineHubInst.unsubscribe(sub)
+	checkFailure := func(status int) {
+		t.Helper()
+		w := serveOnline(r, jsonReq("DELETE", "/admin/online-modules", nil))
+		if w.Code != status {
+			t.Fatalf("清空应返回 %d，实际 %d：%s", status, w.Code, w.Body.String())
+		}
+		loadOnlineModule(t, m.ID)
+		loadOnlineModule(t, active.ID)
+		if err := models.DB.First(&models.OnlineModuleDocument{}, doc.ID).Error; err != nil {
+			t.Fatal("清空失败时不能丢失暂存文档", err)
+		}
+		if _, lines := onlineLogs.snapshot(m.ID); len(lines) != 1 || len(sub.ch) != 0 {
+			t.Fatal("清空失败时不能丢失日志或发送清空推送")
+		}
+	}
+	checkFailure(http.StatusConflict)
+	if err := models.DB.Model(&active).Update("status", models.OnlineModuleStatusExtracted).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := models.DB.Exec(`CREATE TRIGGER reject_clear BEFORE DELETE ON online_modules BEGIN SELECT RAISE(ABORT, '模拟删除失败'); END`).Error; err != nil {
+		t.Fatal(err)
+	}
+	checkFailure(http.StatusInternalServerError)
 }
 
 func TestOnlineModuleDelete_RefusesActiveDownload(t *testing.T) {

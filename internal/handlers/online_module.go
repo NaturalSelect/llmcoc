@@ -13,6 +13,7 @@ import (
 	"mime"
 	"net/http"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -833,6 +834,54 @@ func OnlineModuleCompile(c *gin.Context) {
 	respondOnlineAccepted(c, m.ID)
 }
 
+// NOTE: 只删除已锁定的条目和暂存文档，不碰并发新建的下载或已发布的模组原件。
+func deleteLockedOnlineModules(tx *gorm.DB, modules []models.OnlineModule) ([]uint, error) {
+	ids := make([]uint, 0, len(modules))
+	cutoff := time.Now().Add(-onlineDownloadStaleAfter)
+	for _, m := range modules {
+		if m.Status == models.OnlineModuleStatusDownloading && m.UpdatedAt.After(cutoff) {
+			return nil, errOnlineClaimLost
+		}
+		ids = append(ids, m.ID)
+	}
+	for batch := range slices.Chunk(ids, 500) {
+		if err := tx.Where("online_module_id IN ?", batch).Delete(&models.OnlineModuleDocument{}).Error; err != nil {
+			return nil, err
+		}
+		if err := tx.Where("id IN ?", batch).Delete(&models.OnlineModule{}).Error; err != nil {
+			return nil, err
+		}
+	}
+	return ids, nil
+}
+
+func OnlineModuleClear(c *gin.Context) {
+	var ids []uint
+	err := models.DB.WithContext(c.Request.Context()).Transaction(func(tx *gorm.DB) error {
+		var modules []models.OnlineModule
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id, status, updated_at").Order("id").Find(&modules).Error; err != nil {
+			return err
+		}
+		var err error
+		ids, err = deleteLockedOnlineModules(tx, modules)
+		return err
+	})
+	if errors.Is(err, errOnlineClaimLost) {
+		c.JSON(http.StatusConflict, gin.H{"error": "有线上模组正在下载、提取或编译，本次未清空，请在任务结束后重试"})
+		return
+	}
+	if err != nil {
+		onlineLog.Error("清空线上模组失败", "err", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "清空线上模组失败"})
+		return
+	}
+	if len(ids) > 0 {
+		onlineLogs.drop(ids...)
+		onlineHubInst.publishCleared(ids)
+	}
+	c.JSON(http.StatusOK, gin.H{"count": len(ids), "ids": ids})
+}
+
 // OnlineModuleDelete 删除条目和提取出的文档，不影响已编译入库的模组。
 func OnlineModuleDelete(c *gin.Context) {
 	m, ok := onlineModuleFromParam(c)
@@ -844,13 +893,8 @@ func OnlineModuleDelete(c *gin.Context) {
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&current, m.ID).Error; err != nil {
 			return err
 		}
-		if current.Status == models.OnlineModuleStatusDownloading && time.Since(current.UpdatedAt) < onlineDownloadStaleAfter {
-			return errOnlineClaimLost
-		}
-		if err := tx.Where("online_module_id = ?", m.ID).Delete(&models.OnlineModuleDocument{}).Error; err != nil {
-			return err
-		}
-		return tx.Delete(&models.OnlineModule{}, m.ID).Error
+		_, err := deleteLockedOnlineModules(tx, []models.OnlineModule{current})
+		return err
 	})
 	if errors.Is(err, errOnlineClaimLost) {
 		c.JSON(http.StatusConflict, gin.H{"error": "该模组正在处理中，暂时不能删除"})

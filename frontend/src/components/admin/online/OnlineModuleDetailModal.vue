@@ -217,6 +217,13 @@ watch(
   { immediate: true },
 )
 
+watch(() => props.open && props.moduleId != null && tasks.clearedIds.has(props.moduleId), (cleared) => {
+  if (!cleared) return
+  loadSeq++
+  resetState()
+  emit('close')
+})
+
 async function loadText(docId: number): Promise<void> {
   const m = mod.value
   if (!m || texts[docId] !== undefined || loadingDocId.value === docId) return

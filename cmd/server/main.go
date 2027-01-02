@@ -310,6 +310,7 @@ func main() {
 		admin.POST("/online-modules/:id/archive", handlers.OnlineModuleUploadArchive)
 		admin.POST("/online-modules/:id/license-override", handlers.OnlineModuleLicenseOverride)
 		admin.POST("/online-modules/:id/compile", handlers.OnlineModuleCompile)
+		admin.DELETE("/online-modules", handlers.OnlineModuleClear)
 		admin.DELETE("/online-modules/:id", handlers.OnlineModuleDelete)
 		admin.POST("/recharge", handlers.AdminRechargeCoins)
 		admin.PUT("/users/:id/role", handlers.AdminSetRole)

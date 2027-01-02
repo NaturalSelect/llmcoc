@@ -149,6 +149,22 @@ describe('OnlineModuleDetailModal', () => {
     document_id: 11, supplementary_document_ids: [], reviewed_document_ids: [11], archive_sha256: 'deadbeef', confirm_review: true,
   }
 
+  test('其他管理员清空时关闭已删除条目的详情，移除审阅材料', async () => {
+    routes['GET /api/admin/online-modules/7'] = detail({}, [doc()])
+    connectTasks()
+    const w = mountModal()
+    await flushPromises()
+    expect(reviewList()).toContain('主文档')
+    FakeWebSocket.last.recv({ type: 'cleared', data: { ids: [6] } })
+    await flushPromises()
+    expect(w.emitted('close')).toBeUndefined()
+    FakeWebSocket.last.recv({ type: 'cleared', data: { ids: [7, 8] } })
+    await flushPromises()
+    expect(w.emitted('close')).toHaveLength(1)
+    expect(reviewList()).toBe('')
+    w.unmount()
+  })
+
   test('命中版权且未放行：编译按钮禁用并写明原因；放行后还需单独审阅', async () => {
     let current = detail({}, [doc({ license_hits: ['禁止投喂AI'], preview: '前文禁止投喂AI后文' })])
     routes['GET /api/admin/online-modules/7'] = () => current
